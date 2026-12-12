@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Merge request</title>
+  <link rel="stylesheet" href="create-mr.css">
+  <link rel="stylesheet" href="mr-detail.css">
+  <script defer src="mr-common.js"></script>
+  <script defer src="creation-pickers.js"></script>
+  <script defer src="comparison-preview.js"></script>
+  <script defer src="mr-actions.js"></script>
+  <script defer src="mr-detail.js"></script>
+</head>
+<body>
+  <header>
+    <div class="heading">
+      <button id="back" class="icon-button" data-label="back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M7 3 2 8l5 5"/></svg></button>
+      <h1 id="title"></h1>
+      <button id="edit-title" class="icon-button" data-label="editTitle" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2H2v12h12V8M6 10l.4-2.7 6-6 2.3 2.3-6 6z"/></svg></button>
+      <div class="actions">
+        <button id="refresh" class="icon-button" data-label="refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8a6 6 0 0 1 10-4l1 1m0-3v3h-3M14 8A6 6 0 0 1 4 12l-1-1m0 3v-3h3"/></svg></button>
+        <div class="split" id="review-actions" hidden>
+          <button id="approve" class="primary" data-text="approve"></button>
+          <button id="review-more" class="primary" aria-expanded="false" aria-controls="review-options" data-label="reviewOptions"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+          <div class="action-menu" id="review-options" hidden>
+            <button id="reject" data-text="reject"></button>
+          </div>
+        </div>
+        <span id="merge-tip" hidden><button id="merge" class="primary" data-text="mergeNow"></button></span>
+        <div class="more" id="more-actions" hidden>
+          <button id="more" class="icon-button" data-label="more" aria-controls="more-options" aria-expanded="false">•••</button>
+          <div class="action-menu" id="more-options" hidden>
+            <button id="web" data-text="web" hidden></button>
+            <button id="lifecycle"></button>
+            <button id="download" data-text="download"></button>
+            <button id="wip"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="meta"></div>
+    <div id="conditions" hidden></div>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <nav id="nav" hidden>
+    <div class="tabs">
+      <button data-page="overview"><span data-text="overview"></span></button>
+      <button data-page="files"><span data-text="files"></span><span class="count" id="file-count"></span></button>
+      <button data-page="commits"><span data-text="commits"></span><span class="count" id="commit-count"></span></button>
+      <button data-page="checks"><span data-text="checks"></span></button>
+    </div>
+    <div id="discussion-tools">
+      <div class="more">
+        <button id="discussion-filter" aria-expanded="false" aria-controls="discussion-options">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12v10H6l-4 3zM5 6h6M5 9h4"/></svg>
+          <span id="discussion-label"></span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>
+        <div class="action-menu" id="discussion-options" hidden>
+          <button id="unresolved" data-page="unresolved"><span data-text="unresolved"></span><span class="count" id="pending-count"></span></button>
+          <button data-page="comments"><span data-text="comments"></span><span class="count" id="comment-count"></span></button>
+        </div>
+      </div>
+      <button id="previous" data-label="previous"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg></button>
+      <button id="next" data-label="next"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+    </div>
+    <div id="side-tools" hidden>
+      <button id="tree-toggle" aria-controls="tree-side" data-label="tree"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M6 2v12"/></svg><span data-text="tree"></span></button>
+      <button id="info-toggle" aria-controls="info-side" data-label="info"><span data-text="info"></span><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M10 2v12"/></svg></button>
+    </div>
+  </nav>
+  <main id="overview" class="panel" hidden>
+    <aside class="paths" id="tree-side">
+      <div class="versions" id="versions">
+        <div class="version-pair">
+          <button type="button" id="left" data-label="left"></button>
+          <span aria-hidden="true">→</span>
+          <button type="button" id="right" data-label="right"></button>
+        </div>
+      </div>
+      <div id="paths"></div>
+    </aside>
+    <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" data-label="tree"></div>
+    <section class="feed">
+      <div id="description-box">
+        <div id="markdown-preview"></div>
+        <button class="link" id="edit-description" hidden></button>
+        <button class="link" id="generate" data-text="generate" hidden></button>
+      </div>
+      <div class="feed-heading">
+        <h2 data-text="activity"></h2>
+        <button type="button" id="activity-filter" data-label="filter"></button>
+      </div>
+      <div id="timeline"></div>
+      <div id="discussion" role="status"></div>
+      <form id="publish" hidden>
+        <div class="description-editor">
+          <div class="description-toolbar"><div class="description-controls"></div></div>
+          <textarea id="content" rows="4" maxlength="65535" required data-label="commentHint"></textarea>
+          <div id="comment-preview" tabindex="0" hidden></div>
+        </div>
+        <span class="muted" id="comment-version"></span>
+        <button class="primary" data-text="publish"></button>
+      </form>
+    </section>
+    <aside class="facts" id="info-side">
+      <h2 data-text="info"></h2>
+      <div class="fact-heading"><h3 data-text="reviewers"></h3><div id="reviewer-picker" hidden></div></div>
+      <div id="reviewers"></div>
+      <div id="ai-section" hidden>
+        <h3 data-text="aiReview"></h3>
+        <div class="fact-row"><span data-text="assistant"></span><span id="ai-tip"><button id="ai" data-text="requestReview"></button></span></div>
+        <small class="muted" id="ai-reason"></small>
+      </div>
+      <div class="fact-heading"><h3 data-text="labels"></h3><div id="label-picker" hidden></div></div>
+      <div id="labels"></div>
+      <div class="fact-heading"><h3 data-text="linkedItems"></h3><button id="add-item" class="icon-button" data-label="linkItem" hidden>＋</button></div>
+      <div class="work-item-field" hidden></div>
+      <div id="linked"></div>
+      <button class="link" id="view-items" data-text="viewItems"></button>
+    </aside>
+  </main>
+  <section id="commits" class="panel" hidden></section>
+  <section id="checks" class="panel" hidden><div id="report"></div></section>
+  <section id="changes" class="panel" hidden>
+    <div id="comparison"></div>
+    <div id="native" class="native-review"></div>
+  </section>
+  <dialog id="operation" aria-labelledby="operation-heading">
+    <form>
+      <h2 id="operation-heading"></h2>
+      <div id="operation-content"></div>
+      <p id="operation-error" role="alert" class="error"></p>
+      <div class="actions">
+        <button type="button" id="dismiss" data-text="cancel"></button>
+        <button type="submit" id="apply" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

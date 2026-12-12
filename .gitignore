@@ -1,0 +1,6 @@
+/target/
+/plugin/dist/
+/.codegraph/
+.DS_Store
+.env*
+*.oiplugin

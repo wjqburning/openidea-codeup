@@ -1,0 +1,949 @@
+//! A keyed editor tab owns the draft's repository and the data offered in its pickers.
+use crate::{
+    ResultOf,
+    api::{Api, BranchComparison, CreateError, NewMr, PAGE, TemplateCatalog, is_full_sha},
+    model::Mr,
+    tr,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default, Deserialize)]
+pub struct Draft {
+    pub source: String,
+    pub target: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub reviewers: Vec<String>,
+    #[serde(default)]
+    pub(crate) wip: bool,
+    #[serde(default)]
+    pub(crate) ai_review: bool,
+    #[serde(default)]
+    pub(crate) labels: Vec<String>,
+    #[serde(default)]
+    pub(crate) work_items: Vec<String>,
+}
+
+impl Draft {
+    pub fn payload(&self, repo: u64) -> NewMr<'_> {
+        let title = self.title.trim();
+        let has_wip = title
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("[wip]"));
+        NewMr {
+            source_project_id: repo,
+            target_project_id: repo,
+            source_branch: &self.source,
+            target_branch: &self.target,
+            title: if self.wip && !has_wip && !title.is_empty() {
+                format!("[wip] {title}")
+            } else {
+                title.into()
+            },
+            description: &self.description,
+            reviewer_user_ids: self.reviewers.iter().map(String::as_str).collect(),
+            trigger_ai_review: self.ai_review,
+            work_item_ids: self.work_items.join(","),
+        }
+    }
+}
+
+impl BranchComparison {
+    // Codeup central defaults. Exact limits are inclusive.
+    pub(crate) fn ai_review_limit(&self) -> Option<String> {
+        ai_review_limit(self.diffs.len(), &self.lines, self.commits.len() as u64)
+    }
+}
+pub(crate) fn ai_review_limit(
+    files: usize,
+    changes: &crate::api::ChangedLines,
+    commits: u64,
+) -> Option<String> {
+    const FILES: usize = 200;
+    const LINES: u64 = 20_000;
+    const COMMITS: u64 = 1_000;
+    let mut reasons = Vec::new();
+    let lines = changes.added.saturating_add(changes.deleted);
+    if files > FILES {
+        reasons.push(format!(
+            "{} ({files}/{FILES})",
+            tr("Too many changed files", "变更文件数超过限制")
+        ));
+    }
+    if lines > LINES {
+        let minimum = if changes.incomplete { "≥" } else { "" };
+        reasons.push(format!(
+            "{} ({minimum}{lines}/{LINES})",
+            tr("Too many changed lines", "变更行数超过限制")
+        ));
+    }
+    if commits > COMMITS {
+        reasons.push(format!(
+            "{} ({commits}/{COMMITS})",
+            tr("Too many commits", "提交数超过限制")
+        ));
+    }
+    (!reasons.is_empty()).then(|| reasons.join(tr(". ", "；")) + tr(".", "。"))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub(crate) enum Action {
+    Branches {
+        page: usize,
+        query: String,
+    },
+    Reviewers {
+        page: usize,
+        query: String,
+    },
+    RecentReviewers,
+    ListTemplates,
+    TemplateText {
+        path: String,
+    },
+    Markdown {
+        text: String,
+    },
+    Projects {
+        page: usize,
+        query: String,
+    },
+    ProjectWorkItems {
+        project: String,
+        page: usize,
+        query: String,
+    },
+    Labels {
+        page: usize,
+        query: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SaveLabel {
+        label_id: Option<String>,
+        name: String,
+        color: String,
+        description: String,
+    },
+    WorkItem {
+        query: String,
+    },
+    CommitNotes {
+        source: String,
+        target: String,
+    },
+    AttachLabels,
+    RetryLabels,
+    OpenCreated,
+    OpenProjex,
+    OpenAiReviewDocs,
+    #[serde(rename_all = "camelCase")]
+    CheckConflicts {
+        source: String,
+        target: String,
+        source_sha: String,
+        target_sha: String,
+    },
+    CopySha {
+        sha: String,
+    },
+    Compare {
+        source: String,
+        target: String,
+        list: CompareList,
+        offset: usize,
+    },
+    CommitDetails {
+        source: String,
+        target: String,
+        sha: String,
+    },
+    PreviewCommit {
+        source: String,
+        target: String,
+        sha: String,
+    },
+    OpenCommit {
+        source: String,
+        target: String,
+        sha: String,
+    },
+    Submit {
+        draft: Draft,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CompareList {
+    Commits,
+    Files,
+}
+
+pub(crate) struct DraftReview {
+    api: Api,
+    repo: u64,
+    left: String,
+    right: String,
+    bases: Vec<String>,
+    pub files: crate::tree::Files,
+    pub status: String,
+    pub source: String,
+    pub target: String,
+    cache: Option<(usize, crate::model::TextPair)>,
+}
+
+impl DraftReview {
+    pub fn preview(
+        &mut self,
+        key: &str,
+    ) -> ResultOf<(&crate::model::Change, &crate::model::TextPair)> {
+        let index = self
+            .files
+            .keys
+            .iter()
+            .position(|v| v == key)
+            .ok_or_else(stale_comparison)?;
+        let change = &self.files.changes[index];
+        if self.cache.as_ref().is_none_or(|(i, _)| *i != index) {
+            let pair = self.api.snapshot(
+                (self.repo, &self.left),
+                (self.repo, &self.right),
+                change,
+                || Ok(self.bases.clone()),
+            )?;
+            self.cache = Some((index, pair));
+        }
+        Ok((change, &self.cache.as_ref().unwrap().1))
+    }
+}
+
+struct CommitPreview {
+    revision: u32,
+    parent: String,
+    sha: String,
+    diffs: Vec<crate::model::Change>,
+}
+
+pub(crate) struct Session {
+    api: Api,
+    branches: HashMap<String, Option<String>>,
+    pub(crate) reviewers: HashSet<String>,
+    pub(crate) labels: HashSet<String>,
+    pub(crate) work_items: HashSet<String>,
+    projects: HashSet<String>,
+    templates: Option<TemplateCatalog>,
+    pending_labels: Vec<String>,
+    label_error: Option<String>,
+    wip_unconfirmed: bool,
+    comparison: Option<(String, String, BranchComparison)>,
+    comparison_id: u32,
+    last_revision: u32,
+    commit: Option<CommitPreview>,
+    unconfirmed: bool,
+    pub(crate) created: Option<Mr>,
+}
+
+impl Session {
+    pub(crate) fn new(api: Api) -> Self {
+        Self {
+            api,
+            branches: HashMap::new(),
+            reviewers: HashSet::new(),
+            labels: HashSet::new(),
+            work_items: HashSet::new(),
+            projects: HashSet::new(),
+            templates: None,
+            pending_labels: vec![],
+            label_error: None,
+            wip_unconfirmed: false,
+            comparison: None,
+            comparison_id: 0,
+            last_revision: 0,
+            commit: None,
+            unconfirmed: false,
+            created: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle(&mut self, action: Action) -> ResultOf<Value> {
+        self.handle_in(action, None)
+    }
+
+    pub(crate) fn handle_in(
+        &mut self,
+        action: Action,
+        ctx: Option<&openidea_plugin::Invocation>,
+    ) -> ResultOf<Value> {
+        match action {
+            Action::Branches { page, query } => {
+                let rows = self.api.branches(page, query.trim())?;
+                self.branches.extend(
+                    rows.iter()
+                        .map(|b| (b.name.clone(), b.commit.as_ref().map(|c| c.id.clone()))),
+                );
+                Ok(json!({ "more": rows.len() >= PAGE, "rows": rows }))
+            }
+            Action::Reviewers { page, query } => {
+                let query = query.trim();
+                let rows = if query.is_empty() {
+                    self.api.repository_members()?
+                } else {
+                    self.api.members(page, query)?
+                };
+                self.reviewers.extend(
+                    rows.iter()
+                        .filter(|m| !m.name.is_empty())
+                        .map(|m| m.user_id.clone()),
+                );
+                Ok(json!({ "more": !query.is_empty() && rows.len() >= PAGE, "rows": rows }))
+            }
+            Action::RecentReviewers => {
+                let rows = self.api.recent_reviewers()?;
+                self.reviewers
+                    .extend(rows.iter().map(|member| member.user_id.clone()));
+                Ok(json!(rows))
+            }
+            Action::ListTemplates => {
+                let catalog = self.api.templates()?;
+                let result = json!({ "reference": catalog.reference, "files": catalog.files });
+                self.templates = Some(catalog);
+                Ok(result)
+            }
+            Action::TemplateText { path } => {
+                let catalog = self.templates.as_ref().ok_or_else(template_required)?;
+                let file = catalog
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .ok_or_else(template_required)?;
+                match self.api.template_text(&catalog.reference, file) {
+                    Ok(text) => Ok(json!({ "text": text })),
+                    Err(error) => {
+                        self.templates = None;
+                        Err(error)
+                    }
+                }
+            }
+            Action::Markdown { text } => render_markdown(&text).map(|html| json!({ "html": html })),
+            Action::Projects { page, query } => {
+                let rows = self.api.projects(page, query.trim())?;
+                self.projects.extend(
+                    rows.iter()
+                        .filter(|row| !row.id.is_empty() && !row.name.is_empty())
+                        .map(|row| row.id.clone()),
+                );
+                Ok(json!({ "more": rows.len() >= PAGE, "rows": rows }))
+            }
+            Action::ProjectWorkItems {
+                project,
+                page,
+                query,
+            } => {
+                if !self.projects.contains(&project) {
+                    return Err(tr(
+                        "Choose a project from the search results.",
+                        "请从搜索结果中选择项目。",
+                    )
+                    .into());
+                }
+                let rows = self.api.project_work_items(&project, page, query.trim())?;
+                self.work_items.extend(
+                    rows.iter()
+                        .filter(|row| !row.id.is_empty() && !row.id.contains(','))
+                        .map(|row| row.id.clone()),
+                );
+                Ok(json!({ "more": rows.len() >= PAGE && page < 10_000 / PAGE, "rows": rows }))
+            }
+            Action::Labels { page, query } => {
+                let rows = self.api.repository_labels(page, query.trim())?;
+                self.labels.extend(
+                    rows.iter()
+                        .filter(|label| !label.name.is_empty())
+                        .map(|label| label.id.clone()),
+                );
+                Ok(
+                    json!({ "more": rows.len() >= PAGE, "rows": rows, "colors": crate::api::LABEL_COLORS }),
+                )
+            }
+            Action::SaveLabel {
+                label_id: id,
+                name,
+                color,
+                description,
+            } => {
+                if id.as_ref().is_some_and(|key| !self.labels.contains(key)) {
+                    return Err(tr(
+                        "Choose a label from this repository.",
+                        "请从当前仓库选择类标。",
+                    )
+                    .into());
+                }
+                let label = self
+                    .api
+                    .save_label(id.as_deref(), &name, &description, &color)?;
+                self.labels.insert(label.id.clone());
+                Ok(json!(label))
+            }
+            Action::OpenProjex => {
+                openidea_plugin::host::open_url("https://devops.aliyun.com/projex/")
+                    .map_err(|e| e.to_string())?;
+                Ok(json!(null))
+            }
+            Action::OpenAiReviewDocs => {
+                openidea_plugin::host::open_url(
+                    "https://help.aliyun.com/zh/yunxiao/user-guide/ai-intelligent-code-review",
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!(null))
+            }
+            Action::WorkItem { query } => {
+                let item = self.api.work_item(query.trim())?;
+                self.work_items.insert(item.id.clone());
+                Ok(json!(item))
+            }
+            Action::CommitNotes { source, target } => {
+                let comparison = self.comparison(&source, &target)?;
+                let mut notes = String::new();
+                let mut length = 0;
+                for title in comparison.commits.iter().filter_map(|c| c.title.as_deref()) {
+                    let title = title.lines().next().unwrap_or("").trim();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    length += title.chars().count() + 3;
+                    if length > 10_000 {
+                        return Err(tr(
+                            "The commit list exceeds the description limit. Copy individual titles from the Commits tab.",
+                            "提交说明超过描述字数限制，可在「提交列表」中复制单条标题。",
+                        ).into());
+                    }
+                    notes.push_str("- ");
+                    notes.push_str(title);
+                    notes.push('\n');
+                }
+                Ok(json!({ "text": notes }))
+            }
+            Action::AttachLabels => self.attach_pending_labels(self.label_error.is_some()),
+            Action::RetryLabels => self.attach_pending_labels(true),
+            Action::OpenCreated => self
+                .receipt()
+                .ok_or_else(|| "No created merge request".into()),
+            Action::Compare {
+                source,
+                target,
+                list,
+                offset,
+            } => {
+                let comparison = self.comparison(&source, &target)?;
+                let rows: Vec<Value> = match list {
+                    CompareList::Commits => comparison.commits.iter().skip(offset).take(PAGE)
+                        .map(|c| json!({
+                            "id": bounded(&c.id, 64),
+                            "title": bounded(c.title.as_deref().unwrap_or_default(), 256),
+                            "authorName": bounded(c.author_name.as_deref().unwrap_or_default(), 100),
+                            "committedDate": bounded(c.committed_date.as_deref().unwrap_or_default(), 48),
+                            "canOpen": is_full_sha(&c.id),
+                            "hasMessage": !c.body().is_empty()
+                        })).collect(),
+                    CompareList::Files => vec![],
+                };
+                let totals = &comparison.lines;
+                let mut response = json!({
+                    "commits": comparison.commits.len(), "files": comparison.diffs.len(), "rows": rows,
+                    "aiReviewLimit": comparison.ai_review_limit(),
+                    "lineCounts": (!totals.incomplete).then(|| json!({ "added": totals.added, "deleted": totals.deleted }))
+                });
+                response["revision"] = json!(self.comparison_id);
+                Ok(response)
+            }
+            Action::CommitDetails {
+                source,
+                target,
+                sha,
+            } => {
+                let commit = self
+                    .matching_comparison(&source, &target)
+                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
+                    .ok_or_else(stale_comparison)?;
+                Ok(json!({ "message": commit.body() }))
+            }
+            Action::CheckConflicts {
+                source,
+                target,
+                source_sha,
+                target_sha,
+            } => {
+                self.validate_branches(&source, &target)?;
+                if self.api.demo()
+                    || self.branches[&source].as_ref() != Some(&source_sha)
+                    || self.branches[&target].as_ref() != Some(&target_sha)
+                    || !is_full_sha(&source_sha)
+                    || !is_full_sha(&target_sha)
+                {
+                    return Err(stale_comparison());
+                }
+                let project = ctx.and_then(|ctx| ctx.project()).ok_or_else(|| {
+                    tr(
+                        "Open the local repository to check for conflicts.",
+                        "请打开对应的本地仓库后检测冲突。",
+                    )
+                    .to_owned()
+                })?;
+                let conflicts =
+                    crate::conflict::check(&project, &self.api, &target_sha, &source_sha)?;
+                Ok(json!({ "conflicts": conflicts }))
+            }
+            Action::CopySha { sha } => {
+                if !is_full_sha(&sha) {
+                    return Err(stale_comparison());
+                }
+                openidea_plugin::host::copy_to_clipboard(&sha)
+                    .map_err(|error| error.to_string())?;
+                Ok(json!(null))
+            }
+            Action::PreviewCommit {
+                source,
+                target,
+                sha,
+            } => {
+                let commit = self
+                    .matching_comparison(&source, &target)
+                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
+                    .ok_or_else(stale_comparison)?;
+                let parent = crate::model::first_parent(&sha, &commit.parent_ids)?.to_owned();
+                if !is_full_sha(&sha) || !is_full_sha(&parent) {
+                    return Err(stale_comparison());
+                }
+                let repo = self.api.repo;
+                let diffs = self.api.exact_changes_in(repo, &parent, &sha)?;
+                let revision = self.next_revision()?;
+                self.commit = Some(CommitPreview {
+                    revision,
+                    parent,
+                    sha,
+                    diffs,
+                });
+                Ok(json!({ "revision": revision }))
+            }
+            Action::OpenCommit {
+                source,
+                target,
+                sha,
+            } => {
+                let commit = self
+                    .matching_comparison(&source, &target)
+                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
+                    .ok_or_else(stale_comparison)?;
+                let url = self.api.commit_web_url(commit)?;
+                openidea_plugin::host::open_url(&url).map_err(|error| error.to_string())?;
+                Ok(json!(null))
+            }
+            Action::Submit { draft } => self.submit(&draft),
+        }
+    }
+
+    fn validate_branches(&self, source: &str, target: &str) -> ResultOf<()> {
+        if source == target
+            || source.is_empty()
+            || target.is_empty()
+            || !self.branches.contains_key(source)
+            || !self.branches.contains_key(target)
+        {
+            return Err(tr(
+                "Choose different source and target branches from Codeup.",
+                "请从云效选择不同的源分支和目标分支。",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn next_revision(&mut self) -> ResultOf<u32> {
+        self.last_revision = self
+            .last_revision
+            .checked_add(1)
+            .ok_or_else(stale_comparison)?;
+        Ok(self.last_revision)
+    }
+
+    fn comparison(&mut self, source: &str, target: &str) -> ResultOf<&BranchComparison> {
+        self.validate_branches(source, target)?;
+        if self.matching_comparison(source, target).is_none() {
+            let comparison = self.api.compare_branches(source, target)?;
+            self.comparison_id = self.next_revision()?;
+            self.commit = None;
+            self.comparison = Some((source.into(), target.into(), comparison));
+        }
+        Ok(&self.comparison.as_ref().expect("comparison just loaded").2)
+    }
+
+    pub(crate) fn review(&self, revision: u32) -> ResultOf<DraftReview> {
+        let (source, target, comparison) = self.comparison.as_ref().ok_or_else(stale_comparison)?;
+        let repo = self.api.repo;
+        let reference = |name: &String| {
+            self.branches
+                .get(name)
+                .and_then(Clone::clone)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| name.clone())
+        };
+        let (left, right, bases, diffs, from, to) = if self.comparison_id == revision {
+            let left = reference(target);
+            let right = reference(source);
+            let bases = crate::api::boundary_parents(comparison.commits.iter(), &left, &right);
+            (
+                left,
+                right,
+                bases,
+                &comparison.diffs,
+                target.as_str(),
+                source.as_str(),
+            )
+        } else {
+            let c = self
+                .commit
+                .as_ref()
+                .filter(|c| c.revision == revision)
+                .ok_or_else(stale_comparison)?;
+            (
+                c.parent.clone(),
+                c.sha.clone(),
+                Vec::new(),
+                &c.diffs,
+                &c.parent[..8],
+                &c.sha[..8],
+            )
+        };
+        let repo_id = repo.to_string();
+        let revision_id = revision.to_string();
+        let files = crate::tree::Files::build(diffs.clone(), |change| {
+            change.snapshot_key(&[&self.api.org, &repo_id, &left, &right, &revision_id])
+        })?;
+        let lines = &comparison.lines;
+        let mut status = format!(
+            "{} {} · {to} → {from}",
+            files.changes.len(),
+            tr("files", "个文件")
+        );
+        if revision == self.comparison_id && !lines.incomplete {
+            status.push_str(&format!("  +{} −{}", lines.added, lines.deleted));
+        }
+        Ok(DraftReview {
+            api: self.api.clone(),
+            repo,
+            left,
+            right,
+            bases,
+            files,
+            status,
+            source: to.into(),
+            target: from.into(),
+            cache: None,
+        })
+    }
+
+    fn receipt(&self) -> Option<Value> {
+        self.created.as_ref().map(|mr| {
+            let mut result = json!({ "created": mr.local_id });
+            if !self.pending_labels.is_empty() {
+                result["labelsPending"] = json!(true);
+            }
+            if let Some(error) = &self.label_error {
+                result["labelError"] = json!(error);
+            }
+            if self.wip_unconfirmed {
+                result["wipUnconfirmed"] = json!(true);
+            }
+            result
+        })
+    }
+
+    fn attach_pending_labels(&mut self, retry: bool) -> ResultOf<Value> {
+        let mr = self.created.as_ref().ok_or("No created merge request")?;
+        if !self.pending_labels.is_empty() {
+            self.label_error = self
+                .api
+                .attach_labels(mr, &self.pending_labels, retry)
+                .err();
+            if self.label_error.is_none() {
+                self.pending_labels.clear();
+            }
+        }
+        Ok(self.receipt().expect("existing merge request"))
+    }
+
+    fn matching_comparison(&self, source: &str, target: &str) -> Option<&BranchComparison> {
+        self.comparison
+            .as_ref()
+            .filter(|(s, t, _)| s == source && t == target)
+            .map(|(_, _, c)| c)
+    }
+
+    fn submit(&mut self, draft: &Draft) -> ResultOf<Value> {
+        if let Some(receipt) = self.receipt() {
+            return Ok(receipt);
+        }
+        if self.unconfirmed {
+            return Ok(json!({ "unconfirmed": true }));
+        }
+        let repo = self.api.repo;
+        let payload = draft.payload(repo);
+        payload.validate(repo)?;
+        let _task = self.api.task(tr("Create merge request", "创建合并请求"));
+        self.validate_branches(&draft.source, &draft.target)?;
+        if draft.ai_review
+            && let Some(reason) = self
+                .comparison(&draft.source, &draft.target)?
+                .ai_review_limit()
+        {
+            return Err(reason);
+        }
+        for (picked, offered, error) in [
+            (
+                &draft.reviewers,
+                &self.reviewers,
+                tr(
+                    "Choose reviewers from the search results.",
+                    "请从搜索结果中选择评审人。",
+                ),
+            ),
+            (
+                &draft.labels,
+                &self.labels,
+                tr(
+                    "Choose labels from the repository.",
+                    "请从代码库中选择类标。",
+                ),
+            ),
+            (
+                &draft.work_items,
+                &self.work_items,
+                tr(
+                    "Look up each work item before linking it.",
+                    "请查询并确认要关联的工作项。",
+                ),
+            ),
+        ] {
+            let unique: HashSet<_> = picked.iter().collect();
+            if unique.len() != picked.len()
+                || unique
+                    .iter()
+                    .any(|id| id.is_empty() || !offered.contains(*id))
+            {
+                return Err(error.into());
+            }
+        }
+        match self.api.create(&payload) {
+            Ok(mr) => {
+                self.wip_unconfirmed = draft.wip && mr.state() != Some("UNDER_DEV");
+                self.created = Some(mr);
+                // Send the creation receipt before starting the separate label write.
+                self.pending_labels.clone_from(&draft.labels);
+                Ok(self.receipt().expect("creation confirmed"))
+            }
+            Err(CreateError::Rejected(error)) => Err(error),
+            Err(CreateError::Unconfirmed) => {
+                self.unconfirmed = true;
+                Ok(json!({ "unconfirmed": true }))
+            }
+        }
+    }
+}
+
+fn template_required() -> String {
+    tr(
+        "Choose a template from the repository list.",
+        "请从代码库模板列表中选择模板。",
+    )
+    .into()
+}
+
+pub(crate) fn render_markdown(text: &str) -> ResultOf<String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    if text.chars().count() > 10_000 {
+        return Err(tr(
+            "Markdown preview supports up to 10,000 characters.",
+            "Markdown 预览最多支持 10,000 个字符。",
+        )
+        .into());
+    }
+    let extensions =
+        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    // Template hints are Markdown comments. Block comments can span multiple HTML events.
+    let is_comment = |source: &str| {
+        source
+            .trim()
+            .strip_prefix("<!--")
+            .and_then(|body| body.split_once("-->"))
+            .is_some_and(|(_, rest)| rest.trim().is_empty())
+    };
+    let mut comment_block = false;
+    let events = Parser::new_ext(text, extensions)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::HtmlBlock) => {
+                comment_block = is_comment(&text[range]);
+                Some(event)
+            }
+            Event::Html(_) if comment_block => None,
+            Event::InlineHtml(ref source) if is_comment(source) => None,
+            // Preview untrusted text without running HTML, loading images, or navigating to links.
+            Event::Html(source) | Event::InlineHtml(source) => Some(Event::Text(source)),
+            Event::Start(Tag::Link { .. }) => {
+                Some(Event::InlineHtml(r#"<span class="markdown-link">"#.into()))
+            }
+            Event::End(TagEnd::Link) => Some(Event::InlineHtml("</span>".into())),
+            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
+            event => Some(event),
+        });
+    let mut output = String::new();
+    html::push_html(&mut output, events);
+    Ok(output)
+}
+
+fn stale_comparison() -> String {
+    tr(
+        "Comparison changed. Reload the preview.",
+        "比较已变更，请重新加载预览。",
+    )
+    .into()
+}
+
+fn bounded(s: &str, bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(s.len().min(bytes))]
+}
+
+#[cfg(target_arch = "wasm32")]
+mod editor {
+    use super::*;
+    use openidea_plugin::{
+        Error, Invocation, host,
+        views::{ViewEvent, WebTab},
+    };
+    use std::cell::{Cell, RefCell};
+
+    pub(crate) const TAB: &str = "create-mr";
+    use openidea_plugin::change_review::Error as ReviewError;
+    pub(crate) fn tab_review(key: &str, revision: u32) -> Result<DraftReview, ReviewError> {
+        EDITORS.with(|editors| {
+            editors
+                .borrow()
+                .get(key)
+                .ok_or(ReviewError::Stale)?
+                .session
+                .review(revision)
+                .map_err(ReviewError::Failed)
+        })
+    }
+    type OpenCreated = Box<dyn FnOnce(Mr) -> Result<(), Error>>;
+
+    struct Editor {
+        session: Session,
+        open_created: Option<OpenCreated>,
+    }
+
+    thread_local! {
+        static NEXT_KEY: Cell<u64> = const { Cell::new(0) };
+        static EDITORS: RefCell<HashMap<String, Editor>> = RefCell::new(HashMap::new());
+    }
+
+    pub(crate) fn new_key() -> String {
+        NEXT_KEY.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
+            format!("new-mr-{id}")
+        })
+    }
+
+    pub(crate) fn open(
+        key: &str,
+        api: &Api,
+        open_created: impl FnOnce(Mr) -> Result<(), Error> + 'static,
+    ) -> Result<(), Error> {
+        let repo = api.repo;
+        let mut tab = WebTab::new(TAB, key, tr("New merge request", "新建合并请求"));
+        tab.params = Some(
+            json!({
+                "repository": repo.to_string(),
+                "sample": api.demo(),
+                "locale": host::locale()
+            })
+            .to_string(),
+        );
+        host::open_web_tab(&tab)?;
+        EDITORS.with(|editors| {
+            editors
+                .borrow_mut()
+                .entry(key.to_owned())
+                .or_insert_with(|| Editor {
+                    session: Session::new(api.clone()),
+                    open_created: Some(Box::new(open_created)),
+                });
+        });
+        Ok(())
+    }
+
+    #[derive(Deserialize)]
+    struct Request {
+        id: u32,
+        #[serde(flatten)]
+        action: Action,
+    }
+
+    pub(crate) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        if let Some(key) = event.tab_closed() {
+            EDITORS.with(|editors| editors.borrow_mut().remove(&key));
+        }
+        if let Some(message) = event.tab_message() {
+            let request: Request = serde_json::from_str(&message.text)
+                .map_err(|_| Error::Failed("Invalid creation form message".into()))?;
+            let (result, completion) = EDITORS.with(|editors| {
+                let mut editors = editors.borrow_mut();
+                let editor = editors.get_mut(&message.key).ok_or(Error::Stale)?;
+                let explicit_open = matches!(request.action, Action::OpenCreated);
+                let should_open = matches!(
+                    request.action,
+                    Action::Submit { .. }
+                        | Action::AttachLabels
+                        | Action::RetryLabels
+                        | Action::OpenCreated
+                );
+                let result = editor.session.handle_in(request.action, Some(ctx));
+                let ready = should_open
+                    && editor.session.created.is_some()
+                    && (explicit_open
+                        || (editor.session.pending_labels.is_empty()
+                            && !editor.session.wip_unconfirmed));
+                let completion = if ready {
+                    editor
+                        .session
+                        .created
+                        .clone()
+                        .zip(editor.open_created.take())
+                } else {
+                    None
+                };
+                Ok::<_, Error>((result, completion))
+            })?;
+            let response = match result {
+                Ok(data) => json!({ "id": request.id, "data": data }),
+                Err(error) => json!({ "id": request.id, "error": error }),
+            };
+            host::post_tab_message(TAB, &message.key, &response.to_string())?;
+            if let Some((mr, open_created)) = completion
+                && open_created(mr).is_ok()
+            {
+                host::close_web_tab(TAB, &message.key)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use editor::{TAB, handle, new_key, open, tab_review};

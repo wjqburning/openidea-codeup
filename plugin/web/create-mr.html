@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>New merge request</title>
+  <link rel="stylesheet" href="create-mr.css">
+  <script defer src="mr-common.js"></script>
+  <script defer src="comparison-preview.js"></script>
+  <script defer src="creation-pickers.js"></script>
+  <script defer src="description-templates.js"></script>
+  <script defer src="create-mr.js"></script>
+</head>
+<body>
+  <form id="creation">
+    <div class="scroll">
+      <main class="workspace">
+        <header class="heading">
+          <button type="button" id="back" class="icon-button">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M7 3 2 8l5 5"/></svg>
+          </button>
+          <h1 data-text="heading">New merge request</h1>
+          <div id="conflict-status" role="status" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7"/><path d="M8 4.5v4M8 11.3v.1"/></svg>
+            <span id="check-message"></span>
+            <button id="retry-check" type="button" data-text="retry" hidden></button>
+          </div>
+          <p id="repository" class="muted" hidden></p>
+        </header>
+        <section id="branches" aria-label="Branches">
+          <svg class="merge-direction" viewBox="0 0 40 56" aria-hidden="true">
+            <path d="M6 45C6 26 12 7 30 7M10 49h20"/>
+            <path d="M34 14v26" stroke-dasharray="2 4"/>
+            <path d="m30 36 4 4 4-4"/>
+            <circle cx="34" cy="7" r="3.5"/><circle cx="6" cy="49" r="3.5"/><circle cx="34" cy="49" r="3.5"/>
+          </svg>
+          <div class="branch-row">
+            <span id="source-label" class="branch-label" data-text="source">Source branch</span>
+            <div id="source-picker"></div>
+            <div id="source-head" class="branch-head"></div>
+          </div>
+          <div class="branch-row">
+            <span id="target-label" class="branch-label" data-text="target">Target branch</span>
+            <div id="target-picker"></div>
+            <div id="target-head" class="branch-head"></div>
+          </div>
+        </section>
+        <section class="details">
+          <div class="tabs" role="tablist" aria-label="Merge request details">
+            <button type="button" role="tab" id="tab-info" aria-selected="true" aria-controls="info"><span data-text="info">Basic information</span></button>
+            <button type="button" role="tab" id="tab-commits" aria-selected="false" aria-controls="commits" tabindex="-1"><span data-text="commits">Commits</span><span class="count" hidden></span></button>
+            <button type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="files" tabindex="-1"><span data-text="files">Changed files</span><span class="count" hidden></span></button>
+          </div>
+          <section id="info" role="tabpanel" aria-labelledby="tab-info">
+            <fieldset id="fields">
+              <div class="field">
+                <label for="title"><span data-text="title">Title</span> <span class="required" aria-hidden="true">*</span></label>
+                <div class="title-field">
+                  <div class="title-input">
+                    <input id="title" name="title" required>
+                    <button type="button" id="toggle-wip" class="text-action">Mark as WIP</button>
+                  </div>
+                  <label class="checkbox"><input type="checkbox" id="wip"><span data-text="wip">Mark as work in progress (WIP)</span></label>
+                </div>
+              </div>
+              <div class="field">
+                <span class="field-label" data-text="aiReview">AI review</span>
+                <div class="ai-field">
+                  <div id="ai-option" role="group" aria-describedby="ai-review-hint">
+                    <label class="checkbox"><input type="checkbox" id="ai-review" disabled aria-describedby="ai-review-hint"><span data-text="runAiReview">Run AI review after creation</span></label>
+                    <div class="ai-popover">
+                      <span id="ai-review-hint"></span>
+                      <button type="button" id="ai-docs" data-text="viewDocs" hidden>View documentation</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="description" data-text="description">Description</label>
+                <div class="description-editor">
+                  <div class="description-toolbar">
+                    <div class="description-controls"></div>
+                    <div class="description-actions">
+                      <button type="button" id="commit-notes" data-commit-notes disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6l4 4v9H3ZM9 1.5v4h4M8 12V7m-2 2 2-2 2 2"/></svg><span data-text="commitNotes"></span></button>
+                      <details id="templates" class="picker">
+                        <summary><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2h11v12h-11ZM5.5 2v12M8 6h3M8 9h3"/></svg><span data-text="templates"></span></summary>
+                        <div class="picker-menu" id="template-options">
+                          <div id="built-in-templates"></div>
+                          <div id="repository-section" hidden>
+                            <p class="template-group muted" data-text="repositoryTemplates">Repository templates</p>
+                            <div id="repository-templates"></div>
+                          </div>
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                  <textarea id="description" name="description" rows="5"></textarea>
+                  <div id="template-shortcuts">
+                    <details id="more-templates" class="picker">
+                      <summary class="template-card"><span class="template-icon" aria-hidden="true">⋯</span><span data-text="moreTemplates"></span></summary>
+                      <div class="picker-menu" id="more-template-options"></div>
+                    </details>
+                  </div>
+                  <div id="markdown-preview" aria-label="Markdown preview" tabindex="0" hidden></div>
+                  <p id="description-status" class="muted editor-status" role="status" hidden></p>
+                </div>
+              </div>
+              <div class="field">
+                <span id="reviewers-label" class="field-label" data-text="reviewers">Reviewers</span>
+                <div class="reviewer-field">
+                  <div id="reviewer-picker"></div>
+                  <div id="selected-reviewers" class="chips"></div>
+                  <div id="recent-reviewers" class="chips recent-reviewers" hidden></div>
+                </div>
+              </div>
+              <div class="field">
+                <span id="labels-label" class="field-label" data-text="labels">Labels</span>
+                <div class="reviewer-field">
+                  <div id="label-picker"></div>
+                  <div id="selected-labels" class="chips"></div>
+                </div>
+              </div>
+              <div class="field">
+                <label id="work-items-label" for="work-item" data-text="workItems">Linked work items</label>
+                <div class="work-item-field"></div>
+              </div>
+            </fieldset>
+          </section>
+          <section id="commits" role="tabpanel" aria-labelledby="tab-commits" tabindex="0" hidden></section>
+          <section id="commit" role="tabpanel" aria-labelledby="tab-commits" tabindex="0" hidden></section>
+          <section id="files" role="tabpanel" aria-labelledby="tab-files" tabindex="0" hidden></section>
+        </section>
+      </main>
+    </div>
+    <footer>
+      <div class="workspace footer-content">
+        <p id="status" class="muted" role="status"></p>
+        <div class="actions">
+          <button type="button" id="retry-labels" data-text="retryLabels" hidden>Retry labels</button>
+          <button type="button" id="open-created" class="primary" data-text="openCreated" hidden>Open merge request</button>
+          <button type="button" id="submit" class="primary" data-text="confirm" disabled>Confirm</button>
+          <button type="button" id="cancel" data-text="cancel">Cancel</button>
+        </div>
+      </div>
+    </footer>
+  </form>
+  <template id="picker-template">
+    <details class="picker">
+      <summary>
+        <svg class="branch-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="4" cy="3" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="4" cy="13" r="2"/>
+          <path d="M4 5v6M12 7c0 4-8 1-8 4"/>
+        </svg>
+        <span class="picker-value"></span><span class="chevron" aria-hidden="true"></span>
+      </summary>
+      <div class="picker-menu">
+        <input type="search" autocomplete="off">
+        <div class="picker-results"></div>
+      </div>
+    </details>
+  </template>
+</body>
+</html>

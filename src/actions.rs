@@ -1,0 +1,217 @@
+//! Validate edits against the displayed MR and a fresh server snapshot before writing.
+use crate::{
+    ResultOf,
+    api::{self, Api},
+    creation::Session,
+    model::{Mr, Pair},
+    tr,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum Opinion {
+    Pass,
+    NotPass,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Strategy {
+    FfOnly,
+    NoFastForward,
+    Squash,
+    Rebase,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Change {
+    Review { opinion: Opinion, comment: String },
+    Merge { strategy: Strategy, message: String },
+    Close,
+    Reopen,
+    Title { title: String },
+    Description { description: String },
+    Reviewers { ids: Vec<String> },
+    Labels { ids: Vec<String> },
+    WorkItem { id: String },
+}
+
+pub(crate) fn stale() -> String {
+    tr(
+        "This request has changed. Refresh and check it before retrying.",
+        "合并请求已变更，请刷新并核对后再试。",
+    )
+    .into()
+}
+pub(crate) fn same_pair(a: &Pair, b: &Pair) -> bool {
+    [&a.left, &a.right]
+        .into_iter()
+        .zip([&b.left, &b.right])
+        .all(|(x, y)| {
+            !x.commit_id.is_empty()
+                && x.patch_set_biz_id == y.patch_set_biz_id
+                && x.commit_id == y.commit_id
+        })
+}
+
+fn selected(ids: &[String], options: &HashSet<String>) -> bool {
+    ids.len() == ids.iter().collect::<HashSet<_>>().len()
+        && ids.iter().all(|id| !id.is_empty() && options.contains(id))
+}
+fn existing_reviewers(m: &Mr) -> ResultOf<HashSet<String>> {
+    m.reviewers
+        .as_ref()
+        .ok_or_else(stale)?
+        .iter()
+        .map(|r| {
+            r.user_id
+                .clone()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(stale)
+        })
+        .collect()
+}
+
+impl Change {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn confirm(&self, m: &Mr, pair: &Pair) -> ResultOf<bool> {
+        let action = match self {
+            Self::Review {
+                opinion: Opinion::Pass,
+                ..
+            } => tr("Approve review", "通过评审"),
+            Self::Review {
+                opinion: Opinion::NotPass,
+                ..
+            } => tr("Request changes", "评审不通过"),
+            Self::Merge { .. } => tr("Merge and keep source branch", "合并并保留源分支"),
+            Self::Close => tr("Close merge request", "关闭合并请求"),
+            Self::Reopen => tr("Reopen merge request", "重新打开合并请求"),
+            _ => return Ok(true),
+        };
+        let prompt = format!(
+            "#{} · !{} {}\n{} → {}\n{}",
+            m.target_project_id,
+            m.local_id,
+            m.title,
+            m.source_branch,
+            m.target_branch,
+            pair.right.label()
+        );
+        openidea_plugin::host::confirm(action, &prompt).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn apply(
+        &self,
+        api: &Api,
+        shown: &Mr,
+        pair: &Pair,
+        choices: &Session,
+    ) -> ResultOf<()> {
+        if api.demo() || api.repo != shown.target_project_id {
+            return Err(api::repository_required());
+        }
+        let _task = api.task(tr("Update merge request", "更新合并请求"));
+        let live = api.detail(shown)?;
+        if live.state() != shown.state()
+            || live.source_project_id != shown.source_project_id
+            || live.source_branch != shown.source_branch
+            || live.target_branch != shown.target_branch
+        {
+            return Err(stale());
+        }
+        if matches!(self, Self::Review { .. } | Self::Merge { .. })
+            && !same_pair(pair, &Pair::latest(&api.patches(&live)?)?)
+        {
+            return Err(stale());
+        }
+        let allowed = match self {
+            Self::Review { opinion, comment } => {
+                api::validate_description(comment)?;
+                match opinion {
+                    Opinion::Pass => live.can_approve(&api.uid),
+                    Opinion::NotPass => live.can_review(&api.uid, "NOT_PASS"),
+                }
+            }
+            Self::Merge { strategy, message } => {
+                api::validate_description(message)?;
+                live.can_merge()
+                    && (!matches!(strategy, Strategy::FfOnly)
+                        || live.support_merge_fast_forward_only == Some(true))
+            }
+            Self::Close => live.active(),
+            Self::Reopen => live.state() == Some("CLOSED"),
+            Self::Title { title } => {
+                api::validate_title(title)?;
+                if live.title != shown.title {
+                    return Err(stale());
+                }
+                live.active() && live.title != title.trim()
+            }
+            Self::Description { description } => {
+                api::validate_description(description)?;
+                if live.description != shown.description {
+                    return Err(stale());
+                }
+                live.active() && live.description.as_deref().unwrap_or("") != description
+            }
+            Self::Reviewers { ids } => {
+                let mut current = existing_reviewers(&live)?;
+                if current != existing_reviewers(shown)? {
+                    return Err(stale());
+                }
+                let changed = current != ids.iter().cloned().collect();
+                current.extend(choices.reviewers.iter().cloned());
+                live.active() && changed && selected(ids, &current)
+            }
+            Self::Labels { ids } => {
+                live.active() && !ids.is_empty() && selected(ids, &choices.labels)
+            }
+            Self::WorkItem { id } => {
+                live.active()
+                    && choices.work_items.contains(id)
+                    && !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }
+        };
+        if !allowed {
+            return Err(tr(
+                "Action unavailable. Refresh and check your selection.",
+                "操作不可用，请刷新并检查选择。",
+            )
+            .into());
+        }
+        api.change_request(&live, self)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Archive {
+    Patch,
+    Diff,
+}
+impl Archive {
+    pub(crate) fn url(&self, mr: &Mr, pair: &Pair) -> ResultOf<String> {
+        let root = mr
+            .url()?
+            .strip_suffix(&format!("/change/{}", mr.local_id))
+            .filter(|s| !s.contains(['?', '#']))
+            .ok_or("Invalid Codeup request URL")?;
+        let file = match self {
+            Self::Patch => "patch",
+            Self::Diff => "diff",
+        };
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("local_id", &mr.local_id.to_string())
+            .append_pair("from_patch_id", &pair.left.patch_set_biz_id)
+            .append_pair("to_patch_id", &pair.right.patch_set_biz_id)
+            .finish();
+        Ok(format!("{root}/repository/codereview/{file}.zip?{query}"))
+    }
+}
