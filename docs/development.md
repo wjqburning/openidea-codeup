@@ -1,0 +1,47 @@
+# Developing the plugin
+
+Use the [integration host and CLI](installation.md#1-build-the-host-and-cli)
+from [`codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration).
+The repository pins the Rust toolchain and the SDK revision separately.
+Run these commands from the plugin checkout with the fork's CLI on `PATH`.
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --target wasm32-wasip2 -- -D warnings
+scripts/build.sh --preview
+scripts/build.sh
+node scripts/test-web.mjs ../openidea
+```
+
+The web tests use the OpenIDEA checkout's Playwright installation and system
+Chrome. Adjust the last argument if your checkout is elsewhere. The tests
+simulate API responses and exercise both editor tabs without sending writes.
+
+| Build | Plugin ID | Folder to link |
+| --- | --- | --- |
+| Offline | `wjqburning.codeup-preview` | `target/preview/plugin/` |
+| Connected | `wjqburning.codeup` | `plugin/` |
+
+[build.sh](../scripts/build.sh) copies the Wasm component into the selected
+folder and calls `openidea-plugin check` if available. Check for `ok` in the output.
+The preview copies the web assets, locales and a reduced manifest. Edit the
+source files under `plugin/` and rebuild the preview to pick up changes.
+
+## Where to make a change
+
+- [Manifest](../plugin/plugin.toml) and [locales](../plugin/locales/) define commands, views, permissions and translations.
+- [Rust code](../src/) handles Codeup requests, authentication, MR state and local Git operations. [Sample data](../src/sample.rs) drives the offline build.
+- [Web assets](../plugin/web/) implement the creation and detail tabs. The host renders the embedded file tree and Diff.
+- [Web interaction tests](../scripts/test-web.mjs) cover the browser side of the bridge. Verify native navigation in the integration host too.
+
+## Manual checks
+
+1. Link the offline build and open **!41**. Select a file in **Overview**. Verify that **Files** opens in the same MR tab with the chosen file selected.
+2. Compare two source versions, view a single commit and return to the previous comparison. Inspect the failing required check.
+3. Open the creation tab, select two sample branches, toggle WIP and preview a Markdown draft.
+4. For connected testing, use a dedicated Codeup repository. Verify that an unrelated project with no Codeup remote and no override shows an unlinked notice. Reserve conflict testing for a disposable clean checkout.
+
+Record which steps used simulated responses. Keep live writes and merge operations
+out of ordinary test runs. See the [remaining test plan](../TODO.md).

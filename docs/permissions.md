@@ -1,0 +1,52 @@
+# Permissions and data
+
+The [connected manifest](../plugin/plugin.toml) requests the capabilities below.
+The [offline build](installation.md#2-start-offline) has a separate plugin ID,
+requests only `storage` and contains no token fields. Use it to explore the UI
+without granting access to a project, Git or the network.
+
+## Required for the connected build
+
+| Capability | Why the plugin requests it |
+| --- | --- |
+| `project.read` | Read the open project's context to associate the request with a local checkout. This grant permits reading project files. |
+| `vcs.read` | Read Git repository information and detect a Codeup remote on open and refresh. |
+| `storage` | Remember list status by account, organization, repository and scope. |
+| `secrets` | Use the host's system keychain for the personal token and browser sign-in credential. |
+| `net:openapi-rdc.aliyuncs.com` | Load repository, member, MR, file and check data. Send requested changes to Codeup and Projex. |
+
+[Browser sign-in](user-guide.md#connect-to-codeup) takes priority over a personal
+token. Review the Yunxiao grant before accepting it. For a read-only trial,
+use a personal token limited to the reads you need. The plugin sends review
+comments, descriptions and other edits when you submit them. Saving a shared
+label updates the repository even if you later cancel MR creation.
+
+## Optional capabilities
+
+Grant only what the workflow needs. OpenIDEA grants capabilities to the plugin
+beyond the single action that triggered the prompt.
+
+| Capability | Plugin use | Scope of the grant |
+| --- | --- | --- |
+| `clipboard` | Copy a commit SHA. | Web views can read and write the clipboard. |
+| `process:git` | Check conflicts, fetch missing objects and start a confirmed local merge. | **High risk.** Running Git can execute code on your machine. The grant covers more than these specific commands. |
+| `editor.read` | Check for unsaved changes in the invoking window before switching branches. | Can also expose editor contents and selection. |
+| `ide.commands` | Refresh Git status and open the native conflict dialog. | **High risk.** Can invoke other IDE commands, including ones that run programs or change Git state. |
+
+### Checking and resolving are separate operations
+
+**Automatic check.** With Git access, the creation form runs
+`git merge-tree --write-tree`. If a commit is missing, Git can fetch it by ID
+from the matching remote using your Git credentials. This adds objects without
+switching branches or changing the index, refs or `FETCH_HEAD`.
+
+**Local resolution.** With all three Git, editor and command grants, the plugin
+checks for a clean checkout and asks you to verify the branches and revisions.
+Confirming can create or check out the source branch and merge the remote
+target into it. The plugin does not commit or push. Closing the dialog leaves
+the merge in progress. See [resolve conflicts locally](user-guide.md#resolve-conflicts-locally)
+for how to finish or abort.
+
+**Remote merge.** The MR's **Merge** action changes Codeup after confirmation.
+It is separate from local conflict resolution. If a write times out, inspect
+Codeup before retrying.
