@@ -224,7 +224,7 @@ dependencies = [
 [[package]]
 name = "openidea-plugin"
 version = "0.1.0"
-source = "git+https://github.com/wjqburning/openidea.git?rev=fd3c3d03e13f4e8189fb5b2655c0f56efe9659dd#fd3c3d03e13f4e8189fb5b2655c0f56efe9659dd"
+source = "git+https://github.com/wjqburning/openidea.git?rev=c964d8f02925be89006d96059fc60c63dcec4aff#c964d8f02925be89006d96059fc60c63dcec4aff"
 dependencies = [
  "serde",
  "serde_json",

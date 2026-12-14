@@ -1,4 +1,4 @@
-/* Web tabs receive the IDE palette and fonts. Control metrics follow Islands. */
+/* OpenIDEA updates these variables in place when the theme or density changes. */
 :root {
   color-scheme: light dark;
   --canvas: var(--openidea-bg, Canvas);
@@ -8,7 +8,8 @@
   --primary-bg: var(--openidea-bg-button-primary, var(--accent));
   --primary-fg: var(--openidea-fg-button-primary, var(--on-accent));
   --toolbar-hover: var(--openidea-bg-toolbar-hover, var(--hover));
-  --toolbar-radius: var(--openidea-toolbar-radius, 6px);
+  --control-radius: var(--openidea-radius-control, 4px);
+  --toolbar-radius: var(--openidea-radius-toolbar-button, 6px);
   --faint: var(--openidea-fg-faint, var(--muted));
   --border: var(--openidea-border, #e9eaee);
   --strong: var(--openidea-fg-strong, CanvasText);
@@ -26,9 +27,9 @@
   --warning: var(--openidea-warning, #e98900);
   --popup-shadow: 0 4px 16px #0002, 0 1px 4px #0001;
   --label-width: 9rem;
-  --field-height: var(--openidea-field-height, 28px);
-  --button-height: var(--openidea-button-height, 28px);
-  --small-control: var(--openidea-control-height, 24px);
+  --field-height: var(--openidea-h-field, 28px);
+  --button-height: var(--openidea-h-button, 28px);
+  --small-control: var(--openidea-h-control, 24px);
   --picker-row: var(--openidea-list-row-height, 24px);
   --editor-height: 137px;
   background: var(--canvas);
@@ -48,7 +49,7 @@ button, .picker > summary, input, textarea {
   appearance: none;
   background: var(--input);
   border: 1px solid var(--control-edge);
-  border-radius: 4px;
+  border-radius: var(--control-radius);
 }
 button { min-height: var(--button-height); padding: 0 9px; background: var(--button-bg); }
 .picker > summary, .choice-trigger { min-height: var(--field-height); }
@@ -186,7 +187,7 @@ svg {
   gap: 9px;
   padding-inline: 12px 4px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--control-radius);
 }
 .branch-head .head-title { flex: 1; }
 .head-author { font-weight: 500; max-width: 22%; }
@@ -253,7 +254,7 @@ fieldset { padding: 20px 0 0; margin: 0; border: 0; min-width: 0; }
 .field + .field { margin-top: 18px; }
 .field > label, .field-label { padding-block-start: calc((var(--field-height) - 1.4em) / 2); }
 .title-field { max-width: 600px; }
-.title-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border: 1px solid var(--control-edge); background: var(--input); border-radius: 4px; }
+.title-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border: 1px solid var(--control-edge); background: var(--input); border-radius: var(--control-radius); }
 .title-input:has(#title:focus) { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 input#title, #toggle-wip { min-height: 0; height: calc(var(--field-height) - 2px); }
 input#title { padding-inline: 7px; border: 0; box-shadow: none; }
@@ -320,7 +321,7 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
   .ai-popover { left: 0; }
   .ai-popover::after { left: 70px; }
 }
-.description-editor { border: 1px solid var(--control-edge); border-radius: 4px; min-width: 0; }
+.description-editor { border: 1px solid var(--control-edge); border-radius: var(--control-radius); min-width: 0; }
 .description-toolbar {
   display: flex;
   align-items: center;
@@ -328,7 +329,7 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
   flex-wrap: wrap;
   gap: 4px 8px;
   padding: 4px 8px;
-  border-radius: 4px 4px 0 0;
+  border-radius: var(--control-radius) var(--control-radius) 0 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -336,7 +337,7 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
 .description-toolbar :is(button:not(.picker-menu *), .picker > summary) { color: var(--muted); padding: 0 6px; }
 .description-toolbar button:disabled { color: var(--faint); }
 .description-toolbar button:enabled:hover, .description-toolbar .picker > summary:hover { color: var(--strong); }
-#preview-description[aria-pressed="true"] { color: var(--strong); background: var(--selection); }
+.preview-toggle[aria-pressed="true"] { color: var(--strong); background: var(--selection); }
 .formatting { margin-left: 4px; padding-left: 4px; border-inline-start: 1px solid var(--border); }
 .description-toolbar .formatting button { width: var(--small-control); gap: 0; padding: 0; font-size: 14px; }
 .formatting i { font-family: Georgia, serif; font-size: 16px; }
@@ -347,24 +348,24 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
 #repository-templates button small { margin-inline-start: 6px; color: var(--muted); }
 .template-group { margin-top: 4px; padding: 7px 7px 4px; border-top: 1px solid var(--border); }
 #repository-templates > p { padding: 5px 7px; }
-:is(#markdown-preview, #comment-preview) { overflow: auto; padding: 10px 13px; line-height: 1.55; overflow-wrap: anywhere; }
-:is(#markdown-preview, #comment-preview) > :first-child { margin-top: 0; }
-:is(#markdown-preview, #comment-preview) > :last-child { margin-bottom: 0; }
-:is(#markdown-preview, #comment-preview) p { margin-block: .65em; }
-:is(#markdown-preview, #comment-preview) input[type="checkbox"] { width: auto; margin: 0 5px 0 0; }
-:is(#markdown-preview, #comment-preview) pre { overflow: auto; border-radius: 4px; background: var(--surface); padding: 8px 10px; }
-:is(#markdown-preview, #comment-preview) blockquote { border-inline-start: 3px solid var(--border); padding-inline-start: 10px; margin-inline: 0; color: var(--muted); }
-:is(#markdown-preview, #comment-preview) table { border-collapse: collapse; max-width: 100%; }
-:is(#markdown-preview, #comment-preview) th, :is(#markdown-preview, #comment-preview) td { border: 1px solid var(--border); padding: 4px 8px; }
+.markdown-body { overflow: auto; padding: 10px 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body p { margin-block: .65em; }
+.markdown-body input[type="checkbox"] { appearance: auto; width: auto; height: auto; margin: 0 5px 0 0; }
+.markdown-body pre { overflow: auto; border-radius: 4px; background: var(--surface); padding: 8px 10px; }
+.markdown-body blockquote { border-inline-start: 3px solid var(--border); padding-inline-start: 10px; margin-inline: 0; color: var(--muted); }
+.markdown-body table { border-collapse: collapse; max-width: 100%; }
+.markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 4px 8px; }
 .markdown-link { color: var(--link); text-decoration: underline; }
 .description-editor textarea {
   padding: 7px;
   min-height: var(--editor-height);
   border: 0;
-  border-radius: 0 0 4px 4px;
+  border-radius: 0 0 var(--control-radius) var(--control-radius);
   outline: none;
 }
-:is(#markdown-preview, #comment-preview), #description:not(:placeholder-shown) { min-height: calc(var(--editor-height) + 68px); }
+.description-editor .markdown-body, #description:not(:placeholder-shown) { min-height: calc(var(--editor-height) + 68px); }
 #template-shortcuts { display: none; }
 #description:placeholder-shown:not([hidden]) + #template-shortcuts {
   display: flex;
@@ -372,7 +373,7 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
   gap: 10px;
   padding: 0 16px 12px;
   background: var(--input);
-  border-radius: 0 0 4px 4px;
+  border-radius: 0 0 var(--control-radius) var(--control-radius);
 }
 #template-shortcuts > * { flex: 0 1 200px; }
 #more-templates > summary { width: 100%; height: 100%; }
@@ -597,7 +598,7 @@ button.primary, .actions > button:where(:not(.icon-button)), .cancel-selection {
 .commit-actions, .commit-id { display: flex; align-items: center; }
 .commit-hash { color: inherit; }
 .commit-actions { gap: 8px; }
-.commit-actions > * { background: color-mix(in srgb, var(--muted) 9%, var(--canvas)); border-radius: 4px; }
+.commit-actions > * { background: color-mix(in srgb, var(--muted) 9%, var(--canvas)); border-radius: var(--control-radius); }
 .commit-id { position: relative; color: var(--muted); }
 .commit-hash summary, .commit-details summary { list-style: none; cursor: pointer; }
 .commit-hash summary::-webkit-details-marker, .commit-details summary::-webkit-details-marker { display: none; }
@@ -612,7 +613,7 @@ button.primary, .actions > button:where(:not(.icon-button)), .cancel-selection {
   font-variant-ligatures: none;
 }
 .commit-hash summary:hover { color: var(--link); }
-.commit-actions .commit-hash + button { border-inline-start: 1px solid var(--border); border-radius: 0 4px 4px 0; }
+.commit-actions .commit-hash + button { border-inline-start: 1px solid var(--border); border-radius: 0 var(--control-radius) var(--control-radius) 0; }
 .commit-hash code, .copy-status:not(:empty) {
   position: absolute;
   z-index: 1;
@@ -651,7 +652,7 @@ button.primary, .actions > button:where(:not(.icon-button)), .cancel-selection {
   width: var(--toggle-width);
   height: 19px;
   border: 1px solid var(--control-edge);
-  border-radius: 4px;
+  border-radius: var(--control-radius);
   color: var(--muted);
   font-size: 10px;
 }

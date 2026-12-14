@@ -11,14 +11,17 @@ without granting access to a project, Git or the network.
 | --- | --- |
 | `project.read` | Read the open project's context to associate the request with a local checkout. This grant permits reading project files. |
 | `vcs.read` | Read Git repository information and detect a Codeup remote on open and refresh. |
-| `storage` | Remember list status by account, organization, repository and scope. |
-| `secrets` | Use the host's system keychain for the personal token and browser sign-in credential. |
+| `storage` | Remember the public OAuth client ID and renewal time, list status and the IDs of known work items per account, organization, repository and MR. |
+| `secrets` | Store personal, access and refresh tokens using OpenIDEA Secrets. Only the host injects the saved refresh token into the Yunxiao token request. |
 | `net:openapi-rdc.aliyuncs.com` | Load repository, member, MR, file and check data. Send requested changes to Codeup and Projex. |
 
 [Browser sign-in](user-guide.md#connect-to-codeup) takes priority over a personal
 token. Review the Yunxiao grant before accepting it. For a read-only trial,
 use a personal token limited to the reads you need. The plugin sends review
-comments, descriptions and other edits when you submit them. Saving a shared
+comments, descriptions and other edits when you submit them. **Save draft**
+also sends the comment to Codeup, where it stays unpublished until you
+select it for a review. Unlinking a work item removes its association with
+the current MR in Projex. Saving a shared
 label updates the repository even if you later cancel MR creation.
 
 ## Optional capabilities

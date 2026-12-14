@@ -5,10 +5,10 @@ Both plugin variants use the same view declarations, including the offline sampl
 
 | Component | Use |
 | --- | --- |
-| [wjqburning/openidea · `codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration) | Build the desktop host and `openidea-plugin` CLI from this fork. [`dbf7f65`](https://github.com/wjqburning/openidea/commit/dbf7f65af01669e3ce1b41c661293ed65dcb0207) is the reference snapshot for these instructions. |
+| [wjqburning/openidea · `codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration) | Build the desktop host and `openidea-plugin` CLI from this fork. |
 | [OpenIDEA v0.1.59](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.59) | Lacks the combined review and web tab extensions. No supported stock release has been established. |
 | [Upstream PR #9620](https://github.com/l0ng-ai/openidea/pull/9620) | Provides the foundation for native change reviews. The plugin also needs changes outside this PR. |
-| [Rust SDK at `fd3c3d0`](https://github.com/wjqburning/openidea/commit/fd3c3d03e13f4e8189fb5b2655c0f56efe9659dd) | Compile-time dependency pinned in [Cargo.toml](../Cargo.toml). Building the Wasm component with this SDK does not upgrade the running IDE. |
+| Rust SDK from the integration branch | Use the same revision as [Cargo.toml](../Cargo.toml) for the SDK, CLI and host. The web tab record gained an `icon-data` field within API 1.23. Older components must be rebuilt. |
 
 ## What the fork adds
 
@@ -22,9 +22,18 @@ The API version alone cannot tell you whether a particular host understands thes
 | Creation and detail tabs | `review = true` on web tabs and `openidea.tab.review` embed the native tree and Diff. The initial comparison key lets an overview click reveal a specific file. |
 | Line comments | The native Diff forwards the selected line to the plugin. The plugin displays discussions separately. Full inline threads are tracked in [#3423](https://github.com/l0ng-ai/openidea/issues/3423). |
 
-[WebView theme variables](https://github.com/l0ng-ai/openidea/issues/9844)
-and the [Secrets settings layout fix](https://github.com/l0ng-ai/openidea/pull/9841)
-concern appearance. Neither provides the missing review APIs.
+## Upstream UI support
+
+The creation and detail tabs use OpenIDEA's [WebView theme variables](https://github.com/l0ng-ai/openidea/pull/9865)
+for control colours, heights, corner radii and list density. Compact Mode changes
+apply without reloading the form. The host renders [Secrets settings](https://github.com/l0ng-ai/openidea/pull/9841)
+from the manifest. Both changes are upstream. The review extensions above still
+require the integration build.
+
+Browser session renewal requires the host implementation of
+[form-encoded secret placeholders](https://github.com/l0ng-ai/openidea/pull/9676).
+The pinned SDK's mock expands and form-encodes secrets before passing the
+request to the test handler. It redacts echoed secrets in the response.
 
 ## Before release
 

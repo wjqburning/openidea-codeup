@@ -1,5 +1,6 @@
+mod collaboration;
 use super::{
-    api::{Api, remote_path},
+    api::{Api, Publication, remote_path},
     model::*,
     report, sample,
     tree::Files,
@@ -8,7 +9,7 @@ use openidea_plugin::{HttpResponse, mock::MockHost};
 
 #[test]
 fn markdown_hides_template_hints_but_keeps_examples_and_tables() {
-    let html = super::creation::render_markdown(
+    let html = crate::markdown::render(
         "## Goal\n<!--\nhint one\n\nhint two\n-->\n\n<!--- hint three -->\n\n\
          | Before | After |\n| --- | --- |\n| | |\n\n* [ ] Done <!-- hint four -->\n\n\
          ## Example\n\n`<!-- literal -->`\n\n<script>bad()</script>",
@@ -863,19 +864,29 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
         file: Some(("src/new.rs", 8, "t1", "s2")),
         parent: None,
     };
-    api.post_comment(&m, new_comment(), "  note\n").unwrap();
-    api.post_comment(&m, parent.reply_anchor().unwrap(), "reply")
+    api.post_comment(&m, new_comment(), "  note\n", Publication::Publish)
         .unwrap();
-    api.resolve(&m, "thread#1").unwrap();
+    api.post_comment(
+        &m,
+        parent.reply_anchor().unwrap(),
+        "reply",
+        Publication::Publish,
+    )
+    .unwrap();
+    api.set_resolved(&m, "thread#1", true).unwrap();
     api.change_request(
         &m,
         &crate::actions::Change::Review {
             opinion: crate::actions::Opinion::Pass,
+            drafts: vec![],
             comment: String::new(),
         },
     )
     .unwrap();
-    assert!(api.post_comment(&m, new_comment(), " ").is_err());
+    assert!(
+        api.post_comment(&m, new_comment(), " ", Publication::Publish)
+            .is_err()
+    );
     assert_eq!(host.requests().len() - before, 4);
     assert!(
         host.requests()[before..]
@@ -2375,17 +2386,18 @@ fn detail_tabs_isolate_accounts_and_repositories_and_render_the_selected_pair() 
     let (_host, mut api) = wire();
     let list = api.list(&ListQuery::opened(Filter::Pending), 1).unwrap();
     let mut mr = api.detail(&list.rows[0]).unwrap();
-    let key = super::detail::tab_key(&api, &mr);
-    assert_eq!(key, super::detail::tab_key(&api, &list.rows[0]));
-    assert_ne!(key, super::detail::tab_key(&api, &list.rows[1]));
+    let key = api.request_key(&mr);
+    assert_eq!(key, api.request_key(&list.rows[0]));
+    assert_ne!(key, api.request_key(&list.rows[1]));
     let mut other = mr.clone();
     other.target_project_id += 1;
-    assert_ne!(key, super::detail::tab_key(&api, &other));
+    assert_ne!(key, api.request_key(&other));
     let patches = api.patches(&mr).unwrap();
     let pair = Pair::latest(&patches).unwrap();
     let files = Files::new(&api.org, &mr, pair.range(), api.tree(&mr, &pair).unwrap()).unwrap();
     mr.description = Some("**Example** <script>bad()</script>".into());
     let page = super::detail::overview(&api, &mr, &patches, &pair, &files);
+    assert_eq!(page["createdAt"], "2026-10-03T08:00:00Z");
     assert_eq!(page["right"], pair.right.patch_set_biz_id);
     assert_eq!(page["base"], true);
     let reverse = Pair::select(
@@ -2423,7 +2435,7 @@ fn detail_tabs_isolate_accounts_and_repositories_and_render_the_selected_pair() 
     assert!(!page.to_string().contains("<script>"));
     assert!(!page.to_string().contains("test-only"));
     api.uid.push('2');
-    assert_ne!(key, super::detail::tab_key(&api, &mr));
+    assert_ne!(key, api.request_key(&mr));
 }
 
 #[test]
@@ -2440,6 +2452,7 @@ fn detail_actions_verify_state_identity_and_latest_versions_before_writing() {
     let choices = Session::new(api.clone());
     let approve = Change::Review {
         opinion: Opinion::Pass,
+        drafts: vec![],
         comment: String::new(),
     };
     let merge = Change::Merge {
@@ -2635,7 +2648,7 @@ fn discussion_feed_preserves_dates_and_omits_deleted_replies() {
         ]
     }))
     .unwrap();
-    let row = super::detail::comment_row(&comment);
+    let row = super::detail::comment_row(&comment, "me");
     assert_eq!(row["date"], "2026-12-10T12:00:00Z");
     assert_eq!(row["replies"].as_array().unwrap().len(), 1);
     assert_eq!(row["replies"][0]["content"], "Answer");

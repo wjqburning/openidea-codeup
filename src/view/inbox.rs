@@ -230,6 +230,11 @@ impl Inbox {
                 }
                 action if self.created_to_open.is_none() => {
                     if let Some(query) = self.list.choose(&self.api, action)? {
+                        if action == "search"
+                            && let Some(mr) = self.api.request_reference(&query.search)?
+                        {
+                            return detail::open(&self.api, &mr, pane.view, &pane.state);
+                        }
                         self.list.apply(&self.api, query)?;
                     }
                     Ok(())

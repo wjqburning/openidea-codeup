@@ -1,6 +1,6 @@
 id = "wjqburning.codeup"
 name = "Codeup"
-version = "0.1.39"
+version = "0.1.40"
 license = "Apache-2.0"
 description = "Review Alibaba Cloud Codeup merge requests with native diffs and discussion actions."
 engines.openidea = "^1.23"
@@ -12,12 +12,12 @@ required = ["project.read", "vcs.read", "storage", "secrets", "net:openapi-rdc.a
 optional = ["clipboard", "process:git", "ide.commands", "editor.read"]
 
 [capabilities.reasons]
-"storage" = "Remember the last merge request status per account, repository and list."
+"storage" = "Remember the public OAuth client ID, renewal time, list status and work item IDs."
 "process:git" = "Check conflicts and fetch missing commits. After confirmation, switch to the source branch and merge the target locally without committing."
 "ide.commands" = "Refresh Git status and open OpenIDEA's native Resolve Conflicts dialog."
 "editor.read" = "Check for unsaved editors before switching branches or merging."
 "clipboard" = "Copy a commit SHA when you click the copy icon."
-"secrets" = "Use the Codeup token in request headers through the system keychain."
+"secrets" = "Store sign-in tokens in the system keychain and use them for Codeup requests and automatic renewal."
 "net:openapi-rdc.aliyuncs.com" = "Read and create Codeup merge requests, look up reviewers, and save labels and review actions on request."
 "vcs.read" = "Identify this project's Codeup remote without changing branches."
 
@@ -30,6 +30,11 @@ description = "Read Codeup and grant permissions for merge request creation and 
 name = "oauth_access"
 label = "Yunxiao browser sign-in"
 description = "Saved automatically after login. Clear to use a personal token instead."
+
+[[contributes.secrets]]
+name = "oauth_refresh"
+label = "Yunxiao automatic renewal"
+description = "Saved by browser sign-in. Clear both browser credentials to sign out."
 
 [contributes.settings]
 schema = "settings.schema.json"

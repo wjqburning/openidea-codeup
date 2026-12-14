@@ -28,15 +28,37 @@ pub(crate) enum Strategy {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Change {
-    Review { opinion: Opinion, comment: String },
-    Merge { strategy: Strategy, message: String },
+    Review {
+        opinion: Opinion,
+        comment: String,
+        #[serde(default)]
+        drafts: Vec<String>,
+    },
+    Merge {
+        strategy: Strategy,
+        message: String,
+    },
     Close,
     Reopen,
-    Title { title: String },
-    Description { description: String },
-    Reviewers { ids: Vec<String> },
-    Labels { ids: Vec<String> },
-    WorkItem { id: String },
+    Title {
+        title: String,
+    },
+    Description {
+        description: String,
+    },
+    Reviewers {
+        ids: Vec<String>,
+    },
+    Labels {
+        ids: Vec<String>,
+    },
+    WorkItem {
+        id: String,
+    },
+    UnlinkWorkItem {
+        id: String,
+        relation: String,
+    },
 }
 
 pub(crate) fn stale() -> String {
@@ -129,7 +151,9 @@ impl Change {
             return Err(stale());
         }
         let allowed = match self {
-            Self::Review { opinion, comment } => {
+            Self::Review {
+                opinion, comment, ..
+            } => {
                 api::validate_description(comment)?;
                 match opinion {
                     Opinion::Pass => live.can_approve(&api.uid),
@@ -170,13 +194,19 @@ impl Change {
             Self::Labels { ids } => {
                 live.active() && !ids.is_empty() && selected(ids, &choices.labels)
             }
-            Self::WorkItem { id } => {
-                live.active()
-                    && choices.work_items.contains(id)
-                    && !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            Self::WorkItem { id } | Self::UnlinkWorkItem { id, .. } => {
+                if !live.active() || !choices.work_items.contains(id) || !api::valid_id(id) {
+                    return Err(stale());
+                }
+                let expected = if let Self::UnlinkWorkItem { relation, .. } = self {
+                    Some(relation.as_str())
+                } else {
+                    None
+                };
+                if api.relation(&live, id)?.as_deref() != expected {
+                    return Err(stale());
+                }
+                true
             }
         };
         if !allowed {
@@ -186,7 +216,13 @@ impl Change {
             )
             .into());
         }
-        api.change_request(&live, self)
+        api.change_request(&live, self)?;
+        match self {
+            Self::WorkItem { id } => api.remember_items(&live, std::slice::from_ref(id), None),
+            Self::UnlinkWorkItem { id, .. } => api.remember_items(&live, &[], Some(id)),
+            _ => {}
+        }
+        Ok(())
     }
 }
 

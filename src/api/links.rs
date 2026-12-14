@@ -1,0 +1,189 @@
+//! Resolve pasted Codeup references via the configured API origin and repository.
+use super::{Api, Mr, ResultOf, codeup_web_repo, enc, request, tr};
+use openidea_plugin::{LogLevel, host};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+fn invalid_reference() -> String {
+    tr(
+        "Enter an MR link for this repository, !number or id:business-id.",
+        "请输入当前仓库的合并请求链接、!编号或 id:业务ID。",
+    )
+    .into()
+}
+
+impl Api {
+    pub(crate) fn request_key(&self, mr: &Mr) -> String {
+        let account = Sha256::digest(serde_json::to_vec(&(&self.org, &self.uid)).unwrap());
+        format!("{account:x}:{}:{}", mr.target_project_id, mr.local_id)
+    }
+
+    pub(crate) fn request_reference(&self, input: &str) -> ResultOf<Option<Mr>> {
+        let input = input.trim();
+        let mut expected_repo = None;
+        let mut by_id = false;
+        let value = if input.starts_with("https://codeup.aliyun.com/") {
+            let url = input
+                .split(['?', '#'])
+                .next()
+                .ok_or_else(invalid_reference)?
+                .trim_end_matches('/');
+            let (repo, number) = url.rsplit_once("/change/").ok_or_else(invalid_reference)?;
+            expected_repo = Some(codeup_web_repo(repo).ok_or_else(invalid_reference)?);
+            number
+        } else if let Some(id) = input.strip_prefix("id:") {
+            by_id = true;
+            id.trim()
+        } else if let Some(number) = input
+            .strip_prefix(['!', '#'])
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        {
+            number
+        } else {
+            return Ok(None);
+        };
+        let mr: Mr = if by_id {
+            if self.demo() || !valid_id(value) {
+                return Err(invalid_reference());
+            }
+            self.get(&format!("changeRequests/{}", enc(value)))?
+        } else {
+            let number = value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0 && n.to_string() == value)
+                .ok_or_else(invalid_reference)?;
+            if let Some(path) = expected_repo
+                && path != self.repository_path()?
+            {
+                return Err(invalid_reference());
+            }
+            let mr: Mr = self.get(&format!(
+                "repositories/{}/changeRequests/{number}",
+                self.repo
+            ))?;
+            if mr.local_id != number {
+                return Err(invalid_reference());
+            }
+            mr
+        };
+        if mr.local_id == 0 || mr.target_project_id != self.repo {
+            return Err(invalid_reference());
+        }
+        Ok(Some(mr))
+    }
+
+    // Projex lists relations per work item. Remember only IDs and recheck each
+    // association before showing it, including IDs submitted during creation.
+    fn item_key(&self, mr: &Mr) -> String {
+        format!("mr.items.{}", self.request_key(mr))
+    }
+
+    pub(crate) fn known_items(&self, mr: &Mr) -> ResultOf<Vec<String>> {
+        if self.demo() || mr.target_project_id != self.repo {
+            return Err(crate::actions::stale());
+        }
+        let Some(value) = host::storage::get(&self.item_key(mr)).map_err(|e| e.to_string())? else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<String> = serde_json::from_str(&value).map_err(|e| e.to_string())?;
+        if ids.iter().any(|id| !valid_id(id)) {
+            return Err(crate::actions::stale());
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn remember_items(&self, mr: &Mr, add: &[String], remove: Option<&str>) {
+        if self.demo() || (add.is_empty() && remove.is_none()) {
+            return;
+        }
+        // A local storage failure must not turn a confirmed write into a retry.
+        let save = || -> ResultOf<()> {
+            let mut ids = self.known_items(mr)?;
+            let previous = ids.clone();
+            ids.retain(|id| Some(id.as_str()) != remove);
+            for id in add {
+                if !valid_id(id) {
+                    return Err(crate::actions::stale());
+                }
+                if !ids.contains(id) {
+                    ids.push(id.clone())
+                }
+            }
+            if ids != previous {
+                let value = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+                host::storage::set(&self.item_key(mr), &value).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        if let Err(error) = save() {
+            host::log(
+                LogLevel::Warn,
+                &format!("Cannot save MR work item IDs: {error}"),
+            )
+        }
+    }
+
+    pub(crate) fn linked_item(
+        &self,
+        mr: &Mr,
+        id: &str,
+    ) -> ResultOf<Option<(super::WorkItem, String)>> {
+        if !self.known_items(mr)?.iter().any(|v| v == id) {
+            return Err(crate::actions::stale());
+        }
+        let Some(relation) = self.relation(mr, id)? else {
+            self.remember_items(mr, &[], Some(id));
+            return Ok(None);
+        };
+        Ok(Some((self.work_item(id)?, relation)))
+    }
+
+    pub(crate) fn relation(&self, mr: &Mr, item: &str) -> ResultOf<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Relation {
+            business_id: String,
+            project_id: String,
+            category: String,
+            relation_record_id: String,
+        }
+        if self.demo() || self.repo != mr.target_project_id || !valid_id(item) {
+            return Err(crate::actions::stale());
+        }
+        let path = self.relations_path(item);
+        let records: Vec<Relation> = request(
+            &format!("{path}?category=codeupMergeRequest"),
+            None,
+            self.connection,
+        )?;
+        let repo = self.repo.to_string();
+        let number = mr.local_id.to_string();
+        let mut matching = records.into_iter().filter(|r| {
+            r.category == "codeupMergeRequest" && r.project_id == repo && r.business_id == number
+        });
+        let Some(record) = matching.next() else {
+            return Ok(None);
+        };
+        if matching.next().is_some() || !valid_id(&record.relation_record_id) {
+            return Err(crate::actions::stale());
+        }
+        Ok(Some(record.relation_record_id))
+    }
+
+    pub(super) fn relations_path(&self, item: &str) -> String {
+        format!(
+            "/projex/organizations/{}/workitems/{}/extRelationRecords",
+            enc(&self.org),
+            enc(item)
+        )
+    }
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}

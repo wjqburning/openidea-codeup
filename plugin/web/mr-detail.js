@@ -4,6 +4,7 @@ const strings = {
   ...pickerStrings, ...actionStrings, ...editorStrings,
   previous: ["Previous thread", "上一条讨论"], next: ["Next thread", "下一条讨论"],
   tree: ["File tree", "文件树"], filter: ["Filter activity", "筛选动态"],
+  ...activityStrings,
   versions: ["Versions", "版本动态"], allActivity: ["All activity", "全部动态"],
   noActivity: ["No matching activity", "暂无相关动态"],
   emptyComment: ["No comment yet", "暂无评论内容"],
@@ -65,7 +66,7 @@ function navigate(name, args) {
 async function run(task) {
   if (busy || (savedNeedsRefresh && task !== reloadPage)) return;
   busy = true;
-  $("publish").querySelector(".primary").disabled = true;
+  $("publish").querySelector(".primary").disabled = $("save-draft").disabled = true;
   $("left").disabled = $("right").disabled = true;
   notice("");
   document.body.setAttribute("aria-busy", "true");
@@ -78,7 +79,7 @@ async function run(task) {
   } finally {
     document.body.removeAttribute("aria-busy");
     busy = false;
-    $("publish").querySelector(".primary").disabled = false;
+    $("publish").querySelector(".primary").disabled = $("save-draft").disabled = false;
     $("left").disabled = $("right").disabled = false;
     if (current) setVersions();
     const next = pendingNavigation;
@@ -221,7 +222,6 @@ function render(result) {
   $("reviewers").replaceChildren(...m.reviewers.map(p => person(p.name,
     t(p.status === "PASS" ? "pass" : p.status === "NOT_PASS" ? "reject" : "pending"))));
   if (!m.reviewers.length) $("reviewers").append(node("span", "muted", t("nobody")));
-  displayLabels(m);
   const description = $("markdown-preview");
   if (m.description.html) description.innerHTML = m.description.html;
   else description.replaceChildren(node("div", "plain", m.description.text || t("noDescription")));
@@ -229,60 +229,42 @@ function render(result) {
   paths(m);
   setVersions();
   const patch = m.versions.find(p => p.id === m.right);
+  $("draft-panel").hidden = sample;
   $("publish").hidden = sample || !patch?.source;
   $("comment-version").textContent = patch?.source ? t("version") + patch.version : "";
 }
 
-function renderTimeline() {
-  const filter = $("activity-filter").value;
-  const timeline = $("timeline");
-  const m = current;
-  const entries = [];
-  const latest = new Map();
-  for (const p of m.versions) {
-    if (!latest.has(p.source) || p.version > latest.get(p.source).version) latest.set(p.source, p);
-  }
-  for (const patch of filter === "all" || filter === "versions" ? m.versions : []) {
-    const row = node("div", "event");
-    const marker = node("span", "event-icon");
-    marker.setAttribute("aria-hidden", "true");
-    marker.innerHTML = patch.source
-      ? '<svg viewBox="0 0 16 16"><path d="M1 8h4m6 0h4"/><circle cx="8" cy="8" r="3"/></svg>'
-      : '<svg viewBox="0 0 16 16"><path d="M4 4v8m0-4h4q4 0 4-4"/><circle cx="4" cy="3" r="1.5"/><circle cx="12" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/></svg>';
-    row.append(marker);
-    const name = (patch.source ? t("version") : t("base")) + patch.version;
-    const opposite = latest.get(!patch.source);
-    const link = button(name, () => patch.source ? compare(opposite.id, patch.id) : compare(patch.id, opposite.id), "link");
-    row.append(node("span", "muted", patch.source ? t("added") : t("changed")), link, node("code", "muted", patch.sha.slice(0, 8)));
-    if (patch.date) row.append(node("time", "muted", dateText(patch.date)));
-    entries.push({ row, date: patch.date });
-  }
-  if (filter !== "versions") {
-    for (const c of discussions) {
-      if (filter === "unresolved" && c.resolved !== false) continue;
-      entries.push({ row: commentRow(c), date: c.date });
+async function loadDrafts(target, selecting) {
+  const list = node("div");
+  target.replaceChildren(list);
+  list.setAttribute("aria-busy", "true");
+  try {
+    const drafts = await ask("drafts");
+    if (!list.isConnected) return;
+    if (!drafts.length) list.append(node("small", "muted", t("noDrafts")));
+    else if (selecting) list.append(node("strong", "", t("includeDrafts")));
+    for (const c of drafts) {
+      if (selecting) {
+        const label = node("label", "checkbox");
+        const box = node("input");
+        box.type = "checkbox";
+        box.value = c.key;
+        label.append(box, node("span", "plain", [locationLabel(c), c.content].filter(Boolean).join(" · ")));
+        list.append(label);
+      } else {
+        list.append(commentRow(c, true));
+      }
     }
+  } catch (error) {
+    list.append(node("span", "error", error.message), button(t("retry"), () => loadDrafts(target, selecting)));
+  } finally {
+    list.removeAttribute("aria-busy");
   }
-  for (const entry of entries) {
-    const time = Date.parse(entry.date);
-    entry.time = Number.isFinite(time) ? time : Infinity;
-  }
-  entries.sort((a, b) => a.time - b.time);
-  timeline.replaceChildren(...entries.map(e => e.row));
-  if (!entries.length && !$("discussion").childElementCount && !$("discussion").hasAttribute("aria-busy")) timeline.append(node("p", "muted", t("noActivity")));
-}
-
-function commentRow(c) {
-  const row = node("article", "comment");
-  const heading = person(c.author, c.path ? c.path + (c.line ? ":" + c.line : "") : "");
-  if (c.date) heading.append(node("time", "muted", dateText(c.date)));
-  row.append(heading, node("p", "", c.content));
-  for (const reply of c.replies || []) row.append(commentRow(reply));
-  return row;
 }
 
 let activityRequest = 0;
 async function activity() {
+  if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
   const target = $("discussion");
   const token = ++activityRequest;
   const data = current;
@@ -388,6 +370,8 @@ async function reloadPage() {
   commits = undefined;
   render(data);
   await show(page === "commit" ? "commits" : page || "overview");
+  void displayLabels();
+  if (!sample) void displayItems();
 }
 
 function load() {
@@ -465,27 +449,29 @@ async function start() {
   prepareReviewMenus([...document.querySelectorAll(".action-menu")], [$("changes")]);
   $("previous").onclick = () => navigate(threadFilter, { backward: true });
   $("next").onclick = () => navigate(threadFilter, { backward: false });
-  setChoices($("activity-filter"), [
-    { value: "all", label: t("allActivity") },
-    { value: "versions", label: t("versions") },
-    { value: "comments", label: t("comments") },
-    { value: "unresolved", label: t("unresolved") },
-  ], "all", renderTimeline);
+  prepareActivityFilter("all");
   showPreview = markdownControls($("content"), $("comment-preview"), ask, t("emptyComment"));
   for (const tab of document.querySelectorAll("[data-page]")) tab.onclick = () => navigate(tab.dataset.page);
   $("content").placeholder = t("commentHint");
-  $("content").addEventListener("invalid", () => showPreview(false));
+  $("draft-panel").ontoggle = () => {
+    if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
+    else $("draft-list").replaceChildren();
+  };
   $("publish").onsubmit = event => {
     event.preventDefault();
     void run(async () => {
       const content = $("content").value;
-      const result = await ask("comment", { content, patch: current.right });
+      const publication = event.submitter === $("save-draft") ? "draft" : "publish";
+      const result = await ask("comment", { content, patch: current.right, publication });
       if ($("content").value === content) {
         $("content").value = "";
         showPreview(false);
       }
       render(result);
-      void activity();
+      if (publication === "draft") {
+        if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
+        else $("draft-panel").open = true;
+      } else void activity();
     });
   };
   await load();

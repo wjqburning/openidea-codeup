@@ -23,7 +23,7 @@ thread_local! {
 }
 
 pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -> ResultOf<()> {
-    let key = crate::detail::tab_key(api, mr);
+    let key = api.request_key(mr);
     let title = format!(
         "!{} · {}",
         mr.local_id,
@@ -67,25 +67,68 @@ struct Request {
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Action {
     Load,
-    Compare { left: String, right: String },
-    Files { locate: Option<String> },
+    Compare {
+        left: String,
+        right: String,
+    },
+    Files {
+        locate: Option<String>,
+    },
     Commits,
-    Commit { sha: String },
+    Commit {
+        sha: String,
+    },
     Checks,
-    CommitDetails { sha: String },
-    CopySha { sha: String },
-    Markdown { text: String },
-    StepThread { unresolved: bool, backward: bool },
-    Comments { unresolved: bool },
+    CommitDetails {
+        sha: String,
+    },
+    CopySha {
+        sha: String,
+    },
+    Markdown {
+        text: String,
+    },
+    StepThread {
+        unresolved: bool,
+        backward: bool,
+    },
+    Comments {
+        unresolved: bool,
+    },
     Activity,
+    Drafts,
+    EditComment {
+        key: String,
+        draft: bool,
+        edit: crate::api::CommentEdit,
+    },
     Web,
     ResolveConflicts,
-    Archive { file: crate::actions::Archive },
+    Archive {
+        file: crate::actions::Archive,
+    },
     Description,
     AttachedLabels,
-    Picker { picker: creation::Action },
-    Change { change: crate::actions::Change },
-    Comment { content: String, patch: String },
+    KnownWorkItems,
+    LinkedItem {
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    WorkItemRelation {
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    Picker {
+        picker: creation::Action,
+    },
+    Change {
+        change: crate::actions::Change,
+    },
+    Comment {
+        content: String,
+        patch: String,
+        publication: crate::api::Publication,
+    },
 }
 
 impl Editor {
@@ -141,7 +184,7 @@ impl Editor {
         match request.action {
             Action::Load => {}
             Action::Markdown { text } => {
-                return creation::render_markdown(&text).map(|html| json!({"html":html}));
+                return crate::markdown::render(&text).map(|html| json!({"html":html}));
             }
             Action::CopySha { sha } if !api.demo() && crate::api::is_full_sha(&sha) => {
                 find_commit(&sha)?;
@@ -190,8 +233,25 @@ impl Editor {
             Action::Activity => {
                 let comments = api.comments(&r.mr, false)?;
                 return Ok(Value::Array(
-                    comments.iter().map(crate::detail::comment_row).collect(),
+                    comments
+                        .iter()
+                        .map(|c| crate::detail::comment_row(c, &api.uid))
+                        .collect(),
                 ));
+            }
+            Action::Drafts if !api.demo() => {
+                let drafts = api.drafts(&r.mr)?;
+                return Ok(Value::Array(
+                    drafts
+                        .iter()
+                        .map(|c| crate::detail::comment_row(c, &api.uid))
+                        .collect(),
+                ));
+            }
+            Action::EditComment { key, draft, edit } if !api.demo() => {
+                api.edit_comment(&r.mr, &key, draft, &edit)?;
+                self.revision += 1;
+                return Ok(json!({"saved":true}));
             }
             Action::Checks => {
                 return Ok(crate::report::overview(api, &r.mr, &r.pair));
@@ -206,6 +266,23 @@ impl Editor {
                 return Ok(Value::Null);
             }
             Action::Description => return Ok(json!(r.mr.description)),
+            Action::KnownWorkItems if !api.demo() => return Ok(json!(api.known_items(&r.mr)?)),
+            Action::LinkedItem { item_id } if !api.demo() => {
+                let Some((row, relation)) = api.linked_item(&r.mr, &item_id)? else {
+                    return Ok(Value::Null);
+                };
+                self.choices.work_items.insert(item_id);
+                return Ok(json!({"row":row,"relation":relation}));
+            }
+            Action::WorkItemRelation { item_id }
+                if !api.demo() && r.mr.active() && self.choices.work_items.contains(&item_id) =>
+            {
+                let relation = api.relation(&r.mr, &item_id)?;
+                if relation.is_some() {
+                    api.remember_items(&r.mr, std::slice::from_ref(&item_id), None);
+                }
+                return Ok(json!({"relation":relation}));
+            }
             Action::AttachedLabels if !api.demo() => {
                 let labels = api.attached_labels(&r.mr)?;
                 if !r
@@ -249,9 +326,11 @@ impl Editor {
                 self.revision += 1;
                 return Ok(json!({"saved":true}));
             }
-            Action::Comment { content, patch }
-                if !api.demo() && r.pair.right.related_merge_item_type == Side::MergeSource =>
-            {
+            Action::Comment {
+                content,
+                patch,
+                publication,
+            } if !api.demo() && r.pair.right.related_merge_item_type == Side::MergeSource => {
                 if r.pair.right.patch_set_biz_id != patch {
                     return Err(tr("Comment version changed", "评论对应的版本已变更").into());
                 }
@@ -263,8 +342,11 @@ impl Editor {
                         parent: None,
                     },
                     &content,
+                    publication,
                 )?;
-                r.record_comment();
+                if publication == crate::api::Publication::Publish {
+                    r.record_comment();
+                }
             }
             _ => return Err("Action unavailable".into()),
         }
@@ -395,9 +477,9 @@ impl Mount {
                 Ok(())
             }
             Event::Tree(ViewEvent::Button(id))
-                if !api.demo() && matches!(id.as_str(), "reply" | "resolve") =>
+                if !api.demo() && matches!(id.as_str(), "reply" | "resolve" | "reopen") =>
             {
-                wrote = r.discuss(api, id == "resolve").map_err(Error::Failed)?;
+                wrote = r.discuss(api, &id).map_err(Error::Failed)?;
                 Ok(())
             }
             Event::Tree(ViewEvent::Button(id)) if id == "transcript" => {
@@ -410,7 +492,7 @@ impl Mount {
             let editor = editor.borrow();
             editor.sync_lists();
             let review = editor.review.as_ref().ok_or(Error::Stale)?;
-            let key = crate::detail::tab_key(&editor.api, &editor.request);
+            let key = editor.api.request_key(&editor.request);
             let event = json!({
                 "event": "discussionChanged", "revision": self.revision,
                 "comments": review.mr.total_comment_count, "unresolved": review.mr.un_resolved_comment_count

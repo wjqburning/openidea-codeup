@@ -10,6 +10,7 @@ mod detail;
 mod discussion;
 mod filters;
 mod inbox;
+mod markdown;
 mod model;
 mod report;
 #[cfg(any(feature = "preview", test))]

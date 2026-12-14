@@ -3,7 +3,7 @@ mod detail;
 mod inbox;
 use crate::{
     Codeup, ResultOf,
-    api::{Api, CommentAnchor},
+    api::{Api, CommentAnchor, Publication},
     creation,
     discussion::Discussion,
     model::*,
@@ -145,9 +145,12 @@ impl ReviewState {
                 if c.reply_anchor().is_ok() {
                     r.toolbar.push(button("reply", tr("Reply", "回复"), None));
                 }
-                if c.resolved == Some(false) {
-                    r.toolbar
-                        .push(button("resolve", tr("Resolve", "解决讨论"), None));
+                if let Some(resolved) = c.resolved {
+                    r.toolbar.push(if resolved {
+                        button("reopen", tr("Reopen discussion", "重新打开讨论"), None)
+                    } else {
+                        button("resolve", tr("Resolve", "解决讨论"), None)
+                    });
                 }
             }
         }
@@ -638,11 +641,21 @@ impl ReviewState {
             )
             .into());
         }
-        let prompt = format!(
-            "{} · !{} · {path}:{line}",
-            tr("Publish line comment", "发布行内评论"),
-            self.mr.local_id
-        );
+        let publish = tr("Publish line comment", "发布行内评论");
+        let draft = tr("Save line comment as draft", "将行内评论保存为草稿");
+        let options = [
+            openidea_plugin::PickItem::new("publish", publish),
+            openidea_plugin::PickItem::new("draft", draft),
+        ];
+        let (publication, title) = match host::pick(tr("Line comment", "行内评论"), &options)
+            .map_err(|e| e.to_string())?
+            .as_deref()
+        {
+            Some("publish") => (Publication::Publish, publish),
+            Some("draft") => (Publication::Draft, draft),
+            _ => return Ok(false),
+        };
+        let prompt = format!("{} · !{} · {path}:{line}", title, self.mr.local_id);
         if let Some(content) = host::input_multiline(&prompt, None).map_err(|e| e.to_string())? {
             api.post_comment(
                 &self.mr,
@@ -657,7 +670,19 @@ impl ReviewState {
                     parent: None,
                 },
                 &content,
+                publication,
             )?;
+            if publication == Publication::Draft {
+                host::notify(
+                    NotificationLevel::Info,
+                    "Codeup",
+                    tr(
+                        "Draft saved. Select it when reviewing.",
+                        "草稿已保存，可在评审时勾选提交。",
+                    ),
+                );
+                return Ok(false);
+            }
             self.record_comment();
             host::notify(
                 NotificationLevel::Info,
@@ -687,28 +712,40 @@ impl ReviewState {
         Some(comment)
     }
 
-    fn discuss(&mut self, api: &Api, resolve: bool) -> ResultOf<bool> {
+    fn discuss(&mut self, api: &Api, action: &str) -> ResultOf<bool> {
         let Some(comment) = self.thread() else {
             return Err(tr("Select a discussion first", "请先选择一条讨论").into());
         };
-        let id = comment
-            .comment_biz_id
-            .as_deref()
-            .expect("selected thread has an ID");
-        if resolve {
-            if comment.resolved != Some(false) {
-                return Err(tr("This discussion is already resolved", "这条讨论已解决").into());
+        let message = match action {
+            "resolve" | "reopen" => {
+                let resolved = action == "resolve";
+                if comment.resolved != Some(!resolved) {
+                    return Err(crate::actions::stale());
+                }
+                api.edit_comment(
+                    &self.mr,
+                    &comment.key().ok_or_else(crate::actions::stale)?,
+                    false,
+                    &crate::api::CommentEdit::Resolve { resolved },
+                )?;
+                if resolved {
+                    tr("Discussion resolved", "讨论已解决")
+                } else {
+                    tr("Discussion reopened", "讨论已重新打开")
+                }
             }
-            api.resolve(&self.mr, id)?;
-        } else {
-            let anchor = comment.reply_anchor()?;
-            let Some(content) = host::input_multiline(tr("Publish reply", "发布回复"), None)
-                .map_err(|e| e.to_string())?
-            else {
-                return Ok(false);
-            };
-            api.post_comment(&self.mr, anchor, &content)?;
-        }
+            "reply" => {
+                let anchor = comment.reply_anchor()?;
+                let Some(content) = host::input_multiline(tr("Publish reply", "发布回复"), None)
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Ok(false);
+                };
+                api.post_comment(&self.mr, anchor, &content, Publication::Publish)?;
+                tr("Reply published", "回复已发布")
+            }
+            _ => return Err(crate::actions::stale()),
+        };
         // A reply may change the server's discussion totals independently of its parent.
         match api.detail(&self.mr) {
             Ok(mr) => {
@@ -724,11 +761,6 @@ impl ReviewState {
         self.selected_thread = None;
         let Mode::Comments(d) = &mut self.mode else {
             unreachable!()
-        };
-        let message = if resolve {
-            tr("Discussion resolved", "讨论已解决")
-        } else {
-            tr("Reply published", "回复已发布")
         };
         if let Ok(comments) = api.comments(&self.mr, d.unresolved) {
             *d = Discussion::new(comments, d.unresolved, &self.files, &self.pair);

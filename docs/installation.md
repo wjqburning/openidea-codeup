@@ -8,14 +8,12 @@ Even the manifest validator needs the fork's extensions. See [compatibility](com
 
 Follow the fork's [platform prerequisites](https://github.com/wjqburning/openidea/blob/codex/codeup-integration/docs/en/contribute/setup.mdx)
 for Rust, Node, pnpm and Tauri. In a new parent directory, use the following
-commands in a POSIX shell. The checkout line pins the [reference build](https://github.com/wjqburning/openidea/commit/dbf7f65af01669e3ce1b41c661293ed65dcb0207).
-Omit that line to follow the branch tip.
+commands in a POSIX shell.
 
 ```sh
 git clone --branch codex/codeup-integration https://github.com/wjqburning/openidea.git openidea
 git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
-git checkout --detach dbf7f65af01669e3ce1b41c661293ed65dcb0207
 pnpm install --frozen-lockfile
 cargo build --locked -p ide-host --bin openidea-plugin
 pnpm tauri dev

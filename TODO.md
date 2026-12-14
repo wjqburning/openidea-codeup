@@ -9,6 +9,19 @@ the implementation checklist.
 Write requests have been tested against mock responses. Live verification has
 covered opening and cancelling the comment and reply dialogs.
 
+## Current scope
+
+Focus on Codeup merge requests in the current repository. Include finding,
+creating, comparing, reviewing, resolving conflicts and merging requests.
+Include interactions and design work on these screens, such as version
+selection, Markdown, reviewers, labels and work item links. Follow Codeup
+for the workflow and OpenIDEA for controls.
+
+Defer cross-repository creation, standalone work item or repository management,
+general attachment hosting and further changes to sign-in. Screenshot paste needs a
+documented MR upload endpoint. Existing read access to fork comparisons stays
+in place.
+
 ## Next up
 
 - [x] **Create a merge request.** Add a native Codeup action that lets the
@@ -25,14 +38,23 @@ covered opening and cancelling the comment and reply dialogs.
 
 ## Complete the developer workflow
 
-- [ ] Open a request by its Codeup business ID when following an MR link.
+- [x] Open a request by its Codeup business ID when following an MR link.
 - [x] Add an optional review message and a **Not pass** review action.
-- [ ] Save draft comments and submit them together with a review.
-- [ ] Edit and delete permitted comments and reopen resolved discussions.
+- [x] Save draft comments and submit them together with a review.
+- [x] Edit and delete permitted comments and reopen resolved discussions.
 - [x] Edit an MR's title, description, and reviewers.
 - [x] Close and reopen MRs.
 - [x] Merge an MR. Show the target branch, the latest conflict and required
   check status, and the allowed merge methods before confirmation.
+
+### Remaining gaps in the MR view
+
+- [ ] Direct label removal. The documented attach operation accepts label IDs
+  without specifying detach or replacement behavior. Use the MR page for removal.
+- [ ] Discover all work items from the MR. The Projex lookup starts from a
+  work item. The sidebar verifies known IDs and links to the full list.
+- [ ] Complete activity history. Available snapshots cover creation, current
+  review votes, versions, comments and the latest edit and resolution changes.
 
 ## Codeup OpenAPI method inventory
 
@@ -51,7 +73,7 @@ regional variants when available.
 | --- | --- | --- | --- |
 | [`ListChangeRequests`](https://help.aliyun.com/zh/yunxiao/developer-reference/listchangerequests-query-the-list-of-merge-requests) | `GET O/changeRequests` | Filter, search, sort, and page through MRs. | Integrated. The panel exposes All, Needs my review, Created by me, title search, and automatic paging on scroll. |
 | [`GetChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/getchangerequest-query-merge-request) | `GET M` | Load MR details, participants, review state, conflicts, and counts. | Integrated. |
-| [`GetChangeRequestByBizId`](https://help.aliyun.com/zh/yunxiao/developer-reference/getchangerequestbybizid) | `GET O/changeRequests/{mrBizId}` | Load an MR by its business ID at organization scope. | Backlog. Useful for opening MR links addressed by business ID. |
+| [`GetChangeRequestByBizId`](https://help.aliyun.com/zh/yunxiao/developer-reference/getchangerequestbybizid) | `GET O/changeRequests/{mrBizId}` | Load an MR by its business ID at organization scope. | Integrated via `id:` search, restricted to the current repository. |
 | [`GetChangeRequestTree`](https://help.aliyun.com/zh/yunxiao/developer-reference/getchangerequesttree-queries-the-change-file-tree-for-merge-requests) | `GET M/diffs/changeTree` | Load changed paths, line counts, and old and new object IDs. | Integrated. |
 | [`ListChangeRequestPatchSets`](https://help.aliyun.com/zh/yunxiao/developer-reference/listchangerequestpatchsets-query-the-list-of-merge-request-versions) | `GET M/diffs/patches` | List the source and target review versions. | Integrated. |
 | [`ListChangeRequestCICheckList`](https://help.aliyun.com/zh/yunxiao/developer-reference/listchangerequestcichicklist-query-merge-request-ci-automated-check-list) | `GET M/ciCheckList` | Load review checks for a patch set. | Integrated for displaying checks. |
@@ -60,11 +82,11 @@ regional variants when available.
 
 | Official method | HTTP route | Capability | Plugin coverage |
 | --- | --- | --- | --- |
-| [`ListMergeRequestComments`](https://help.aliyun.com/zh/yunxiao/developer-reference/listmergerequestcomments) | `POST M/comments/list` | Query inline and general comments by publication or resolution state. | Partial. Published comments and unresolved threads are visible. Drafts are pending. |
-| [`CreateChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/createchangerequestcomment) | `POST M/comments` | Publish inline or general comments, reply to a thread, or save a draft. | Partial. Published inline comments, general comments and replies work. Drafts are pending. |
-| [`UpdateChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/updatechangerequestcomment) | `PUT M/comments/{commentBizId}` | Edit comment text or change resolution state. | Partial. Resolve is integrated. Editing and reopening a resolved discussion are pending. |
-| [`DeleteChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/deletechangerequestcomment) | `DELETE M/comments/{commentBizId}` | Delete a comment the account is allowed to delete. | Backlog. |
-| [`ReviewChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/reviewchangerequest-review-merge-request) | `POST M/review` | Submit a pass or a fail, attach a review message, or submit draft comments. | Partial. Pass, fail and review messages are integrated. Draft submission is pending. |
+| [`ListMergeRequestComments`](https://help.aliyun.com/zh/yunxiao/developer-reference/listmergerequestcomments) | `POST M/comments/list` | Query inline and general comments by publication or resolution state. | Published discussions and personal drafts load separately. |
+| [`CreateChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/createchangerequestcomment) | `POST M/comments` | Publish inline or general comments, reply to a thread, or save a draft. | Publish or draft inline and general comments. Replies publish immediately. |
+| [`UpdateChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/updatechangerequestcomment) | `PUT M/comments/{commentBizId}` | Edit comment text or change resolution state. | Edit own comments and resolve or reopen discussions. |
+| [`DeleteChangeRequestComment`](https://help.aliyun.com/zh/yunxiao/developer-reference/deletechangerequestcomment) | `DELETE M/comments/{commentBizId}` | Delete a comment the account is allowed to delete. | Delete own comments after confirmation. |
+| [`ReviewChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/reviewchangerequest-review-merge-request) | `POST M/review` | Submit a pass or a fail, attach a review message, or submit draft comments. | Both review outcomes support an optional message and selected drafts. |
 
 ### Merge request lifecycle
 
@@ -95,6 +117,8 @@ regional variants when available.
 | [`GetFileBlobs`](https://help.aliyun.com/zh/yunxiao/developer-reference/getfileblobs) | `GET R/files/{path}?ref={ref}` | Integrated. Diff verifies the returned file object IDs. |
 | [`GetProjectLabels`](https://help.aliyun.com/zh/yunxiao/developer-reference/getprojectlabels) | `GET R/labels` | Integrated for choosing labels during creation. |
 | [`GetWorkitem`](https://help.aliyun.com/zh/yunxiao/developer-reference/getworkitem) | `GET /oapi/v1/projex/organizations/{organizationId}/workitems/{id}` | Integrated for verifying work item URLs and IDs during creation. |
+| [`ListWorkitemExtRelationRecords`](https://help.aliyun.com/en/yunxiao/developer-reference/listworkitemextrelationrecords-query-a-list-of-external-resources-associated-with-a-work) | `GET /oapi/v1/projex/organizations/{organizationId}/workitems/{id}/extRelationRecords` | Check a selected item's relationship to the current MR. |
+| [`DeleteWorkitemExtRelationRecord`](https://help.aliyun.com/zh/yunxiao/developer-reference/deleteworkworkkitemextrelationrecord-removes-external-resources-associated-with-a-work-item) | `DELETE /oapi/v1/projex/organizations/{organizationId}/workitems/{id}/extRelationRecords/{relationRecordId}` | Unlink a selected work item after confirmation. |
 | [`ListBranches`](https://help.aliyun.com/zh/yunxiao/developer-reference/listbranches-query-the-list-of-branches) | `GET R/branches` | Integrated for the remote branch picker. |
 | [`GetBranch`](https://help.aliyun.com/zh/yunxiao/developer-reference/getbranch-query-branch-information) | `GET R/branches/{branchName}` | Reference for verifying a selected branch. |
 | [`ListMergeRequestFilesReads`](https://help.aliyun.com/zh/yunxiao/developer-reference/api-devops-2021-06-25-listmergerequestfilesreads) | See the DevOps 2021-06-25 API | Reference. This endpoint lists users who have read changed files. |

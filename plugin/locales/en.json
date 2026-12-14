@@ -4,6 +4,8 @@
   "Organization ID (optional)": "Organization ID (optional)",
   "Repository ID or full Codeup path (optional)": "Repository ID or full Codeup path (optional)",
   "Yunxiao browser sign-in": "Yunxiao browser sign-in",
+  "Yunxiao automatic renewal": "Yunxiao automatic renewal",
+  "Saved by browser sign-in. Clear both browser credentials to sign out.": "Saved by browser sign-in. Clear both browser credentials to sign out.",
   "Saved automatically after login. Clear to use a personal token instead.": "Saved automatically after login. Clear to use a personal token instead.",
   "Read Codeup and grant permissions for merge request creation and review actions.": "Read Codeup and grant permissions for merge request creation and review actions.",
   "All merge requests": "All merge requests",

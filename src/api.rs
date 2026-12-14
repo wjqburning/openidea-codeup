@@ -1,12 +1,17 @@
 //! Fixed-origin Codeup API, with review writes scoped to an explicit merge request.
+mod comments;
+mod links;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(crate) use comments::{CommentEdit, Publication};
+pub(crate) use links::valid_id;
 use openidea_plugin::{HttpRequest, HttpResponse, host};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::HashSet;
 
 const ROOT: &str = "https://openapi-rdc.aliyuncs.com/oapi/v1";
+pub(crate) const MAX_COMMENT_CHARS: usize = 65_535;
 pub const PAGE: usize = 20;
 pub const LABEL_COLORS: [&str; 12] = [
     "#006AD4", "#2FA6A4", "#6190AC", "#4B81D0", "#4D5DBB", "#A16AD7", "#3BA630", "#95B44F",
@@ -127,22 +132,83 @@ fn decode<T: DeserializeOwned>(res: HttpResponse, write: bool) -> ResultOf<Optio
     Err(format!("{reason} (HTTP {})", res.status))
 }
 
-fn send(path: &str, json: Option<(&str, &str)>, connection: Connection) -> ResultOf<HttpResponse> {
+pub(crate) enum SendError {
+    Auth(String),
+    Transport(openidea_plugin::Error),
+}
+
+impl SendError {
+    fn write_error(self, uncertain: impl FnOnce() -> String) -> String {
+        match self {
+            Self::Auth(reason) => reason,
+            Self::Transport(_) => uncertain(),
+        }
+    }
+}
+
+impl From<SendError> for String {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Auth(reason) => reason,
+            SendError::Transport(error) => error.to_string(),
+        }
+    }
+}
+
+fn send(
+    path: &str,
+    json: Option<(&str, &str)>,
+    connection: Connection,
+) -> Result<HttpResponse, SendError> {
     let url = format!("{ROOT}{path}");
     let mut req = HttpRequest::get(&url);
     if let Some((method, body)) = json {
         req.method = method.into();
-        req.body = Some(body.as_bytes().to_vec());
-        req = req.header("Content-Type", "application/json");
+        if method != "DELETE" {
+            // Preserve literal placeholders in user text when OpenIDEA expands body secrets.
+            req.body = Some(body.replace("{{secret:", r"\u007b{secret:").into_bytes());
+            req = req.header("Content-Type", "application/json");
+        }
     }
     req = match connection {
         Connection::Browser => req.header("Authorization", "Bearer {{secret:oauth_access}}"),
         Connection::Personal => req.header("x-yunxiao-token", "{{secret:token}}"),
-        Connection::Sample => return Err("Preview data unavailable".into()),
+        Connection::Sample => return Err(SendError::Auth("Preview data unavailable".into())),
     }
     .header("Accept", "application/json");
     req.timeout_ms = Some(10000);
-    host::fetch(&req).map_err(|e| e.to_string())
+    #[cfg(any(test, not(feature = "preview")))]
+    if connection == Connection::Browser {
+        return crate::auth::send(&req);
+    }
+    host::fetch(&req).map_err(SendError::Transport)
+}
+
+#[test]
+fn user_text_cannot_expand_secrets_and_an_uncertain_write_is_never_replayed() {
+    let h = openidea_plugin::mock::MockHost::install().with_capabilities(&[
+        "secrets",
+        "storage",
+        "net:openapi-rdc.aliyuncs.com",
+    ]);
+    h.declare_secret("oauth_access");
+    h.set_secret("oauth_access", "test-access");
+    h.on_fetch(|req| {
+        let body = std::str::from_utf8(req.body.as_deref().unwrap()).unwrap();
+        assert!(!body.contains("{{secret:"));
+        assert_eq!(
+            serde_json::from_str::<String>(body).unwrap(),
+            "{{secret:oauth_refresh}}"
+        );
+        Err(openidea_plugin::Error::Failed("timeout".into()))
+    });
+    let result = send(
+        "/example",
+        Some(("POST", r#""{{secret:oauth_refresh}}""#)),
+        Connection::Browser,
+    );
+    assert!(matches!(result, Err(SendError::Transport(_))));
+    assert_eq!(h.requests().len(), 1);
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -1037,8 +1103,8 @@ impl Api {
             )
             .to_owned()
         };
-        let response =
-            send(&path, Some((method, &body)), self.connection).map_err(|_| uncertain())?;
+        let response = send(&path, Some((method, &body)), self.connection)
+            .map_err(|e| e.write_error(uncertain))?;
         match response.status {
             200 | 201 => {
                 let label: RepositoryLabel =
@@ -1063,12 +1129,7 @@ impl Api {
     }
 
     pub fn work_item(&self, id: &str) -> ResultOf<WorkItem> {
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !valid_id(id) {
             return Err(tr(
                 "Enter a valid Yunxiao work item ID.",
                 "请输入有效的云效工作项 ID。",
@@ -1149,8 +1210,10 @@ impl Api {
     }
 
     fn send_create(&self, path: &str, body: &str) -> Result<Mr, CreateError> {
-        let response = send(path, Some(("POST", body)), self.connection)
-            .map_err(|_| CreateError::Unconfirmed)?;
+        let response = send(path, Some(("POST", body)), self.connection).map_err(|e| match e {
+            SendError::Auth(reason) => CreateError::Rejected(reason),
+            SendError::Transport(_) => CreateError::Unconfirmed,
+        })?;
         let reason = match response.status {
             200 | 201 => {
                 return serde_json::from_slice(&response.body)
@@ -1270,76 +1333,6 @@ impl Api {
         }
         Ok(data.diffs)
     }
-    pub fn comments(&self, m: &Mr, unresolved: bool) -> ResultOf<Vec<Comment>> {
-        let _task = self.task(tr("Load Codeup discussions", "加载云效讨论"));
-        let path = format!("{}/{}/comments/list", self.root(), Self::mr(m));
-        // Without a comment type Codeup can return only the global discussion.
-        let mut items = Vec::new();
-        for kind in ["INLINE_COMMENT", "GLOBAL_COMMENT"] {
-            for resolved in [false, true] {
-                if unresolved && resolved {
-                    break;
-                }
-                let body =
-                    serde_json::json!({"state":"OPENED","resolved":resolved,"commentType":kind})
-                        .to_string();
-                let page: Vec<Comment> = request(&path, Some(&body), self.connection)?;
-                items.extend(page.into_iter().filter(|c| !c.is_deleted));
-            }
-        }
-        Ok(items)
-    }
-    fn write(&self, m: &Mr, method: &str, endpoint: &str, body: serde_json::Value) -> ResultOf<()> {
-        let _task = self.task(tr("Update Codeup discussion", "更新云效讨论"));
-        let url = format!("{}/{}/{endpoint}", self.root(), Self::mr(m));
-        let reply: serde_json::Value =
-            lookup(&url, Some((method, &body.to_string())), self.connection)?
-                .ok_or_else(not_found)?;
-        if reply == false
-            || reply.get("result").is_some_and(|value| value == false)
-            || reply.get("success").is_some_and(|value| value == false)
-        {
-            return Err(tr("Codeup rejected the review action", "云效未接受此评审操作").into());
-        }
-        Ok(())
-    }
-
-    pub fn post_comment(&self, m: &Mr, anchor: CommentAnchor<'_>, content: &str) -> ResultOf<()> {
-        let content = content.trim();
-        if content.is_empty() || content.chars().count() > 65_535 {
-            return Err(tr("Enter 1 to 65,535 characters", "请输入 1 到 65,535 个字符").into());
-        }
-        let mut body = serde_json::json!({
-            "comment_type": if anchor.file.is_some() { "INLINE_COMMENT" } else { "GLOBAL_COMMENT" },
-            "content": content,
-            "draft": false,
-            "resolved": false,
-            "patchset_biz_id": anchor.patch,
-        });
-        if let Some((path, line, from, to)) = anchor.file {
-            body["file_path"] = serde_json::json!(path);
-            body["line_number"] = serde_json::json!(line);
-            body["from_patchset_biz_id"] = serde_json::json!(from);
-            body["to_patchset_biz_id"] = serde_json::json!(to);
-        }
-        if let Some(parent) = anchor.parent {
-            body["parent_comment_biz_id"] = serde_json::json!(parent);
-        }
-        self.write(m, "POST", "comments", body)
-    }
-
-    pub fn resolve(&self, m: &Mr, id: &str) -> ResultOf<()> {
-        if id.is_empty() {
-            return Err("Missing discussion ID".into());
-        }
-        self.write(
-            m,
-            "PUT",
-            &format!("comments/{}", enc(id)),
-            serde_json::json!({"resolved":true}),
-        )
-    }
-
     pub(crate) fn attached_labels(&self, mr: &Mr) -> ResultOf<Vec<RepositoryLabel>> {
         self.get(&format!("{}/labels", Self::mr(mr)))
     }
@@ -1352,8 +1345,15 @@ impl Api {
         }
         let base = format!("{}/{}", self.root(), Self::mr(m));
         let (method, url, body) = match change {
-            Review { opinion, comment } => {
+            Review {
+                opinion,
+                comment,
+                drafts,
+            } => {
                 let mut body = json!({"reviewOpinion": opinion});
+                if !drafts.is_empty() {
+                    body["submitDraftCommentIds"] = json!(self.draft_ids(m, drafts)?);
+                }
                 if !comment.trim().is_empty() {
                     body["reviewComment"] = json!(comment.trim())
                 }
@@ -1376,13 +1376,14 @@ impl Api {
                 json!({"userIds":ids}),
             ),
             Labels { ids } => return self.attach_labels(m, ids, true),
+            UnlinkWorkItem { id, relation } => (
+                "DELETE",
+                format!("{}/{}", self.relations_path(id), enc(relation)),
+                serde_json::Value::Null,
+            ),
             WorkItem { id } => (
                 "POST",
-                format!(
-                    "/projex/organizations/{}/workitems/{}/extRelationRecords",
-                    enc(&self.org),
-                    enc(id)
-                ),
+                self.relations_path(id),
                 json!({"category":"codeupMergeRequest","projectId":m.target_project_id.to_string(),
                   "mergeRequestId":m.local_id.to_string(),"url":m.url()?,"title":m.title,
                   "sourceBranch":m.source_branch,"targetBranch":m.target_branch}),
@@ -1396,7 +1397,7 @@ impl Api {
             .to_owned()
         };
         let response = send(&url, Some((method, &body.to_string())), self.connection)
-            .map_err(|_| uncertain())?;
+            .map_err(|e| e.write_error(uncertain))?;
         match response.status {
             200 | 201 => {
                 let result: serde_json::Value =

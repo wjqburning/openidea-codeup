@@ -1,12 +1,17 @@
-//! Yunxiao central OAuth for public clients. Only the short-lived access token is kept.
+//! Yunxiao public-client OAuth. Only public session metadata goes into plugin storage.
 use crate::{ResultOf, tr};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use openidea_plugin::{HttpRequest, host};
-use serde::{Deserialize, de::DeserializeOwned};
+use openidea_plugin::{HttpRequest, HttpResponse, host};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const ISSUER: &str = "https://openapi-rdc.aliyuncs.com";
-const SCOPE: &str = "base:read codeup:write";
+const SCOPE: &str = "base:read codeup:read_write";
+const TOKEN_URL: &str = "https://openapi-rdc.aliyuncs.com/v1/oauth2/token";
+const SESSION: &str = "oauth_session";
+const REFRESH: &str = "oauth_refresh";
+const REFRESH_PLACEHOLDER: &str = "{{secret:oauth_refresh}}";
 #[derive(Deserialize)]
 struct Metadata {
     issuer: String,
@@ -19,20 +24,167 @@ struct Registration {
     client_id: String,
 }
 #[derive(Deserialize)]
-struct Access {
+struct Tokens {
     access_token: String,
     token_type: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
 }
 
-fn fetch<T: DeserializeOwned>(mut request: HttpRequest, step: &str) -> ResultOf<T> {
+#[derive(Serialize, Deserialize)]
+struct Session {
+    client_id: String,
+    refresh_at: Option<u64>,
+}
+
+fn exchange(mut request: HttpRequest, step: &str) -> ResultOf<HttpResponse> {
     request.timeout_ms = Some(10000);
-    let res = host::fetch(&request)
-        .map_err(|_| format!("{step} · {}", tr("Network error", "网络请求失败")))?;
+    host::fetch(&request).map_err(|_| format!("{step} · {}", tr("Network error", "网络请求失败")))
+}
+
+fn decode<T: DeserializeOwned>(res: HttpResponse, step: &str) -> ResultOf<T> {
     if !matches!(res.status, 200 | 201) {
         return Err(format!("{step} (HTTP {})", res.status));
     }
     serde_json::from_slice(&res.body)
         .map_err(|_| format!("{step} · {}", tr("Invalid response", "响应格式异常")))
+}
+
+fn fetch<T: DeserializeOwned>(request: HttpRequest, step: &str) -> ResultOf<T> {
+    decode(exchange(request, step)?, step)
+}
+
+fn now() -> ResultOf<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|t| t.as_secs())
+        .map_err(|_| tr("Check the system clock", "请检查系统时间").into())
+}
+
+fn sign_in_again() -> String {
+    tr("Sign in to Yunxiao again", "请重新登录云效").into()
+}
+
+fn storage_error(_: openidea_plugin::Error) -> String {
+    tr(
+        "Cannot update Yunxiao sign-in. Check storage and sign in again.",
+        "无法更新云效登录信息，请检查存储后重新登录。",
+    )
+    .into()
+}
+
+fn clear_refresh() -> ResultOf<()> {
+    host::storage::delete(SESSION).map_err(storage_error)?;
+    host::secret_delete(REFRESH).map_err(storage_error)
+}
+
+impl Tokens {
+    fn validate(&self) -> ResultOf<()> {
+        let valid = |token: &str| {
+            !token.is_empty()
+                && token.bytes().all(|b| b.is_ascii_graphic())
+                && !token.contains("{{secret:")
+        };
+        if !self.token_type.eq_ignore_ascii_case("bearer")
+            || !valid(&self.access_token)
+            || self.expires_in == Some(0)
+            || self
+                .refresh_token
+                .as_deref()
+                .is_some_and(|token| !valid(token))
+        {
+            return Err(tr("Invalid OAuth token response", "云效令牌响应无效").into());
+        }
+        Ok(())
+    }
+
+    fn save(self, client_id: String) -> ResultOf<()> {
+        let refresh_at = self
+            .expires_in
+            .map(|ttl| {
+                now()?
+                    .checked_add(ttl - (ttl / 2).min(60))
+                    .ok_or_else(sign_in_again)
+            })
+            .transpose()?;
+        let session = serde_json::to_string(&Session {
+            client_id,
+            refresh_at,
+        })
+        .map_err(|e| e.to_string())?;
+        // A rotated refresh token invalidates its predecessor. Persist it first.
+        if let Some(token) = self.refresh_token {
+            host::secret_set(REFRESH, &token).map_err(storage_error)?;
+        }
+        host::secret_set("oauth_access", &self.access_token).map_err(storage_error)?;
+        host::storage::set(SESSION, &session).map_err(storage_error)
+    }
+}
+
+impl Session {
+    fn refresh(self) -> ResultOf<()> {
+        let mut form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("client_id", &self.client_id)
+            .finish();
+        // OpenIDEA expands and form-encodes this value on egress (#9676).
+        form.push_str("&refresh_token=");
+        form.push_str(REFRESH_PLACEHOLDER);
+        let step = tr("Yunxiao session refresh failed", "云效自动续期失败");
+        let response = exchange(token_request(&form), step)?;
+        if matches!(response.status, 400 | 401)
+            && let Ok(error) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && matches!(
+                error["error"].as_str(),
+                Some("invalid_grant" | "invalid_client")
+            )
+        {
+            clear_refresh()?;
+            return Err(sign_in_again());
+        }
+        let mut tokens: Tokens = decode(response, step)?;
+        // The host redacts an echoed, unchanged secret in the response.
+        if tokens.refresh_token.as_deref() == Some(REFRESH_PLACEHOLDER) {
+            tokens.refresh_token = None;
+        }
+        tokens.validate()?;
+        tokens.save(self.client_id)
+    }
+}
+
+fn token_request(form: &str) -> HttpRequest {
+    HttpRequest::post(TOKEN_URL, form.as_bytes())
+        .header("Content-Type", "application/x-www-form-urlencoded")
+}
+
+// OpenIDEA serializes calls to a plugin instance. Every call reads the latest
+// session, including calls from a tab opened before another view renewed it.
+pub(crate) fn send(req: &HttpRequest) -> Result<HttpResponse, crate::api::SendError> {
+    use crate::api::SendError::Auth;
+    let send = || host::fetch(req).map_err(crate::api::SendError::Transport);
+    if !host::secret_is_set("oauth_access") {
+        return Err(Auth(sign_in_again()));
+    }
+    let Some(metadata) = host::storage::get(SESSION).map_err(|e| Auth(storage_error(e)))? else {
+        return send();
+    };
+    if !host::secret_is_set(REFRESH) {
+        return send();
+    }
+    let session: Session = serde_json::from_str(&metadata).map_err(|_| Auth(sign_in_again()))?;
+    if let Some(deadline) = session.refresh_at
+        && now().map_err(Auth)? >= deadline
+    {
+        session.refresh().map_err(Auth)?;
+        return send();
+    }
+    let response = send()?;
+    // Retry only an explicit HTTP 401, never a timeout or an ambiguous write.
+    if response.status != 401 {
+        return Ok(response);
+    }
+    session.refresh().map_err(Auth)?;
+    send()
 }
 
 fn random() -> ResultOf<String> {
@@ -76,7 +228,7 @@ fn authorize(state: &str, verifier: &str) -> ResultOf<()> {
     if meta.issuer != ISSUER
         || meta.authorization_endpoint != "https://account-devops.aliyun.com/v1/oauth2/authorize"
         || meta.registration_endpoint != format!("{ISSUER}/v1/oauth2/register")
-        || meta.token_endpoint != format!("{ISSUER}/v1/oauth2/token")
+        || meta.token_endpoint != TOKEN_URL
     {
         return Err(tr("Unexpected Yunxiao OAuth endpoint", "云效授权地址校验失败").into());
     }
@@ -84,7 +236,7 @@ fn authorize(state: &str, verifier: &str) -> ResultOf<()> {
     let uri = callback.redirect_uri();
     let body = serde_json::json!({
         "client_name":"OpenIDEA Codeup", "redirect_uris":[uri],
-        "token_endpoint_auth_method":"none", "grant_types":["authorization_code"],
+        "token_endpoint_auth_method":"none", "grant_types":["authorization_code","refresh_token"],
         "response_types":["code"], "scope":SCOPE
     })
     .to_string();
@@ -93,6 +245,9 @@ fn authorize(state: &str, verifier: &str) -> ResultOf<()> {
             .header("Content-Type", "application/json"),
         tr("Client registration failed", "注册云效客户端失败"),
     )?;
+    if client.client_id.is_empty() {
+        return Err(tr("Invalid OAuth client", "云效客户端无效").into());
+    }
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
     let query = form_urlencoded::Serializer::new(String::new())
         .extend_pairs([
@@ -121,24 +276,14 @@ fn authorize(state: &str, verifier: &str) -> ResultOf<()> {
             ("code_verifier", verifier),
         ])
         .finish();
-    let access: Access = fetch(
-        HttpRequest::post(&meta.token_endpoint, form.as_bytes())
-            .header("Content-Type", "application/x-www-form-urlencoded"),
+    let tokens: Tokens = fetch(
+        token_request(&form),
         tr("Token exchange failed", "换取云效访问令牌失败"),
     )?;
-    if !access.token_type.eq_ignore_ascii_case("bearer")
-        || access.access_token.is_empty()
-        || !access.access_token.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err(tr("Invalid OAuth token response", "云效令牌响应无效").into());
-    }
-    host::secret_set("oauth_access", &access.access_token).map_err(|_| {
-        tr(
-            "Cannot save login in the system keychain",
-            "无法将登录信息保存到系统钥匙串",
-        )
-        .into()
-    })
+    tokens.validate()?;
+    // Never pair a new browser login with a previous account's refresh grant.
+    clear_refresh()?;
+    tokens.save(client.client_id)
 }
 
 #[cfg(test)]
@@ -148,8 +293,13 @@ mod tests {
     use serde_json::json;
 
     fn mock() -> MockHost {
-        let h = MockHost::install().with_capabilities(&["secrets", "net:openapi-rdc.aliyuncs.com"]);
+        let h = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:openapi-rdc.aliyuncs.com",
+        ]);
         h.declare_secret("oauth_access");
+        h.declare_secret(REFRESH);
         h.on_fetch(|req| {
             let body = match req.url.strip_prefix(ISSUER).unwrap() {
                 "/.well-known/oauth-authorization-server" => json!({
@@ -158,9 +308,10 @@ mod tests {
                 }),
                 "/v1/oauth2/register" => {
                     let client: serde_json::Value=serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
-                    assert_eq!(client["scope"],SCOPE);
+                    assert_eq!(client["scope"], "base:read codeup:read_write");
                     assert_eq!(client["redirect_uris"][0],"http://127.0.0.1:49153/oauth/callback");
                     assert_eq!(client["token_endpoint_auth_method"], "none");
+                    assert_eq!(client["grant_types"], json!(["authorization_code", "refresh_token"]));
                     json!({"client_id":"public-id"})
                 }
                 "/v1/oauth2/token" => {
@@ -168,7 +319,7 @@ mod tests {
                     assert_eq!(params["code"],"x+y=");
                     assert_eq!(params["code_verifier"],"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
                     assert_eq!(params["redirect_uri"],"http://127.0.0.1:49153/oauth/callback");
-                    json!({"access_token":"test-access","token_type":"Bearer","refresh_token":"never-store"})
+                    json!({"access_token":"test-access","token_type":"Bearer","refresh_token":"test-refresh","expires_in":86400})
                 }
                 "/oapi/v1/platform/user" => {
                     assert!(req.headers.contains(&("Authorization".into(),"Bearer test-access".into())));
@@ -191,10 +342,140 @@ mod tests {
         assert!(url.starts_with("https://account-devops.aliyun.com/v1/oauth2/authorize?"));
         assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
         assert!(url.contains("code_challenge_method=S256"));
-        assert!(url.contains("scope=base%3Aread+codeup%3Awrite"));
+        assert!(url.contains("scope=base%3Aread+codeup%3Aread_write"));
         assert!(!url.contains("dBjft"));
         assert!(host::secret_is_set("token"));
+        assert!(host::secret_is_set(REFRESH));
+        let data = host::storage::get(SESSION).unwrap().unwrap();
+        assert!(!data.contains("test-access") && !data.contains("test-refresh"));
+        let session: Session = serde_json::from_str(&data).unwrap();
+        assert_eq!(session.client_id, "public-id");
+        assert!(session.refresh_at.unwrap() > now().unwrap());
         crate::api::Api::connect(false, None, "7").unwrap();
+    }
+
+    fn response(status: u16, value: serde_json::Value) -> HttpResponse {
+        HttpResponse {
+            status,
+            headers: vec![],
+            body: value.to_string().into_bytes(),
+        }
+    }
+
+    fn signed_in(deadline: Option<u64>) -> MockHost {
+        let h = mock();
+        h.set_secret("oauth_access", "old-access");
+        h.set_secret(REFRESH, "old-refresh");
+        let data = json!({"client_id":"test+id&1", "refresh_at":deadline});
+        host::storage::set(SESSION, &data.to_string()).unwrap();
+        h
+    }
+
+    fn connect() -> ResultOf<()> {
+        crate::api::Api::connect(false, None, "7").map(|_| ())
+    }
+
+    #[test]
+    fn renews_before_expiry_and_rotates_without_repeating_the_exchange() {
+        let h = signed_in(Some(1));
+        h.set_secret(REFRESH, "old+a/b=c&d");
+        h.on_fetch(|req| {
+            if req.url == TOKEN_URL {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.headers, [("Content-Type".into(), "application/x-www-form-urlencoded".into())]);
+                assert_eq!(req.body.as_deref().unwrap(),
+                    b"grant_type=refresh_token&client_id=test%2Bid%261&refresh_token=old%2Ba%2Fb%3Dc%26d");
+                return Ok(response(200,json!({"token_type":"Bearer","access_token":"new-access","refresh_token":"new-refresh","expires_in":86400})));
+            }
+            assert!(req.headers.contains(&("Authorization".into(),"Bearer new-access".into())));
+            Ok(response(200,json!({"id":"me","lastOrganization":"org"})))
+        });
+        connect().unwrap();
+        connect().unwrap();
+        assert_eq!(h.requests().len(), 3);
+        assert!(
+            !host::storage::get(SESSION)
+                .unwrap()
+                .unwrap()
+                .contains("new-refresh")
+        );
+        // Check the mock store via a mock header, without adding a production secret reader.
+        h.on_fetch(|req| {
+            assert_eq!(req.headers[0].1, "new-refresh");
+            Ok(response(200, json!({})))
+        });
+        host::fetch(&HttpRequest::get(ISSUER).header("X-Test", REFRESH_PLACEHOLDER)).unwrap();
+    }
+
+    #[test]
+    fn retries_401_only_once_and_preserves_an_unrotated_refresh_token() {
+        for returned in [None, Some("old-refresh")] {
+            let h = signed_in(None);
+            h.on_fetch(move |req| {
+                if req.url == TOKEN_URL {
+                    assert!(req.body.as_deref().unwrap().ends_with(b"&refresh_token=old-refresh"));
+                    return Ok(response(200,json!({"access_token":"new-access","token_type":"bearer","refresh_token":returned})));
+                }
+                Ok(response(401,json!({})))
+            });
+            assert!(connect().unwrap_err().contains("401"));
+            let requests = h.requests();
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[1].url, TOKEN_URL);
+            assert!(
+                requests[2]
+                    .headers
+                    .contains(&("Authorization".into(), "Bearer new-access".into()))
+            );
+            assert!(host::secret_is_set(REFRESH));
+        }
+    }
+
+    #[test]
+    fn revoked_refresh_requires_login_and_does_not_switch_to_a_personal_token() {
+        let h = signed_in(Some(0));
+        h.set_secret("token", "personal");
+        h.on_fetch(|req| {
+            assert_eq!(req.url, TOKEN_URL);
+            Ok(response(
+                400,
+                json!({"error":"invalid_grant","error_description":"private"}),
+            ))
+        });
+        assert_eq!(connect().unwrap_err(), sign_in_again());
+        assert!(host::storage::get(SESSION).unwrap().is_none());
+        assert!(!host::secret_is_set(REFRESH));
+        assert!(host::secret_is_set("token"));
+        assert_eq!(h.requests().len(), 1);
+        h.on_fetch(|req| {
+            assert!(
+                req.headers
+                    .contains(&("Authorization".into(), "Bearer old-access".into()))
+            );
+            Ok(response(401, json!({})))
+        });
+        assert!(connect().unwrap_err().contains("401"));
+    }
+
+    #[test]
+    fn transient_failure_does_not_erase_the_session_or_expose_responses() {
+        let h = signed_in(Some(0));
+        h.on_fetch(|_| Ok(response(503, json!({"message":"private"}))));
+        let error = connect().unwrap_err();
+        assert!(error.contains("503") && !error.contains("private"));
+        assert!(host::secret_is_set(REFRESH));
+        assert!(host::storage::get(SESSION).unwrap().is_some());
+        assert_eq!(h.requests().len(), 1);
+    }
+
+    #[test]
+    fn no_renewal_on_permission_denial_or_when_browser_login_is_cleared() {
+        let h = signed_in(None);
+        h.on_fetch(|_| Ok(response(403, json!({}))));
+        assert!(connect().unwrap_err().contains("403"));
+        host::secret_delete("oauth_access").unwrap();
+        assert!(connect().is_err());
+        assert_eq!(h.requests().len(), 1);
     }
     #[test]
     fn invalid_callbacks_never_exchange_or_save_codes() {

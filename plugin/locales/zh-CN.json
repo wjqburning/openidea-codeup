@@ -4,6 +4,8 @@
   "Organization ID (optional)": "组织 ID（可选）",
   "Repository ID or full Codeup path (optional)": "代码库 ID 或 Codeup 完整路径（可选）",
   "Yunxiao browser sign-in": "云效浏览器登录",
+  "Yunxiao automatic renewal": "云效自动续期",
+  "Saved by browser sign-in. Clear both browser credentials to sign out.": "浏览器登录后自动保存。退出登录时请清除两项浏览器凭据。",
   "Saved automatically after login. Clear to use a personal token instead.": "登录后自动保存。清除后可改用个人令牌。",
   "Read Codeup and grant permissions for merge request creation and review actions.": "读取 Codeup。新建合并请求和提交评审操作需要相应权限。",
   "All merge requests": "全部合并请求",

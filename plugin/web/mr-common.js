@@ -121,11 +121,11 @@ function dateText(value) {
 function markdownControls(editor, preview, send, emptyText) {
   const controls = editor.closest(".description-editor").querySelector(".description-controls");
   controls.innerHTML = `
-    <button type="button" id="preview-description" aria-pressed="false">
+    <button type="button" class="preview-toggle" aria-pressed="false">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8Q8 -2 15 8Q8 18 1 8Z"/><circle cx="8" cy="8" r="2"/></svg>
 
     </button>
-    <div id="formatting" class="formatting" role="group" aria-label="Markdown formatting">
+    <div class="formatting" role="group" aria-label="Markdown formatting">
       <button type="button" data-format="bold"><b>B</b></button>
       <button type="button" data-format="italic"><i>I</i></button>
       <button type="button" data-format="headingOne">H<sub>1</sub></button>
@@ -141,9 +141,10 @@ function markdownControls(editor, preview, send, emptyText) {
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h.5M2 8h.5M2 13h.5M6 3h8M6 8h8M6 13h8"/></svg>
       </button>
     </div>`;
-  const toggle = $("preview-description");
+  const toggle = controls.querySelector(".preview-toggle");
+  toggle.id = "preview-" + editor.id;
   toggle.setAttribute("aria-controls", preview.id);
-  const buttons = $("formatting");
+  const buttons = controls.querySelector(".formatting");
   buttons.setAttribute("aria-label", t("formatting"));
   preview.setAttribute("aria-label", t("markdownPreview"));
   toggle.title = t("previewDescription");
@@ -179,7 +180,7 @@ function markdownControls(editor, preview, send, emptyText) {
     toggle.removeAttribute("aria-busy");
     toggle.setAttribute("aria-pressed", String(show));
     editor.hidden = show;
-    $("formatting").hidden = show;
+    buttons.hidden = show;
     preview.hidden = !show;
   }
 
@@ -208,5 +209,6 @@ function markdownControls(editor, preview, send, emptyText) {
     }
   }
 
+  editor.addEventListener("invalid", () => showMarkdownPreview(false));
   return showMarkdownPreview;
 }

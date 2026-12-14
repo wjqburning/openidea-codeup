@@ -329,7 +329,9 @@ impl Session {
                     }
                 }
             }
-            Action::Markdown { text } => render_markdown(&text).map(|html| json!({ "html": html })),
+            Action::Markdown { text } => {
+                crate::markdown::render(&text).map(|html| json!({ "html": html }))
+            }
             Action::Projects { page, query } => {
                 let rows = self.api.projects(page, query.trim())?;
                 self.projects.extend(
@@ -741,6 +743,7 @@ impl Session {
         match self.api.create(&payload) {
             Ok(mr) => {
                 self.wip_unconfirmed = draft.wip && mr.state() != Some("UNDER_DEV");
+                self.api.remember_items(&mr, &draft.work_items, None);
                 self.created = Some(mr);
                 // Send the creation receipt before starting the separate label write.
                 self.pending_labels.clone_from(&draft.labels);
@@ -761,49 +764,6 @@ fn template_required() -> String {
         "请从代码库模板列表中选择模板。",
     )
     .into()
-}
-
-pub(crate) fn render_markdown(text: &str) -> ResultOf<String> {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
-    if text.chars().count() > 10_000 {
-        return Err(tr(
-            "Markdown preview supports up to 10,000 characters.",
-            "Markdown 预览最多支持 10,000 个字符。",
-        )
-        .into());
-    }
-    let extensions =
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
-    // Template hints are Markdown comments. Block comments can span multiple HTML events.
-    let is_comment = |source: &str| {
-        source
-            .trim()
-            .strip_prefix("<!--")
-            .and_then(|body| body.split_once("-->"))
-            .is_some_and(|(_, rest)| rest.trim().is_empty())
-    };
-    let mut comment_block = false;
-    let events = Parser::new_ext(text, extensions)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::HtmlBlock) => {
-                comment_block = is_comment(&text[range]);
-                Some(event)
-            }
-            Event::Html(_) if comment_block => None,
-            Event::InlineHtml(ref source) if is_comment(source) => None,
-            // Preview untrusted text without running HTML, loading images, or navigating to links.
-            Event::Html(source) | Event::InlineHtml(source) => Some(Event::Text(source)),
-            Event::Start(Tag::Link { .. }) => {
-                Some(Event::InlineHtml(r#"<span class="markdown-link">"#.into()))
-            }
-            Event::End(TagEnd::Link) => Some(Event::InlineHtml("</span>".into())),
-            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
-            event => Some(event),
-        });
-    let mut output = String::new();
-    html::push_html(&mut output, events);
-    Ok(output)
 }
 
 fn stale_comparison() -> String {

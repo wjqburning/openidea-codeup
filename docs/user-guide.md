@@ -8,12 +8,16 @@
 The live package targets the Yunxiao central service. Open Codeup and choose
 **Sign in to Yunxiao**. Review the account and permissions in your browser.
 The plugin uses authorization code with PKCE, registers a public client for
-the one-time loopback address and requests `base:read` and `codeup:write`.
+the one-time loopback address and requests `base:read` and `codeup:read_write`.
 [Yunxiao's OAuth documentation](https://help.aliyun.com/zh/yunxiao/developer-reference/oauth-2-0-authorization-support-documentation)
 warns that scopes may not restrict the token's actual permissions. Review
-the grant before approving. The plugin stores only the access token in the
-OS keychain and discards any refresh token. When the access token expires,
-refresh the request list and sign in again.
+the grant before approving. OpenIDEA stores both tokens in Secrets. Sign in
+once after upgrading to enable renewal for an existing session.
+
+The plugin renews on the next request within a minute of expiry. If the
+server returns HTTP 401 first, it renews and retries once. It never retries
+a timed-out write. A revoked or expired refresh grant requires signing in
+again. Clear both browser credentials in plugin settings to sign out.
 
 For a scoped personal token, use Settings → Plugins → Codeup and grant read
 access to your profile, repositories, files, merge requests, comments and
@@ -61,6 +65,10 @@ immediately and searches the organization after a short pause. Results
 are combined by user ID. Checked entries survive changes to the search.
 The label picker also offers **New** and **Manage** for live repositories.
 **Reset** returns to open requests in the same scope and clears the title search.
+
+To open a request directly, enter `!42`, `#42`, a Codeup URL ending in
+`/change/42`, or `id:` followed by the MR business ID in Search. The target
+must match the current repository. This keeps the list filters in place.
 
 **Created by me** fixes the author. **Needs my review** shows only open
 requests assigned to you that you have not reviewed. Only open requests
@@ -162,10 +170,20 @@ paired with the latest source. Hover for its version and commit ID.
 
 Drag the file tree divider or use its arrow keys to resize it. Double-click
 to reset the width. Use the two panel icons to show or hide either side.
-The activity filter separates patch events, comments and unresolved threads.
-The comment editor uses the same Markdown toolbar as the creation tab.
+Filter activity by version, request and review actions, comments or unresolved
+threads. The timeline uses the MR creation date, dated reviewer decisions,
+patch versions, and each comment's most recent edit and resolution change.
+Select a comment reference to return to the thread. Codeup's current records
+do not provide a complete audit history.
+
+Descriptions, comments, replies and drafts use the same Markdown renderer.
+The description, review and comment editors share formatting and preview
+controls with the creation tab. Editing preserves the Markdown source.
+Preview escapes HTML and does not load external images or follow links.
 Unsent comments are kept separately for each destination patch while this
-tab stays open. The version beside **Publish comment** identifies the patch.
+tab stays open. **Save draft** stores a comment in Codeup. Expand **My draft
+comments** to see your saved drafts, including inline drafts. You can edit
+or delete your own comments and replies in the activity feed. The version beside **Publish comment** identifies the patch.
 
 ## Compare versions and commits
 
@@ -192,15 +210,15 @@ tab stays open. The version beside **Publish comment** identifies the patch.
   Global discussions, ambiguous paths and comments known to belong to other
   patches stay visible without a Diff link. Use **Read full discussion** to include replies.
 - Click the plus beside a Diff line or use **Add Review Comment** in its
-  context menu. Confirm the native input dialog to publish a comment on that
+  context menu. Choose to publish or save a draft, then enter a comment on that
   line of the selected patch. The action is available in target-to-source reviews.
 - In **All comments** or **Unresolved comments**, select a thread to reply or
-  resolve it. The plugin uses the thread's original patch and line for replies.
+  resolve it. You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.
 
 ## Review and merge
 
 - Select **Approve** to approve a request or open its dropdown to request changes. Either vote can
-  include a review message. The plugin offers review to assigned reviewers
+  include a review message. Check the drafts to publish with that review. Unchecked drafts stay private. The plugin offers review to assigned reviewers
   and on requests with an explicitly empty reviewer list. Codeup checks
   the account's permissions.
 - **Merge** requires an open request outside WIP, no conflicts and passing
@@ -235,8 +253,15 @@ clean checkout, including the index and untracked files.
 
 ## Manage the request
 
-- Use the sidebar to update reviewers, attach labels or link work items.
-  The tab tracks newly linked items. Open Codeup for the complete list.
+- Use the sidebar to update reviewers or attach labels. Attached labels
+  appear checked and locked. Hover over a label to see its description.
+  Use **Remove in Codeup** to open the MR and remove labels there.
+- Use **+** and select a work item to check its relationship to this MR.
+  Confirm to link it or remove the existing link. Removing a link keeps the
+  work item. The plugin remembers IDs from creation, linking and confirmed
+  lookups on this device. It checks Projex before displaying the items, three
+  at a time. Use **Check more links** for the next group or **View in Codeup**
+  for the full list, including links added elsewhere.
   Description generation and AI review also open the request in Codeup,
   where you can start the corresponding action.
 - After a plugin reload, close and reopen any request tab that asks you

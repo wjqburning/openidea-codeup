@@ -23,11 +23,13 @@ pub struct Person {
     pub user_id: Option<String>,
     pub has_reviewed: Option<bool>,
     pub review_opinion_status: Option<String>,
+    pub review_time: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Mr {
+    pub create_time: Option<String>,
     pub local_id: u64,
     pub ahead: Option<u64>,
     pub behind: Option<u64>,
@@ -263,7 +265,12 @@ pub struct CommentPatch {
 }
 #[derive(Deserialize, Debug)]
 pub struct Comment {
+    pub state: Option<String>,
     pub comment_time: Option<String>,
+    pub last_edit_time: Option<String>,
+    pub last_edit_user: Option<Person>,
+    pub last_resolved_status_change_time: Option<String>,
+    pub last_resolved_status_change_user: Option<Person>,
     pub comment_biz_id: Option<String>,
     #[serde(default)]
     pub is_deleted: bool,

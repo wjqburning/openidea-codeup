@@ -20,7 +20,7 @@ async function open(name, locale = "en", versions) {
       description: {}, reviewers: [], labels: [], files: [], count: 0, comments: 0, unresolved: 0,
       versions: [{ id: "base", sha: "a".repeat(40), version: 1, source: false }, { id: "one", sha: "b".repeat(40), version: 1, source: true },
         { id: "two", sha: "c".repeat(40), version: 2, source: true }],
-      base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true,
+      base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
     };
     if (versions) {
       overview.versions = versions;
@@ -40,6 +40,21 @@ async function open(name, locale = "en", versions) {
         window.sent.push(r);
         const reply = data => window.receive(JSON.stringify({ id: r.id, data }));
         switch (r.action) {
+          case "description": return reply("**Receipt**");
+          case "knownWorkItems": return reply(Object.keys(window.linkedItems || {}));
+          case "linkedItem": return reply(window.linkedItems[r.itemId]);
+          case "web": return reply(null);
+          case "picker":
+            if (r.picker.action === "labels") return reply({ rows: [
+              { id: "bug", name: "Bug", color: "#006AD4" },
+              { id: "fix", name: "Improvement", color: "#2FA6A4" },
+            ] });
+            if (r.picker.action === "workItem") return reply({ id: r.picker.query, subject: "Receipt" });
+            if (r.picker.action === "projects" || r.picker.action === "projectWorkItems") return reply({ rows: [] });
+            throw new Error("Unexpected picker " + r.picker.action);
+          case "workItemRelation": return reply({ relation: "link" });
+          case "drafts": return reply(window.myDrafts || []);
+          case "editComment": return reply({ saved: true });
           case "branches": return reply({ rows: [{ name: "main", defaultBranch: true }, { name: "feature", commit }] });
           case "recentReviewers": return reply([]);
           case "projects": return reply({ rows: [{ id: "one", name: "Payments", customCode: "PAY" }] });
@@ -54,7 +69,10 @@ async function open(name, locale = "en", versions) {
           case "markdown": window.finishPreview = () => reply({ html: "<p>Preview</p>" }); return;
           case "workItem": return reply({ id: r.query, subject: "Receipt" });
           case "previewCommit": return reply({ revision: 2 });
-          case "load": return reply({ revision, overview });
+          case "load":
+            Object.assign(overview, window.updates);
+            if (window.myActivity) overview.comments = window.myActivity.length;
+            return reply({ revision, overview });
           case "compare":
             if (r.list) return reply({ revision, commits: 1, files: 2, rows: r.list === "commits" ? [commit] : [] });
             if (window.rejectComparison) return window.receive(JSON.stringify({ id: r.id, error: "Comparison failed" }));
@@ -71,10 +89,15 @@ async function open(name, locale = "en", versions) {
               window.finishActivity = () => reply([]);
               return;
             }
-            return reply([{ author: "Alex", content: "Existing comment", resolved: false }]);
-          case "attachedLabels": return reply([]);
+            return reply(window.myActivity || [{ author: "Alex", content: "Existing comment", resolved: false }]);
+          case "attachedLabels": return reply(window.attached || []);
           case "change": return reply({ cancelled: true });
-          case "comment": return window.receive(JSON.stringify({ id: r.id, error: "Rejected test write" }));
+          case "comment":
+            if (r.publication === "draft" && window.myDrafts) {
+              window.myDrafts.push({ author: "Alex", mine: true, key: "new", content: r.content, patch: 2 });
+              return reply({ revision: ++revision, overview });
+            }
+            return window.receive(JSON.stringify({ id: r.id, error: "Rejected test write" }));
           case "submit":
             window.rejectSubmit = () => window.receive(JSON.stringify({ id: r.id, error: "Rejected test write" }));
             return;
@@ -91,16 +114,24 @@ async function controlSizes(page, name) {
   const fields = name === "create-mr" ? "#source-picker summary, #target-picker summary, .title-input, #work-item"
     : "#left, #right, #activity-filter";
   const buttons = name === "create-mr" ? "#submit, #cancel" : "#approve, #merge";
-  for (const height of [24, 40, 28]) {
-    await page.evaluate(h => {
-      for (const key of ["field", "button"]) {
-        document.documentElement.style.setProperty("--openidea-" + key + "-height", h === 28 ? "" : h + "px");
-      }
-    }, height);
-    for (const [selector, expected] of [[fields, height], [buttons, height], ["#back", 24]]) {
+  const field = name === "create-mr" ? ".title-input" : "#left";
+  for (const [height, small, radius, toolbar] of [[24, 24, 3, 4], [40, 24, 4, 6], [28, 26, 5, 7], [28, 24, 4, 6]]) {
+    await page.evaluate(([height, small, radius, toolbar]) => {
+      const style = document.documentElement.style;
+      style.setProperty("--openidea-h-field", height + "px");
+      style.setProperty("--openidea-h-button", height + "px");
+      style.setProperty("--openidea-h-control", small + "px");
+      style.setProperty("--openidea-radius-control", radius + "px");
+      style.setProperty("--openidea-radius-toolbar-button", toolbar + "px");
+    }, [height, small, radius, toolbar]);
+    for (const [selector, expected] of [[fields, height], [buttons, height], ["#back", small]]) {
       const sizes = await page.locator(selector).evaluateAll(items => items.map(item => item.offsetHeight));
       assert.equal(sizes.length, selector.split(",").length);
       assert(sizes.every(size => size === expected), selector + " expected " + expected + ", saw " + sizes);
+    }
+    for (const [selector, expected] of [[field, radius], [buttons.split(",")[0], radius], ["#back", toolbar]]) {
+      const corner = await page.locator(selector).evaluate(item => getComputedStyle(item).borderTopLeftRadius);
+      assert.equal(corner, expected + "px", selector);
     }
   }
 }
@@ -207,9 +238,9 @@ async function creation() {
   await p.click("#source-picker summary");
   await p.getByRole("button", { name: "feature" }).click();
   await p.waitForSelector("#tab-files .count");
-  await p.evaluate(() => document.documentElement.style.setProperty("--openidea-field-height", "24px"));
+  await p.evaluate(() => document.documentElement.style.setProperty("--openidea-h-field", "24px"));
   assert.equal((await p.locator("#source-head").boundingBox()).height, 24);
-  await p.evaluate(() => document.documentElement.style.removeProperty("--openidea-field-height"));
+  await p.evaluate(() => document.documentElement.style.removeProperty("--openidea-h-field"));
   await p.press("#title", "Enter");
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "submit")), false);
   const reviewerTop = () => p.locator("#reviewer-picker").evaluate(el => el.offsetTop);
@@ -356,6 +387,7 @@ async function detail() {
   assert.equal(await p.inputValue("#content"), "Second patch");
   await p.click("#publish .primary");
   assert.equal(await p.innerText("#notice"), "Rejected test write");
+  assert.equal(await p.evaluate(() => sent.find(r => r.action === "comment").publication), "publish");
   assert.equal(await p.evaluate(() => sent.find(r => r.action === "comment").patch), "two");
   assert.equal(await p.inputValue("#content"), "Second patch");
   await tab("files");
@@ -433,12 +465,147 @@ async function detail() {
   assert(await p.isHidden(".comment"));
 }
 
+async function collaboration() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#content");
+  await p.evaluate(() => {
+    window.myDrafts = [{ author: "Alex", mine: true, key: "line", content: "Check total", path: "a.ts", line: 3 }];
+  });
+  await p.fill("#content", "One more");
+  await p.click("#save-draft");
+  await p.waitForSelector("#draft-list .comment");
+  assert.equal(await p.locator("#draft-list .comment").count(), 2);
+  assert.equal(await p.inputValue("#content"), "");
+  assert.equal(await p.locator("#timeline .comment").count(), 0);
+  await p.click("#approve");
+  await p.waitForSelector(".review-drafts input");
+  assert.equal(await p.locator(".review-drafts input:checked").count(), 0);
+  assert(await p.locator(".review-drafts label").evaluateAll(rows => rows.every(row => {
+    const box = row.querySelector("input").getBoundingClientRect();
+    const text = row.querySelector("span").getBoundingClientRect();
+    return box.width === 16 && box.height === 16 && box.right < text.left &&
+      text.width > 0 && text.right <= row.getBoundingClientRect().right;
+  })));
+  await p.locator(".review-drafts label").filter({ hasText: "One more" }).click();
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.find(r => r.action === "change").change.drafts), ["new"]);
+  await p.click("#dismiss");
+  await p.evaluate(() => {
+    window.myActivity = [{ author: "Sam", key: "root", content: "Question", resolved: true,
+      replies: [{ author: "Alex", key: "reply", mine: true, content: "Answer" }] }];
+  });
+  await p.click("#refresh");
+  await p.waitForSelector("#timeline .comment");
+  assert.equal(await p.locator("#timeline .comment > .person button").count(), 3);
+  const action = label => p.locator("#timeline").getByRole("button", { name: label }).click();
+  await action("Edit comment");
+  assert.equal(await p.inputValue("#operation textarea"), "Answer");
+  await p.fill("#operation textarea", "Updated");
+  await p.click("#apply");
+  await action("Delete comment");
+  await p.click("#dismiss");
+  await action("Reopen discussion");
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "editComment").map(r => [r.key, r.edit])),
+    [["reply", { operation: "edit", content: "Updated" }], ["root", { operation: "resolve", resolved: false }]]);
+  await p.click("#add-item");
+  await p.fill("#work-item", "item");
+  await p.press("#work-item", "Enter");
+  await p.waitForSelector("#operation[open]");
+  assert.equal(await p.innerText("#operation-heading"), "Unlink work item");
+  const lookup = await p.evaluate(() => sent.find(r => r.action === "workItemRelation"));
+  assert.equal(typeof lookup.id, "number");
+  assert.equal(lookup.itemId, "item");
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    { kind: "unlinkWorkItem", id: "item", relation: "link" });
+  await p.close();
+}
+
+async function requestOverview() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#content");
+  await p.evaluate(() => {
+    window.myActivity = [{ author: "Sam", key: "thread", mine: true, content: "**Question**", html: "<p><strong>Question</strong></p>",
+      date: "2026-10-06T09:00:00Z", resolved: true, resolutionAt: "2026-10-06T10:00:00Z", resolutionBy: "Lin",
+      replies: [{ author: "Alex", key: "child", content: "Answer", html: "<p><em>Answer</em></p>",
+        editedAt: "2026-10-06T09:30:00Z", editedBy: "Alex" }] }];
+    window.updates = { createdAt: "2026-10-06T08:00:00Z", reviewers: [
+      { userId: "sam", name: "Sam", reviewed: true, status: "PASS", reviewedAt: "2026-10-06T11:00:00Z" },
+      { userId: "lin", name: "Lin", status: "NOT_PASS", reviewed: false, reviewedAt: "2026-10-06T10:30:00Z" },
+    ] };
+    window.attached = [{ id: "bug", name: "Bug", description: "Needs a fix", color: "#006AD4" }];
+    window.linkedItems = {
+      x: { row: {id:"x", serialNumber:"PAY-2", subject:"Receipt", space:{name:"Payments"}}, relation:"first" },
+      y: null, z: null, w: { row: {id:"w", subject:"Refund"}, relation:"last" },
+    };
+  });
+  await p.click("#refresh");
+  await p.waitForSelector("#timeline strong");
+  assert.equal(await p.innerText("#timeline em"), "Answer");
+  await p.click("#activity-filter");
+  await p.getByRole("option", {name:"Request and review actions"}).click();
+  const events = await p.locator("#timeline .event").allTextContents();
+  assert.equal(events.length, 4);
+  for (const [index, text] of ["created", "edited", "resolved", "approved"].entries()) assert(events[index].includes(text));
+  await p.locator("#timeline .event-ref").first().click();
+  assert.equal(await p.innerText("#activity-filter-value"), "All activity");
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.key), "child");
+
+  await p.click("#edit-description");
+  assert.equal(await p.inputValue("#operation-input"), "**Receipt**");
+  await p.fill("#operation-input", "Preview");
+  await p.locator("#operation-input").selectText();
+  await p.click("#operation [data-format=bold]");
+  assert.equal(await p.inputValue("#operation-input"), "**Preview**");
+  await p.click("#preview-operation-input");
+  await p.evaluate(() => finishPreview());
+  assert.equal(await p.innerText("#operation-preview"), "Preview");
+  assert(await p.isVisible("#content"));
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    {kind:"description",description:"**Preview**"});
+  await p.click("#dismiss");
+  await p.locator("#timeline").getByRole("button",{name:"Edit comment"}).click();
+  assert.equal(await p.inputValue("#operation-input"), "**Question**");
+  assert(await p.isVisible("#operation .formatting"));
+  await p.click("#dismiss");
+  assert.match(await p.getAttribute("#labels .chip", "title"), /Needs a fix/);
+  assert.deepEqual(await p.locator("#labels .label-dot").evaluate(dot => {
+    const { width, height } = dot.getBoundingClientRect();
+    return [width, height, getComputedStyle(dot).backgroundColor];
+  }), [8, 8, "rgb(0, 106, 212)"]);
+  await p.click("#label-picker .add-choice");
+  const attached = p.locator("#label-picker input[aria-label=Bug]");
+  assert(await attached.isChecked() && await attached.isDisabled());
+  await p.click("#label-picker input[aria-label=Improvement]");
+  await p.click("#label-picker .primary");
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    {kind:"labels",ids:["fix"]});
+  await p.click("#dismiss");
+  await p.click("#remove-labels");
+  assert.equal(await p.evaluate(() => sent.at(-1).action), "web");
+  assert.equal(await p.locator(".linked-item").count(), 1);
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "linkedItem").length), 3);
+  await p.getByRole("button",{name:"Check more links"}).click();
+  await p.waitForSelector('[data-item="w"]');
+  await p.click('[data-item="x"] button');
+  assert.match(await p.innerText("#operation-content"), /PAY-2/);
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    {kind:"unlinkWorkItem",id:"x",relation:"first"});
+  await p.close();
+}
+
 try {
   await dropdownHeights();
   await descriptionTemplates();
   await creation();
   await versionMenus();
   await detail();
+  await collaboration();
+  await requestOverview();
   assert.deepEqual(errors, []);
   console.log("Creation and detail interactions passed");
 } finally {

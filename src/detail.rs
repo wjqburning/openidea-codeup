@@ -7,12 +7,6 @@ use crate::{
     tree::Files,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-pub fn tab_key(api: &Api, mr: &Mr) -> String {
-    let account = Sha256::digest(serde_json::to_vec(&(&api.org, &api.uid)).unwrap());
-    format!("{account:x}:{}:{}", mr.target_project_id, mr.local_id)
-}
 
 pub fn overview(api: &Api, mr: &Mr, patches: &[Patch], pair: &Pair, files: &Files) -> Value {
     let latest = Pair::latest(patches).is_ok_and(|last| crate::actions::same_pair(pair, &last));
@@ -37,7 +31,7 @@ pub fn overview(api: &Api, mr: &Mr, patches: &[Patch], pair: &Pair, files: &File
         .reviewers
         .iter()
         .flatten()
-        .map(|p| json!({"userId":p.user_id,"name":p.name,"status":p.review_opinion_status}))
+        .map(|p| json!({"userId":p.user_id,"name":p.name,"status":p.review_opinion_status,"reviewedAt":p.review_time,"reviewed":p.has_reviewed}))
         .collect::<Vec<_>>();
     let labels = mr
         .labels
@@ -46,12 +40,12 @@ pub fn overview(api: &Api, mr: &Mr, patches: &[Patch], pair: &Pair, files: &File
         .map(|l| &l.id)
         .collect::<Vec<_>>();
     let text = mr.description.as_deref().unwrap_or("");
-    let description = match creation::render_markdown(text) {
+    let description = match crate::markdown::render(text) {
         Ok(html) => json!({"html":html}),
         Err(_) => json!({"text":text}),
     };
     json!({
-        "title":mr.title, "number":mr.local_id.to_string(), "author":mr.author.name,
+        "title":mr.title, "number":mr.local_id.to_string(), "author":mr.author.name,"createdAt":mr.create_time,
         "state":mr.state(),"stateLabel":report::state_label(mr), "source":mr.source_branch,"target":mr.target_branch,
         "ahead":mr.ahead, "behind":mr.behind, "conflicts":mr.conflict_check_status, "requirements":mr.all_requirements_pass,
         "comments":mr.total_comment_count, "unresolved":mr.un_resolved_comment_count,
@@ -77,16 +71,20 @@ pub fn commit_row(c: &Commit) -> Value {
     })
 }
 
-pub fn comment_row(c: &Comment) -> Value {
+pub fn comment_row(c: &Comment, uid: &str) -> Value {
     let replies: Vec<_> = c
         .child_comments_list
         .iter()
         .flatten()
         .filter(|reply| !reply.is_deleted)
-        .map(comment_row)
+        .map(|reply| comment_row(reply, uid))
         .collect();
     json!({
-        "date":c.comment_time,"resolved":c.resolved,"author":c.author.name,
-        "content":c.content,"path":c.path,"line":c.line_number, "replies":replies
+        "key":c.key(),"mine":c.owned_by(uid),"patch":c.patch.as_ref().map(|p|p.version_no),"date":c.comment_time,"resolved":c.resolved,"author":c.author.name,
+        "content":c.content,"html":crate::markdown::render(&c.content).ok(),
+        "editedAt":c.last_edit_time,"editedBy":c.last_edit_user.as_ref().map(|u|&u.name),
+        "resolutionAt":c.last_resolved_status_change_time,
+        "resolutionBy":c.last_resolved_status_change_user.as_ref().map(|u|&u.name),
+        "path":c.path,"line":c.line_number, "replies":replies
     })
 }

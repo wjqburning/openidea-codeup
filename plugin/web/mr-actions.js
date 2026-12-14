@@ -1,6 +1,11 @@
 "use strict";
 
 const actionStrings = {
+  myDrafts: ["My draft comments", "我的评论草稿"], saveDraft: ["Save draft", "保存草稿"],
+  noDrafts: ["No draft comments", "暂无评论草稿"], includeDrafts: ["Publish selected drafts with this review", "随评审发布勾选的草稿"],
+  editComment: ["Edit comment", "编辑评论"], deleteComment: ["Delete comment", "删除评论"],
+  resolveThread: ["Resolve discussion", "解决讨论"], reopenThread: ["Reopen discussion", "重新打开讨论"],
+  unlinkItem: ["Unlink work item", "解除工作项关联"], manageItem: ["Link or unlink work item", "关联或解除关联工作项"],
   editTitle: ["Edit title", "编辑标题"], editDescription: ["Edit description", "编辑描述"],
   addDescription: ["Add description", "点击添加"], generate: ["Generate in Codeup ↗", "生成描述 ↗"],
   assistant: ["Yunxiao AI", "云效 AI 助手"], requestReview: ["Request review ↗", "请求评审 ↗"],
@@ -20,7 +25,10 @@ const actionStrings = {
   finish: ["Resolve conflicts in Git, then commit and push the source branch.", "请在 Git 中解决冲突，完成后提交并推送源分支。"],
   external: ["Continue on the Codeup overview page", "在云效概览页继续操作"],
   savedReload: ["Saved, but refresh failed. Refresh before continuing.", "已保存，但刷新失败。请刷新后继续。"],
-  attach: ["Attach labels", "关联类标"], linkedNow: ["Linked in this tab", "本次已关联"],
+  attach: ["Attach labels", "关联类标"], removeLabels: ["Remove in Codeup ↗", "在云效移除类标 ↗"],
+  knownItems: ["Links verified from this device", "本机已核对的关联"],
+  noKnownItems: ["No links recorded on this device", "本机暂无关联记录"],
+  moreLinks: ["Check more links", "核对更多关联"],
   membersChange: ["Update reviewers", "更新评审人"], clear: ["Remove all reviewers", "移除全部评审人"],
   noReview: ["Review unavailable for this account or state", "当前账号或状态无法进行此项评审"],
 };
@@ -28,7 +36,7 @@ const actionStrings = {
 let savedNeedsRefresh = false;
 const selectedMembers = new Map();
 const newLabels = new Map();
-const linkedHere = new Set();
+const attachedLabels = new Map();
 const pick = (action, args) => ask("picker", { picker: { action, ...args } });
 
 function actionMenu(id) {
@@ -191,7 +199,7 @@ function operation(title, fields, action, change, done) {
       $("operation-content").inert = true;
       error.textContent = "";
       try {
-        const result = await ask("change", { change: data });
+        const result = data.edit ? await ask("editComment", data) : await ask("change", { change: data });
         if (result.cancelled) return;
         if (!result.saved) throw new Error(t("timeout"));
         savedNeedsRefresh = true;
@@ -225,6 +233,20 @@ function textField(label, value = "", single = false) {
   return input;
 }
 
+function markdownField(input, emptyText) {
+  const editor = node("div", "description-editor");
+  const toolbar = node("div", "description-toolbar");
+  toolbar.append(node("div", "description-controls"));
+  const preview = node("div", "markdown-body");
+  input.id = "operation-input";
+  preview.id = "operation-preview";
+  preview.tabIndex = 0;
+  preview.hidden = true;
+  editor.append(toolbar, input, preview);
+  markdownControls(input, preview, ask, emptyText);
+  return editor;
+}
+
 function contextLine() {
   return node("p", "muted", "#" + current.number + " · " + current.source + " → " + current.target);
 }
@@ -232,7 +254,27 @@ function contextLine() {
 function review(opinion) {
   const title = t(opinion === "PASS" ? "approve" : "reject");
   const input = textField(t("reviewComment"));
-  operation(title, [contextLine(), input], title, () => ({ kind: "review", opinion, comment: input.value }));
+  const drafts = node("div", "review-drafts");
+  operation(title, [contextLine(), markdownField(input, t("emptyComment")), drafts], title, () => ({
+    kind: "review", opinion, comment: input.value,
+    drafts: [...drafts.querySelectorAll("input:checked")].map(box => box.value),
+  }));
+  if (drafts.isConnected) void loadDrafts(drafts, true);
+}
+
+function changeComment(c, draft, action) {
+  const editing = action === "editComment";
+  const field = editing ? textField(t(action), c.content) : node("p", "plain", c.content);
+  if (editing) {
+    field.required = true;
+    field.maxLength = 65535;
+  }
+  operation(t(action), [contextLine(), editing ? markdownField(field, t("emptyComment")) : field], editing ? t("save") : t(action), () => {
+    const edit = editing ? { operation: "edit", content: field.value }
+      : action === "deleteComment" ? { operation: "delete" }
+      : { operation: "resolve", resolved: action === "resolveThread" };
+    return { key: c.key, draft, edit };
+  });
 }
 
 function mergeRequest() {
@@ -267,7 +309,7 @@ async function editDescription() {
     if (revision !== at || $("operation").open) return;
     const field = textField(t("description"), raw || "");
     field.rows = 12;
-    operation(t("editDescription"), [field], t("save"), () => ({ kind: "description", description: field.value }));
+    operation(t("editDescription"), [markdownField(field, t("noDescription"))], t("save"), () => ({ kind: "description", description: field.value }));
   } catch (e) { notice(e.message, true); }
 }
 
@@ -350,17 +392,40 @@ function displayActions(m) {
   newLabels.clear();
 }
 
-async function displayLabels(m) {
+function renderLabels() {
   const labels = $("labels");
-  labels.textContent = m.labels.join(" · ") || t("noLabels");
-  if (sample) return;
+  labels.replaceChildren();
+  for (const label of attachedLabels.values()) {
+    const chip = node("span", "chip");
+    chip.title = [label.name, label.description].filter(Boolean).join(" · ");
+    chip.append(labelDot(label.color), node("span", "ellipsis", label.name));
+    labels.append(chip);
+  }
+  if (!attachedLabels.size) labels.append(node("span", "muted", t("noLabels")));
+  $("remove-labels").hidden = sample || !current.active || !attachedLabels.size;
+}
+
+let labelRequest = 0;
+async function displayLabels() {
+  const token = ++labelRequest;
+  const labels = $("labels");
+  $("remove-labels").hidden = true;
+  if (sample) {
+    labels.textContent = current.labels.join(" · ") || t("noLabels");
+    return;
+  }
+  const trigger = $("label-picker").querySelector(".add-choice");
+  trigger.disabled = true;
   try {
     const list = await ask("attachedLabels");
-    if (m !== current) return;
-    labels.textContent = list.map(item => item.name).join(" · ") || t("noLabels");
+    if (token !== labelRequest) return;
+    attachedLabels.clear();
+    for (const label of list) attachedLabels.set(label.id, label);
+    renderLabels();
+    trigger.disabled = false;
   } catch (error) {
-    if (m === current) labels.replaceChildren(node("small", "error", error.message),
-      button(t("retry"), () => displayLabels(m), "link"));
+    if (token === labelRequest) labels.replaceChildren(node("small", "error", error.message),
+      button(t("retry"), displayLabels, "link"));
   }
 }
 
@@ -382,7 +447,7 @@ function prepareActions() {
   $("edit-title").onclick = () => editTitle(false);
   $("edit-description").onclick = editDescription;
   $("download").onclick = downloads;
-  for (const id of ["generate", "ai", "view-items"]) {
+  for (const id of ["generate", "ai", "view-items", "remove-labels"]) {
     $(id).title = t("external");
     $(id).onclick = () => $("web").click();
   }
@@ -396,26 +461,18 @@ function prepareActions() {
     operation(t("membersChange"), [node("p", "", names.join(" · ") || t("clear"))], t("save"), () => ({ kind: "reviewers", ids }));
   }, pick);
   multiPicker("labels", newLabels, () => {
-    const ids = [...newLabels.keys()];
-    if (!ids.length) { void displayLabels(current); return; }
-    const names = [...newLabels.values()].map(p => p.name);
+    const additions = [...newLabels.values()].filter(label => !attachedLabels.has(label.id));
     newLabels.clear();
-    operation(t("attach"), [node("p", "", names.join(" · "))], t("confirm"), () => ({ kind: "labels", ids }));
-  }, pick);
-  const field = document.querySelector(".work-item-field");
-  $("add-item").onclick = () => {
-    field.hidden = !field.hidden;
-    if (!field.hidden) $("work-item").focus();
-  };
-  $("work-item").placeholder = t("workItemHint");
-  prepareResources(pick, row => {
-    if (linkedHere.has(row.id)) { notice(t("linkedNow") + " · " + row.subject); return; }
-    const subject = [row.serialNumber, row.subject].filter(Boolean).join(" · ");
-    operation(t("linkItem"), [node("p", "", subject)], t("confirm"), () => ({ kind: "workItem", id: row.id }), () => {
-      field.hidden = true;
-      linkedHere.add(row.id);
-      if (!$("linked").childElementCount) $("linked").append(node("small", "muted", t("linkedNow")));
-      $("linked").append(node("p", "", subject));
-    });
-  }, () => {});
+    if (!additions.length) return;
+    operation(t("attach"), [node("p", "", additions.map(p => p.name).join(" · "))], t("confirm"),
+      () => ({ kind: "labels", ids: additions.map(p => p.id) }));
+  }, async (action, args) => {
+    const label = await pick(action, args);
+    if (action === "saveLabel" && attachedLabels.has(label.id)) {
+      attachedLabels.set(label.id, label);
+      renderLabels();
+    }
+    return label;
+  }, attachedLabels);
+  prepareItems();
 }

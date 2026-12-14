@@ -16,8 +16,7 @@ and inspect checks in a separate editor tab for each request.
 
 ## Try it offline
 
-1. [Build the fork and link the sample plugin](docs/installation.md). The reference host is
-   [`dbf7f65`](https://github.com/wjqburning/openidea/commit/dbf7f65af01669e3ce1b41c661293ed65dcb0207).
+1. [Build the fork and link the sample plugin](docs/installation.md).
    The SDK pinned in [Cargo.toml](Cargo.toml) serves a different purpose. See [host compatibility](docs/compatibility.md).
 2. Open **Tools → Codeup: Merge Requests** and look for **Sample**. No Codeup account or local Git project is needed.
 3. Open **!41**, choose a file in **Overview** and compare versions in **Files**.
@@ -25,9 +24,9 @@ and inspect checks in a separate editor tab for each request.
 
 ## Working with a Codeup repository
 
-- **Find a request.** Refresh detects the project's Git remote. Search by title or filter by status, author, reviewer, type, target branch and label.
+- **Find a request.** Refresh detects the project's Git remote. Open an MR by link or number, search by title or filter by status, author, reviewer, type, target branch and label.
 - **Create a request.** Compare branches and commits, draft a Markdown description, add reviewers and link Projex work items.
-- **Review a change.** Inspect the native file tree and Diff, comment on a line, follow unresolved discussions and check merge requirements.
+- **Review a change.** Inspect the native file tree and Diff, publish comments or submit selected drafts with a review, manage discussions and check merge requirements.
 - **Take action.** Review, edit or merge a request with your Codeup permissions. Live write workflows are [still being verified](TODO.md). Use a disposable test repository.
 
 Read the [permissions guide](docs/permissions.md) before connecting. Optional `process:git` can run Git and fetch missing commits during conflict checks. After confirmation, local resolution can switch branches and start a merge. It uses `editor.read` to check for unsaved edits and `ide.commands` to open OpenIDEA's conflict dialog. The plugin leaves the commit and push to you.

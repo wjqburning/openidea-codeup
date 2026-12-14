@@ -1,0 +1,256 @@
+//! Discussion writes are scoped to the selected MR, never to a URL supplied by the tab.
+use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, send, tr};
+use crate::actions::stale;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Publication {
+    Publish,
+    Draft,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase")]
+pub(crate) enum CommentEdit {
+    Edit { content: String },
+    Delete,
+    Resolve { resolved: bool },
+}
+
+impl Comment {
+    // The tab must not overwrite a different revision of a comment it displayed.
+    pub(crate) fn key(&self) -> Option<String> {
+        let id = self.comment_biz_id.as_deref().filter(|s| !s.is_empty())?;
+        let value = json!([
+            id,
+            self.state,
+            self.author.user_id,
+            self.content,
+            self.resolved,
+            self.last_edit_time,
+            self.last_resolved_status_change_time,
+            self.from_patchset_biz_id,
+            self.to_patchset_biz_id,
+            self.path,
+            self.line_number,
+            self.patch.as_ref().map(|p| &p.patch_set_biz_id)
+        ]);
+        Some(format!("{:x}", Sha256::digest(value.to_string())))
+    }
+    pub(crate) fn owned_by(&self, uid: &str) -> bool {
+        !uid.is_empty() && self.author.user_id.as_deref() == Some(uid)
+    }
+}
+
+fn text(value: &str) -> ResultOf<&str> {
+    let content = value.trim();
+    if content.is_empty() || content.chars().count() > super::MAX_COMMENT_CHARS {
+        return Err(tr("Enter 1 to 65,535 characters", "请输入 1 到 65,535 个字符").into());
+    }
+    Ok(content)
+}
+
+impl Api {
+    fn discussion_rows(&self, m: &Mr, state: &str, unresolved: bool) -> ResultOf<Vec<Comment>> {
+        let _task = self.task(tr("Load Codeup discussions", "加载云效讨论"));
+        let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
+        let mut rows = Vec::new();
+        // Without a comment type Codeup can return only the global discussion.
+        for kind in ["INLINE_COMMENT", "GLOBAL_COMMENT"] {
+            for resolved in [false, true] {
+                if unresolved && resolved {
+                    break;
+                }
+                let body =
+                    json!({"state":state,"comment_type":kind,"resolved":resolved}).to_string();
+                let page: Vec<Comment> = request(&url, Some(&body), self.connection)?;
+                rows.extend(page);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn drafts(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
+        if self.demo() || self.repo != m.target_project_id {
+            return Err(stale());
+        }
+        let mut result = Vec::new();
+        let mut seen = HashSet::new();
+        for mut row in self.discussion_rows(m, "DRAFT", true)? {
+            if row.is_deleted || !row.owned_by(&self.uid) || row.state.as_deref() != Some("DRAFT") {
+                continue;
+            }
+            let id = row
+                .comment_biz_id
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(stale)?;
+            row.child_comments_list = None;
+            if seen.insert(id.to_owned()) {
+                result.push(row)
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn draft_ids(&self, m: &Mr, keys: &[String]) -> ResultOf<Vec<String>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut remaining: HashSet<_> = keys.iter().collect();
+        if remaining.len() != keys.len() {
+            return Err(stale());
+        }
+        let mut ids = Vec::new();
+        for c in self.drafts(m)? {
+            if remaining.remove(&c.key().ok_or_else(stale)?) {
+                ids.push(c.comment_biz_id.ok_or_else(stale)?);
+            }
+        }
+        if !remaining.is_empty() {
+            return Err(stale());
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn edit_comment(
+        &self,
+        m: &Mr,
+        key: &str,
+        draft: bool,
+        edit: &CommentEdit,
+    ) -> ResultOf<()> {
+        if self.demo() || self.repo != m.target_project_id {
+            return Err(stale());
+        }
+        let rows = if draft {
+            self.drafts(m)?
+        } else {
+            self.comments(m, false)?
+        };
+        let (comment, root) = rows
+            .iter()
+            .flat_map(|c| {
+                std::iter::once((c, true))
+                    .chain(c.child_comments_list.iter().flatten().map(|v| (v, false)))
+            })
+            .find(|(c, _)| !c.is_deleted && c.key().as_deref() == Some(key))
+            .ok_or_else(stale)?;
+        let id = comment.comment_biz_id.as_deref().ok_or_else(stale)?;
+        if let CommentEdit::Resolve { resolved } = edit {
+            if draft || !root || comment.resolved != Some(!resolved) {
+                return Err(stale());
+            }
+            return self.set_resolved(m, id, *resolved);
+        }
+        if !comment.owned_by(&self.uid) {
+            return Err(stale());
+        }
+        let endpoint = comment_path(id)?;
+        match edit {
+            CommentEdit::Edit { content } => {
+                let content = text(content)?;
+                if content == comment.content {
+                    return Err(tr("No changes", "评论内容没有变化").into());
+                }
+                self.write(m, "PUT", &endpoint, json!({"content":content}))
+            }
+            CommentEdit::Delete => self.write(m, "DELETE", &endpoint, Value::Null),
+            CommentEdit::Resolve { .. } => unreachable!(),
+        }
+    }
+    pub fn comments(&self, m: &Mr, unresolved: bool) -> ResultOf<Vec<Comment>> {
+        fn published(c: &mut Comment) -> bool {
+            if c.is_deleted || c.state.as_deref() == Some("DRAFT") {
+                return false;
+            }
+            if let Some(children) = &mut c.child_comments_list {
+                children.retain_mut(published)
+            }
+            true
+        }
+        let mut rows = self.discussion_rows(m, "OPENED", unresolved)?;
+        rows.retain_mut(published);
+        Ok(rows)
+    }
+
+    fn write(&self, m: &Mr, method: &str, endpoint: &str, body: Value) -> ResultOf<()> {
+        if self.demo() || self.repo != m.target_project_id {
+            return Err(stale());
+        }
+        let _task = self.task(tr("Update Codeup discussion", "更新云效讨论"));
+        let url = format!("{}/{}/{endpoint}", self.root(), Self::mr(m));
+        let response = send(&url, Some((method, &body.to_string())), self.connection)?;
+        if response.status == 204 {
+            return Ok(());
+        }
+        let reply: Value = decode(response, true)?.ok_or_else(not_found)?;
+        if reply == false || reply["result"] == false || reply["success"] == false {
+            return Err(tr("Codeup rejected the review action", "云效未接受此评审操作").into());
+        }
+        if reply == true
+            || reply["result"] == true
+            || reply["success"] == true
+            || (method == "POST"
+                && reply["comment_biz_id"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty()))
+        {
+            return Ok(());
+        }
+        Err(tr(
+            "Result unknown. Check Codeup before retrying.",
+            "操作结果未确认，请先在云效核对，避免重复提交。",
+        )
+        .into())
+    }
+
+    pub fn post_comment(
+        &self,
+        m: &Mr,
+        anchor: CommentAnchor<'_>,
+        content: &str,
+        publication: Publication,
+    ) -> ResultOf<()> {
+        let content = text(content)?;
+        if self.demo() || self.repo != m.target_project_id {
+            return Err(stale());
+        }
+        let mut body = serde_json::json!({
+            "comment_type": if anchor.file.is_some() { "INLINE_COMMENT" } else { "GLOBAL_COMMENT" },
+            "content": content,
+            "draft": publication==Publication::Draft,
+            "resolved": false,
+            "patchset_biz_id": anchor.patch,
+        });
+        if let Some((path, line, from, to)) = anchor.file {
+            body["file_path"] = serde_json::json!(path);
+            body["line_number"] = serde_json::json!(line);
+            body["from_patchset_biz_id"] = serde_json::json!(from);
+            body["to_patchset_biz_id"] = serde_json::json!(to);
+        }
+        if let Some(parent) = anchor.parent {
+            body["parent_comment_biz_id"] = serde_json::json!(parent);
+        }
+        self.write(m, "POST", "comments", body)
+    }
+
+    pub fn set_resolved(&self, m: &Mr, id: &str, resolved: bool) -> ResultOf<()> {
+        self.write(
+            m,
+            "PUT",
+            &comment_path(id)?,
+            serde_json::json!({"resolved":resolved}),
+        )
+    }
+}
+fn comment_path(id: &str) -> ResultOf<String> {
+    if matches!(id, "" | "." | "..") {
+        return Err(stale());
+    }
+    Ok(format!("comments/{}", enc(id)))
+}

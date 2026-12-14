@@ -285,7 +285,13 @@ function editLabel(label, colors, onSaved, send) {
   name.focus();
 }
 
-function multiPicker(kind, selected, apply, send = request) {
+function labelDot(color) {
+  const dot = node("span", "label-dot");
+  if (/^#[0-9a-f]{6}$/i.test(color)) dot.style.backgroundColor = color;
+  return dot;
+}
+
+function multiPicker(kind, selected, apply, send = request, attached) {
   const members = kind === "reviewers";
   const root = $(members ? "reviewer-picker" : "label-picker");
   root.append($("multi-picker").content.cloneNode(true));
@@ -310,7 +316,7 @@ function multiPicker(kind, selected, apply, send = request) {
   const shown = new Map();
 
   function sync() {
-    for (const [id, { input }] of shown) input.checked = draft.has(id);
+    for (const [id, { input }] of shown) input.checked = input.disabled || draft.has(id);
     all.disabled = !shown.size;
     all.textContent = t(shown.size && [...shown.keys()].every(id => draft.has(id)) ? "unselect" : "selectAll");
   }
@@ -332,7 +338,8 @@ function multiPicker(kind, selected, apply, send = request) {
     const item = managing ? button("", () => save(row), "option") : node("label", "option checkbox");
     const input = node("input");
     input.type = "checkbox";
-    input.checked = draft.has(id);
+    input.disabled = attached?.has(id) || false;
+    input.checked = input.disabled || draft.has(id);
     input.setAttribute("aria-label", row.name);
     input.onchange = () => {
       if (input.checked) draft.set(id, row);
@@ -345,9 +352,7 @@ function multiPicker(kind, selected, apply, send = request) {
       item.append(authorAvatar(row.name, 1));
       item.title = [row.name, row.username].filter(Boolean).join(" · ");
     } else {
-      const dot = node("span", "label-dot");
-      if (/^#[0-9a-f]{6}$/i.test(row.color)) dot.style.backgroundColor = row.color;
-      item.append(dot);
+      item.append(labelDot(row.color));
       item.title = [row.name, row.description].filter(Boolean).join(" · ");
     }
     item.append(node("span", "choice-name ellipsis", row.name));
@@ -388,7 +393,7 @@ function multiPicker(kind, selected, apply, send = request) {
   search.onkeydown = event => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    results.querySelector(".option")?.click();
+    results.querySelector(".option:not(:has(input:disabled))")?.click();
   };
   const all = button("", () => {
     const remove = [...shown.keys()].every(id => draft.has(id));

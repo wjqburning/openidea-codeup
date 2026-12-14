@@ -138,7 +138,10 @@ impl RequestList {
             q = ListQuery::opened(q.scope);
         } else if action == "search" {
             let Some(value) = host::input(
-                tr("Search merge request titles", "搜索合并请求标题"),
+                tr(
+                    "Title, MR link, !number or id:business-id",
+                    "输入标题、MR 链接、!编号或 id:业务ID",
+                ),
                 Some(&q.search),
             )
             .map_err(|e| e.to_string())?

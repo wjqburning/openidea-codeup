@@ -15,12 +15,12 @@ const V1: &str =
     "export function formatPrice(cents: number) {\n  return (cents / 100).toFixed(2);\n}\n";
 fn mr(id: u64, title: &str, branch: &str, author: &str) -> Value {
     json!({"localId":id,"sourceProjectId":7,"targetProjectId":7,"sourceBranch":branch,"targetBranch":"main",
-        "author":{"name":author,"userId":match id {39=>"me",42=>"lin",_=>"sam"}},"title":title,
+        "createTime":"2026-10-03T08:00:00Z","author":{"name":author,"userId":match id {39=>"me",42=>"lin",_=>"sam"}},"title":title,
         "labels":if id == 42 {json!([{"id":"bug"}])} else {json!([])},
         "status":if id==39{"MERGED"}else{"UNDER_REVIEW"},"conflictCheckStatus":if id==41{"HAS_CONFLICT"}else{"NO_CONFLICT"},"unResolvedCommentCount":1,
         "totalCommentCount":2,"allRequirementsPass":id!=41,
         "description":"Show two decimal places in the order summary. Includes a regression test.",
-        "detailUrl":"https://codeup.aliyun.com/","reviewers":[{"name":"Alex","userId":"me","hasReviewed":id==39,"reviewOpinionStatus":if id==39{Some("PASS")}else{None}}]})
+        "detailUrl":"https://codeup.aliyun.com/","reviewers":[{"name":"Alex","userId":"me","hasReviewed":id==39,"reviewTime":if id==39{Some("2026-10-03T15:00:00Z")}else{None},"reviewOpinionStatus":if id==39{Some("PASS")}else{None}}]})
 }
 pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
     if path == "/platform/user" {
@@ -259,12 +259,12 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
     }
     if tail.ends_with("/diffs/patches") {
         let mut versions = json!([
-            {"versionNo":2,"commitId":"source2","patchSetBizId":"s2","relatedMergeItemType":"MERGE_SOURCE"},
-            {"versionNo":1,"commitId":"target","patchSetBizId":"t1","relatedMergeItemType":"MERGE_TARGET"},
-            {"versionNo":1,"commitId":"source1","patchSetBizId":"s1","relatedMergeItemType":"MERGE_SOURCE"}
+            {"createTime":"2026-10-03T10:00:00Z","versionNo":2,"commitId":"source2","patchSetBizId":"s2","relatedMergeItemType":"MERGE_SOURCE"},
+            {"createTime":"2026-10-03T08:02:00Z","versionNo":1,"commitId":"target","patchSetBizId":"t1","relatedMergeItemType":"MERGE_TARGET"},
+            {"createTime":"2026-10-03T08:01:00Z","versionNo":1,"commitId":"source1","patchSetBizId":"s1","relatedMergeItemType":"MERGE_SOURCE"}
         ]);
         if tail.contains("/41/") {
-            versions.as_array_mut().unwrap().push(json!({"versionNo":3,"commitId":"source3","patchSetBizId":"s3","relatedMergeItemType":"MERGE_SOURCE"}));
+            versions.as_array_mut().unwrap().push(json!({"createTime":"2026-10-03T11:00:00Z","versionNo":3,"commitId":"source3","patchSetBizId":"s3","relatedMergeItemType":"MERGE_SOURCE"}));
         }
         return Ok(versions);
     }
@@ -360,13 +360,13 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
             return Err("Unexpected comment state".into());
         }
         let version = if tail.contains("/41/") { 3 } else { 2 };
-        return match (query["commentType"].as_str(), query["resolved"].as_bool()) {
+        return match (query["comment_type"].as_str(), query["resolved"].as_bool()) {
             (Some("INLINE_COMMENT"), Some(false)) => Ok(
-                json!([{"author":{"name":"Lin"},"filePath":"src/cart/price.ts","line_number":2,"related_patchset":{"patchSetBizId":format!("s{version}"),"versionNo":version},"content":"金额为零时也保留两位小数吗？","resolved":false}]),
+                json!([{"author":{"name":"Lin"},"filePath":"src/cart/price.ts","line_number":2,"related_patchset":{"patchSetBizId":format!("s{version}"),"versionNo":version},"comment_time":"2026-10-03T12:00:00Z","content":"金额为零时也保留两位小数吗？","resolved":false}]),
             ),
-            (Some("GLOBAL_COMMENT"), Some(true)) => {
-                Ok(json!([{"author":{"name":"Sam"},"content":"已补充回归测试。","resolved":true}]))
-            }
+            (Some("GLOBAL_COMMENT"), Some(true)) => Ok(
+                json!([{"author":{"name":"Sam"},"comment_time":"2026-10-03T13:00:00Z","last_resolved_status_change_time":"2026-10-03T13:15:00Z","last_resolved_status_change_user":{"name":"Sam"},"content":"已补充回归测试。","resolved":true}]),
+            ),
             (Some("INLINE_COMMENT" | "GLOBAL_COMMENT"), Some(_)) => Ok(json!([])),
             _ => Err("Missing comment type or resolution".into()),
         };
