@@ -1,5 +1,5 @@
 use crate::{ResultOf, tr};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::OnceCell;
 
@@ -55,6 +55,11 @@ pub struct Mr {
 }
 
 impl Mr {
+    // Local IDs are unique only within the target repository.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.target_project_id, self.local_id)
+    }
+
     pub fn state(&self) -> Option<&str> {
         self.status.as_deref().or_else(|| {
             self.merged_revision
@@ -188,7 +193,43 @@ pub struct Change {
     pub del_lines: Option<u64>,
 }
 
+pub(crate) enum ChangeStatus {
+    Added,
+    Deleted,
+    Renamed,
+    Modified,
+}
+
+impl ChangeStatus {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Modified => "modified",
+        }
+    }
+}
+
+impl Serialize for ChangeStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 impl Change {
+    pub(crate) fn status(&self) -> ChangeStatus {
+        if self.new_file {
+            ChangeStatus::Added
+        } else if self.deleted_file {
+            ChangeStatus::Deleted
+        } else if self.renamed_file {
+            ChangeStatus::Renamed
+        } else {
+            ChangeStatus::Modified
+        }
+    }
+
     pub fn name(&self) -> &str {
         if self.deleted_file {
             &self.old_path

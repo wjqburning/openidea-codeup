@@ -1,5 +1,5 @@
 //! Discussion writes are scoped to the selected MR, never to a URL supplied by the tab.
-use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, send, tr};
+use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, tr};
 use crate::actions::stale;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,7 +75,7 @@ impl Api {
     }
 
     pub(crate) fn drafts(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let mut result = Vec::new();
@@ -124,7 +124,7 @@ impl Api {
         draft: bool,
         edit: &CommentEdit,
     ) -> ResultOf<()> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let rows = if draft {
@@ -145,7 +145,7 @@ impl Api {
             if draft || !root || comment.resolved != Some(!resolved) {
                 return Err(stale());
             }
-            return self.set_resolved(m, id, *resolved);
+            return self.set_resolved(m, id, &comment.content, *resolved);
         }
         if !comment.owned_by(&self.uid) {
             return Err(stale());
@@ -179,12 +179,12 @@ impl Api {
     }
 
     fn write(&self, m: &Mr, method: &str, endpoint: &str, body: Value) -> ResultOf<()> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let _task = self.task(tr("Update Codeup discussion", "更新云效讨论"));
         let url = format!("{}/{}/{endpoint}", self.root(), Self::mr(m));
-        let response = send(&url, Some((method, &body.to_string())), self.connection)?;
+        let response = self.send_write(&url, method, &body.to_string())?;
         if response.status == 204 {
             return Ok(());
         }
@@ -217,7 +217,7 @@ impl Api {
         publication: Publication,
     ) -> ResultOf<()> {
         let content = text(content)?;
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let mut body = serde_json::json!({
@@ -239,12 +239,20 @@ impl Api {
         self.write(m, "POST", "comments", body)
     }
 
-    pub fn set_resolved(&self, m: &Mr, id: &str, resolved: bool) -> ResultOf<()> {
+    pub(crate) fn set_resolved(
+        &self,
+        m: &Mr,
+        id: &str,
+        content: &str,
+        resolved: bool,
+    ) -> ResultOf<()> {
+        // Codeup rejects a status-only PUT. Echo the revision-checked text verbatim,
+        // including whitespace that can change Markdown rendering.
         self.write(
             m,
             "PUT",
             &comment_path(id)?,
-            serde_json::json!({"resolved":resolved}),
+            json!({"content":content,"resolved":resolved}),
         )
     }
 }

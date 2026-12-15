@@ -6,6 +6,7 @@ Run these commands from the plugin checkout with the matching CLI on `PATH`.
 
 ```sh
 cargo fmt --check
+node scripts/notices.mjs
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --target wasm32-wasip2 -- -D warnings
@@ -16,7 +17,7 @@ node scripts/test-web.mjs ../openidea
 
 The web tests use the OpenIDEA checkout's Playwright installation and system
 Chrome. Adjust the last argument if your checkout is elsewhere. The tests
-simulate API responses and exercise both editor tabs without sending writes.
+simulate API responses and exercise the inbox and both editor tabs without sending writes.
 
 | Build | Plugin ID | Folder to link |
 | --- | --- | --- |
@@ -32,7 +33,7 @@ source files under `plugin/` and rebuild the preview to pick up changes.
 
 - [Manifest](../plugin/plugin.toml) and [locales](../plugin/locales/) define commands, views, permissions and translations.
 - [Rust code](../src/) handles Codeup requests, authentication, MR state and local Git operations. [Sample data](../src/sample.rs) drives the offline build.
-- [Web assets](../plugin/web/) implement the creation and detail tabs. The inline viewer shares the Rust comparison state with the native tool window.
+- [Web assets](../plugin/web/) implement the inbox, creation and detail tabs. The inline viewer shares the Rust comparison state with the native tool window.
 - [Web interaction tests](../scripts/test-web.mjs) cover the browser side of the bridge. Verify native navigation in the upstream host too.
 
 ## Manual checks

@@ -3,14 +3,15 @@
 [English](README.md) · [界面截图](docs/screenshots/README.md) · [使用指南](docs/user-guide.md)
 
 > [!WARNING]
-> **目前是开发预览版，尚未达到正式发布或上架插件市场的条件。**
+> **主分支为开发中的 0.3.0，尚未发布。**
+> 使用 OpenIDEA v0.1.60（API 1.23）时，请按[安装说明](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta)安装已签名的 [0.2.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.2.0)。
 > 请使用包含 [#9620](https://github.com/l0ng-ai/openidea/pull/9620) 的官方 OpenIDEA 源码构建宿主和 CLI，插件 API 需为 1.24。
 > 在「文件改动」中点击「原生评审」，即可在 Codeup 工具窗口查看原生文件树和 Diff，点返回箭头恢复列表。
 > 页内对比和行评由插件提供。Web Tab 内嵌原生评审的进展见 [#10234](https://github.com/l0ng-ai/openidea/issues/10234)。
 
 在 OpenIDEA 里创建和评审阿里云云效 Codeup 合并请求（MR）。左侧保留列表和筛选条件，每个 MR 在独立标签页打开，可以切换版本、查看讨论和检查结果。
 
-![OpenIDEA 集成分支中的合并请求列表和详情，使用模拟数据](docs/screenshots/inbox.png)
+![使用模拟数据的页内文件对比](docs/screenshots/embedded.png)
 
 ## 先离线体验
 
@@ -31,4 +32,4 @@
 
 [开发指南](docs/development.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [变更记录](CHANGELOG.md)
 
-插件原创代码采用 [Apache-2.0](LICENSE) 协议。内置的 Codeup 描述模板另见[第三方内容说明](docs/compatibility.md#third-party-material)。
+插件原创代码采用 [Apache-2.0](LICENSE) 协议。图标与依赖的授权见[第三方内容说明](docs/compatibility.md#third-party-material)。

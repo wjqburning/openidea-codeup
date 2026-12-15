@@ -1,5 +1,5 @@
-//! Each native mount keeps its own inbox while showing a comparison. Re-resolve the project on each refresh.
-use super::{button, detail, group, mr_key};
+//! One web inbox per window. Re-resolve the project on each refresh.
+use super::{Button, Review, button, detail, group, mr_key};
 use crate::{
     ResultOf,
     api::Api,
@@ -8,99 +8,76 @@ use crate::{
     model::{Filter, ListQuery, Mr},
     tr,
 };
-use openidea_plugin::{change_review::*, host};
-use std::{cell::RefCell, rc::Rc};
+use openidea_plugin::{Error, Invocation, host, views::ViewEvent};
+use serde::Deserialize;
+use serde_json::json;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-pub(super) type InboxResult = ResultOf<Option<Inbox>>;
-pub(super) type InboxState = Rc<RefCell<InboxResult>>;
-pub(super) struct InboxPane {
+pub(crate) type InboxResult = ResultOf<Option<Inbox>>;
+pub(crate) type InboxState = Rc<RefCell<InboxResult>>;
+struct InboxPane {
+    scope: Filter,
     state: InboxState,
 }
 
-type Current = RefCell<Option<Rc<super::ReviewKind>>>;
-#[derive(Clone)]
-pub(crate) struct InboxLink {
-    current: std::rc::Weak<Current>,
-    pub(crate) session: u64,
-}
-
-// Web tab keys are shared by every window in the plugin instance.
-thread_local! {
-    static NEXT_SESSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-impl InboxLink {
-    pub(super) fn show(&self, review: super::ReviewKind) -> ResultOf<()> {
-        let active = self.current.upgrade().ok_or_else(crate::actions::stale)?;
-        host::reveal_view(VIEW).map_err(|e| e.to_string())?;
-        active.replace(Some(Rc::new(review)));
-        host::refresh_view(VIEW);
-        Ok(())
-    }
-}
-
-pub(crate) const VIEW: &str = "codeup";
+pub(super) const VIEW: &str = "codeup";
 const SCOPES: [(&str, Filter); 3] = [
     ("mine", Filter::Mine),
     ("pending", Filter::Pending),
     ("all", Filter::All),
 ];
-const LOAD_MORE: &str = "load-more";
+const LOAD_MORE: &str = "openidea.loadMore";
 
-pub(super) struct Inbox {
-    current: Rc<Current>,
-    session: u64,
+pub(crate) struct Inbox {
+    pub(super) active: Option<super::Target>,
+    creation_key: String,
     api: Api,
     list: RequestList,
+    picker: Option<crate::filters::Picker>,
     saved_queries: Vec<ListQuery>,
     created_to_open: Option<Mr>,
+    visible_requests: Vec<String>,
     error: Option<String>,
 }
-
-fn load_inbox(ctx: &Invocation) -> InboxResult {
-    let api = Api::for_project(&openidea_plugin::Invocation::__new(ctx))?;
-    Inbox::new(api)
+thread_local! {
+    static PANES: RefCell<HashMap<(String,[u32;4]), InboxPane>> = RefCell::new(HashMap::new());
 }
-
-fn scope_key(api: &Api) -> String {
-    format!(
-        "inbox.scope.v1.{}",
-        serde_json::json!([api.org, api.uid, api.repo])
-    )
-}
-
 impl Inbox {
-    fn new(api: Option<Api>) -> InboxResult {
+    fn switch_scope(&mut self, scope: Filter) -> ResultOf<()> {
+        if self.list.query.scope == scope {
+            return Ok(());
+        }
+        let list = if let Some(query) = self.saved_queries.iter().find(|query| query.scope == scope)
+        {
+            RequestList::fetch(&self.api, query.clone())?
+        } else {
+            RequestList::restore(&self.api, scope)?
+        };
+        self.saved_queries.retain(|query| query.scope != scope);
+        self.saved_queries
+            .push(std::mem::replace(&mut self.list, list).query);
+        self.picker = None;
+        self.error = None;
+        Ok(())
+    }
+
+    fn new(api: Option<Api>, scope: Filter) -> InboxResult {
         let Some(api) = api else { return Ok(None) };
-        let saved = host::storage::get(&scope_key(&api)).map_err(|e| e.to_string())?;
-        let filter = SCOPES
-            .into_iter()
-            .find(|(key, _)| Some(*key) == saved.as_deref())
-            .map_or(
-                if api.demo() {
-                    Filter::All
-                } else {
-                    Filter::Mine
-                },
-                |(_, f)| f,
-            );
         Ok(Some(Self {
-            current: Rc::default(),
-            session: NEXT_SESSION.with(|next| {
-                let id = next.get();
-                next.set(id + 1);
-                id
-            }),
-            saved_queries: Vec::new(),
-            list: RequestList::restore(&api, filter)?,
+            creation_key: creation::new_key(),
+            active: None,
+            picker: None,
+            saved_queries: vec![],
+            list: RequestList::restore(&api, scope)?,
             api,
             created_to_open: None,
+            visible_requests: Vec::new(),
             error: None,
         }))
     }
 }
 
-fn refresh() -> Button {
+fn refresh_button() -> Button {
     button("refresh", tr("Refresh", "刷新"), Some("refresh"))
 }
 fn scope_label(scope: Filter) -> &'static str {
@@ -112,23 +89,55 @@ fn scope_label(scope: Filter) -> &'static str {
 }
 
 impl Inbox {
-    pub(super) fn sync_detail(&mut self, api: &Api, mr: &Mr) {
-        if self.api.same_scope(api) {
-            self.list.update_row(mr.clone(), &api.uid);
+    pub(super) fn sync_detail(&mut self, api: &Api, previous: &Mr, mr: &Mr) {
+        if !self.api.same_scope(api) {
+            return;
         }
+        self.list.update_row(mr.clone(), &api.uid);
+        if previous.state() == Some("CLOSED") && mr.active() {
+            let query = &self.list.query;
+            if !query.matches_basic(mr, &api.uid) || !query.matches_kind(mr) {
+                return;
+            }
+            // Codeup evaluates title searches and may omit labels from the detail response.
+            if !query.search.is_empty() || !query.labels.is_empty() && mr.labels.is_none() {
+                if let Err(error) = self.list.apply(api, query.clone()) {
+                    self.error = Some(error);
+                }
+            } else {
+                self.list.include_matching(mr, &api.uid);
+            }
+        }
+    }
+
+    pub(super) fn tab_visibility(&mut self, api: &Api, mr: &Mr, visible: bool) {
+        if self.api.same_scope(api) && self.track_visibility(mr_key(mr), visible) {
+            notify(json!({"event":"selection","selected":self.visible_requests.last()}));
+        }
+    }
+
+    fn track_visibility(&mut self, key: String, visible: bool) -> bool {
+        // Split panes can show more than one MR. A late hide must not clear a newer selection.
+        let was_selected = self.visible_requests.last() == Some(&key);
+        self.visible_requests.retain(|item| item != &key);
+        if visible {
+            self.visible_requests.push(key);
+        }
+        visible != was_selected
+    }
+
+    fn open_detail(&mut self, mr: Mr, state: &InboxState) -> ResultOf<()> {
+        let key = mr_key(&mr);
+        detail::open(&self.api, mr, state, &self.creation_key)?;
+        // Focusing an already visible tab does not emit another visibility event.
+        self.track_visibility(key, true);
+        Ok(())
     }
 
     fn render(&self) -> Review {
         let mut r = Review {
-            rows: vec![],
-            toolbar: vec![],
-            status: None,
-            grouping: "directory".into(),
-        };
-        let scope = if self.api.demo() {
-            tr("Sample", "示例")
-        } else {
-            "Codeup"
+            selected: self.visible_requests.last().cloned(),
+            ..Review::default()
         };
         if let Some(e) = &self.error {
             r.rows.push(group("error", e, None, None));
@@ -152,7 +161,7 @@ impl Inbox {
                     Some("refresh"),
                 ),
             ];
-            if mr.url().is_ok() && !self.api.demo() {
+            if mr.url().is_ok() {
                 r.toolbar.push(button(
                     "created-web",
                     tr("Open in Codeup", "在云效打开"),
@@ -161,7 +170,7 @@ impl Inbox {
             }
             r.status = Some(tr("Merge request created", "合并请求已创建").into());
         } else {
-            r.toolbar.push(refresh());
+            r.toolbar.push(refresh_button());
             r.toolbar.push(button(
                 "new-mr",
                 tr("New merge request", "新建 MR"),
@@ -169,8 +178,6 @@ impl Inbox {
             ));
             r.toolbar
                 .push(button("search", tr("Search", "搜索"), Some("search")));
-            r.toolbar
-                .push(button("scope", scope_label(self.list.query.scope), None));
             for (id, label, enabled) in self.list.controls() {
                 r.toolbar.push(Button {
                     enabled,
@@ -221,11 +228,14 @@ impl Inbox {
             let project = self.api.repo;
             let list = &self.list;
             let mut status = format!(
-                "{scope} · #{project} · {} · {} {}",
+                "Codeup · #{project} · {} · {} {}",
                 scope_label(list.query.scope),
                 tr("Loaded", "已加载"),
                 list.rows.len()
             );
+            if self.api.demo() {
+                status.push_str(tr(" · Sample", " · 示例"));
+            }
             if !list.query.search.is_empty() {
                 status.push_str(&format!(" · {}", list.query.search));
             }
@@ -242,94 +252,54 @@ impl Inbox {
         }
         r
     }
-    fn act(&mut self, event: Event, pane: &InboxPane) -> ResultOf<()> {
+    fn handle_button(&mut self, id: &str, state: &InboxState) -> ResultOf<()> {
+        self.picker = None;
         self.error = None;
-        match event {
-            Event::Tree(ViewEvent::Button(id)) => match id.as_str() {
-                "leave-creation" => {
-                    self.created_to_open = None;
-                    Ok(())
-                }
-                "open-created" => self.open_created(&pane.state),
-                "created-web" => host::open_url(
-                    self.created_to_open
-                        .as_ref()
-                        .ok_or("No created merge request")?
-                        .url()?,
-                )
-                .map_err(|e| e.to_string()),
-                LOAD_MORE | "retry-page" if self.created_to_open.is_none() => {
-                    self.list.load_more(&self.api)
-                }
-                "scope" if self.created_to_open.is_none() => {
-                    let items = SCOPES.map(|(key, scope)| {
-                        openidea_plugin::PickItem::new(key, scope_label(scope))
-                    });
-                    let Some(key) = host::pick(tr("Merge requests", "合并请求"), &items)
-                        .map_err(|e| e.to_string())?
-                    else {
-                        return Ok(());
-                    };
-                    let (_, scope) = SCOPES
-                        .into_iter()
-                        .find(|(k, _)| *k == key)
-                        .ok_or("Unknown scope")?;
-                    if scope != self.list.query.scope {
-                        let next = if let Some(query) =
-                            self.saved_queries.iter().find(|q| q.scope == scope)
-                        {
-                            RequestList::fetch(&self.api, query.clone())?
-                        } else {
-                            RequestList::restore(&self.api, scope)?
-                        };
-                        self.saved_queries.retain(|q| q.scope != scope);
-                        self.saved_queries
-                            .push(std::mem::replace(&mut self.list, next).query);
-                        host::storage::set(&scope_key(&self.api), &key)
-                            .map_err(|e| e.to_string())?;
+        match id {
+            "leave-creation" => {
+                self.created_to_open = None;
+                Ok(())
+            }
+            "open-created" => self.open_created(state),
+            "created-web" => host::open_url(
+                self.created_to_open
+                    .as_ref()
+                    .ok_or("No created merge request")?
+                    .url()?,
+            )
+            .map_err(|e| e.to_string()),
+            LOAD_MORE | "retry-page" if self.created_to_open.is_none() => {
+                self.list.load_more(&self.api)
+            }
+            action if self.created_to_open.is_none() => {
+                if let Some(query) = self.list.choose(action)? {
+                    if action == "search"
+                        && let Some(mr) = self.api.request_reference(&query.search)?
+                    {
+                        return self.open_detail(mr, state);
                     }
-                    Ok(())
-                }
-                action if self.created_to_open.is_none() => {
-                    if let Some(query) = self.list.choose(&self.api, action)? {
-                        if action == "search"
-                            && let Some(mr) = self.api.request_reference(&query.search)?
-                        {
-                            return detail::open(&self.api, &mr, &pane.state, self.link());
-                        }
-                        self.list.apply(&self.api, query)?;
-                    }
-                    Ok(())
-                }
-                _ => Err("Unknown action".into()),
-            },
-            Event::Tree(ViewEvent::Select(key)) if self.created_to_open.is_none() => {
-                if let Some(mr) = self.list.rows.iter().find(|m| mr_key(m) == key) {
-                    detail::open(&self.api, mr, &pane.state, self.link())?;
+                    self.list.apply(&self.api, query)?;
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            _ => Err("Unknown action".into()),
         }
     }
 
-    fn link(&self) -> InboxLink {
-        InboxLink {
-            current: Rc::downgrade(&self.current),
-            session: self.session,
+    fn select_request(&mut self, key: &str, state: &InboxState) -> ResultOf<()> {
+        self.picker = None;
+        self.error = None;
+        if self.created_to_open.is_none()
+            && let Some(mr) = self.list.rows.iter().find(|m| mr_key(m) == key)
+        {
+            self.open_detail(mr.clone(), state)?;
         }
+        Ok(())
     }
 
     fn accept_created(&mut self, mr: Mr, state: &InboxState) -> ResultOf<()> {
-        if self.list.query.search.is_empty()
-            && self.list.query.scope != Filter::Pending
-            && !self.list.rows.iter().any(|row| {
-                row.local_id == mr.local_id && row.target_project_id == mr.target_project_id
-            })
-            && self.list.query.matches(&mr, &self.api.uid)
-        {
-            self.list.rows.insert(0, mr.clone());
-            self.list.invalidate_counts();
+        if self.list.query.search.is_empty() && self.list.query.scope != Filter::Pending {
+            self.list.include_matching(&mr, &self.api.uid);
         }
         self.created_to_open = Some(mr);
         self.open_created(state)
@@ -340,11 +310,12 @@ impl Inbox {
             .created_to_open
             .as_ref()
             .ok_or("No created merge request")?;
-        detail::open(&self.api, mr, state, self.link()).map_err(|error| {
+        let number = mr.local_id;
+        self.open_detail(mr.clone(), state).map_err(|error| {
             format!(
                 "{} !{} · {error}",
                 tr("Created, but could not load", "已创建，但暂时无法加载"),
-                mr.local_id
+                number
             )
         })?;
         self.created_to_open = None;
@@ -363,107 +334,277 @@ fn unlinked_project() -> Review {
             None,
             None,
         )],
-        toolbar: vec![refresh()],
-        status: None,
-        grouping: "directory".into(),
+        toolbar: vec![refresh_button()],
+        ..Review::default()
+    }
+}
+
+fn snapshot(state: &InboxState) -> Review {
+    match &*state.borrow() {
+        Ok(Some(inbox)) => inbox.render(),
+        Ok(None) => unlinked_project(),
+        Err(e) => Review {
+            rows: vec![group("error", e, None, None)],
+            toolbar: vec![
+                refresh_button(),
+                button("login", tr("Sign in to Yunxiao", "登录云效"), None),
+            ],
+            ..Review::default()
+        },
+    }
+}
+pub(super) fn publish(state: &InboxState) {
+    notify(json!({"event":"updated","review":snapshot(state)}));
+}
+
+fn notify(event: serde_json::Value) {
+    if let Err(error) = host::post_view_message(VIEW, &event.to_string()) {
+        host::log(openidea_plugin::LogLevel::Warn, &error.to_string());
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "key", rename_all = "camelCase")]
+enum Action {
+    Load,
+    #[cfg(target_arch = "wasm32")]
+    Bind(String),
+    Release,
+    Scope(String),
+    Button(String),
+    Select(String),
+    Filter(String),
+    Lookup {
+        query: String,
+        page: usize,
+    },
+    Apply(Vec<String>),
+    Label(bool),
+}
+#[derive(Deserialize)]
+struct Request {
+    id: u32,
+    window: [u32; 4],
+    #[serde(flatten)]
+    command: Action,
+}
+
+impl Inbox {
+    fn handle_picker(&mut self, command: Action) -> ResultOf<serde_json::Value> {
+        use Action::*;
+        if let Filter(field) = command {
+            let mut picker = crate::filters::Picker::start(&self.list, &field)?;
+            let data = picker.initial(&self.api)?;
+            self.picker = Some(picker);
+            return Ok(data);
+        }
+        let picker = self.picker.as_mut().ok_or("Reopen the filter")?;
+        match command {
+            Lookup { query, page } => picker.page(&self.api, &query, page),
+            Apply(ids) => {
+                if let Some(q) = picker.apply(&self.list, &ids)? {
+                    self.list.apply(&self.api, q)?;
+                    self.error = None;
+                }
+                self.picker = None;
+                Ok(json!({"review":self.render()}))
+            }
+            Label(create) => picker.label_action(&self.api, create),
+            _ => Err("Unexpected command".into()),
+        }
     }
 }
 
 impl InboxPane {
-    pub(super) fn open(ctx: &Invocation) -> Self {
-        Self {
-            state: Rc::new(RefCell::new(load_inbox(ctx))),
-        }
-    }
-
-    pub(super) fn active(&self) -> Option<Rc<super::ReviewKind>> {
-        let state = self.state.borrow();
-        state.as_ref().ok()?.as_ref()?.current.borrow().clone()
-    }
-
-    pub(super) fn leave_review(&self) {
-        if let Ok(Some(inbox)) = &*self.state.borrow() {
-            inbox.current.take();
-        }
-    }
-
-    pub(super) fn render(&self) -> Review {
-        match &mut *self.state.borrow_mut() {
-            Ok(None) => unlinked_project(),
-            Ok(Some(s)) => s.render(),
-            Err(e) => Review {
-                rows: vec![group("error", e, None, None)],
-                toolbar: vec![
-                    refresh(),
-                    #[cfg(not(feature = "preview"))]
-                    button("login", tr("Sign in to Yunxiao", "登录云效"), None),
-                ],
-                status: None,
-                grouping: "directory".into(),
-            },
-        }
-    }
-
-    pub(super) fn handle(&self, event: Event, ctx: &Invocation) -> Result<(), Error> {
+    fn refresh(&self, ctx: &Invocation) {
         let mut slot = self.state.borrow_mut();
-        #[cfg(not(feature = "preview"))]
-        if slot.is_err() && matches!(&event, Event::Tree(ViewEvent::Button(id)) if id == "login") {
-            *slot = crate::auth::login().and_then(|()| load_inbox(ctx));
-            return Ok(());
-        }
-        if matches!(&event, Event::Tree(ViewEvent::Button(id)) if id == "refresh") {
-            let next = Api::for_project(&openidea_plugin::Invocation::__new(ctx));
-            match (next, slot.as_mut()) {
-                (Ok(Some(api)), Ok(Some(inbox))) if inbox.api.same_scope(&api) => {
-                    inbox.api = api;
-                    match RequestList::fetch(&inbox.api, inbox.list.query.clone()) {
-                        Ok(list) => {
-                            inbox.list = list;
-                            inbox.error = None;
-                        }
-                        Err(e) => inbox.error = Some(e),
+        let next = Api::for_project(ctx);
+        match (next, slot.as_mut()) {
+            (Ok(Some(api)), Ok(Some(inbox))) if inbox.api.same_scope(&api) => {
+                inbox.picker = None;
+                inbox.api = api;
+                match RequestList::fetch(&inbox.api, inbox.list.query.clone()) {
+                    Ok(list) => {
+                        inbox.list = list;
+                        inbox.error = None;
                     }
+                    Err(e) => inbox.error = Some(e),
                 }
-                // Never leave the previous repository actionable after a switch or lookup failure.
-                (result, _) => *slot = result.and_then(Inbox::new),
             }
-            return Ok(());
+            // Never leave the previous repository actionable after a switch or lookup failure.
+            (result, previous) => {
+                let had_review = matches!(previous, Ok(Some(inbox)) if inbox.active.is_some());
+                *slot = result.and_then(|api| Inbox::new(api, self.scope));
+                if had_review {
+                    host::refresh_view(super::NATIVE);
+                }
+            }
         }
-        let Some(s) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? else {
-            return Ok(());
-        };
-        if matches!(&event, Event::Tree(ViewEvent::Button(id)) if id == "new-mr")
-            && s.created_to_open.is_none()
-        {
-            let pane = Rc::downgrade(&self.state);
-            let api = s.api.clone();
-            return creation::open(&s.api, s.link(), move |mr| {
-                let state = pane.upgrade().ok_or(openidea_plugin::Error::Stale)?;
+    }
+
+    fn open_creation(&self, inbox: &Inbox) -> Result<(), Error> {
+        let pane = Rc::downgrade(&self.state);
+        let api = inbox.api.clone();
+        creation::open(
+            &inbox.creation_key,
+            &inbox.api,
+            Rc::downgrade(&self.state),
+            move |mr| {
+                let state = pane.upgrade().ok_or(Error::Stale)?;
                 let mut borrowed = state.borrow_mut();
                 let Ok(Some(inbox)) = &mut *borrowed else {
-                    return Err(openidea_plugin::Error::Stale);
+                    return Err(Error::Stale);
                 };
                 if !inbox.api.same_scope(&api) {
-                    return Err(openidea_plugin::Error::Stale);
+                    return Err(Error::Stale);
                 }
                 let result = inbox.accept_created(mr, &state);
                 inbox.error = result.as_ref().err().cloned();
                 drop(borrowed);
-                host::refresh_view(VIEW);
+                publish(&state);
                 if result.is_err() {
                     host::reveal_view(VIEW)?;
                 }
-                result.map_err(openidea_plugin::Error::Failed)
-            })
-            .map_err(|e| Error::Failed(e.to_string()));
-        }
-        let selected = matches!(&event, Event::Tree(ViewEvent::Select(_)));
-        if let Err(e) = s.act(event, self) {
-            if selected {
-                return Err(Error::Failed(e));
-            }
-            s.error = Some(e);
-        }
-        Ok(())
+                result.map_err(Error::Failed)
+            },
+        )
+        .map_err(|e| Error::Failed(e.to_string()))
     }
+
+    fn dispatch(
+        &mut self,
+        command: Action,
+        ctx: &Invocation,
+        scope_key: &str,
+    ) -> Result<serde_json::Value, Error> {
+        match command {
+            #[cfg(target_arch = "wasm32")]
+            Action::Bind(token) => {
+                super::native::bind(&token, &self.state)?;
+                return Ok(serde_json::Value::Null);
+            }
+            Action::Load => {
+                let saved = host::storage::get(scope_key)?;
+                self.scope = SCOPES
+                    .iter()
+                    .find(|(id, _)| Some(*id) == saved.as_deref())
+                    .map_or(
+                        if cfg!(feature = "preview") {
+                            Filter::All
+                        } else {
+                            Filter::Mine
+                        },
+                        |v| v.1,
+                    );
+                self.refresh(ctx);
+            }
+            Action::Scope(name) => {
+                let scope = SCOPES
+                    .iter()
+                    .find(|(id, _)| *id == name)
+                    .ok_or(Error::Invalid(name.clone()))?
+                    .1;
+                if let Ok(Some(inbox)) = &mut *self.state.borrow_mut() {
+                    inbox.switch_scope(scope).map_err(Error::Failed)?;
+                }
+                self.scope = scope;
+                if let Err(e) = host::storage::set(scope_key, &name) {
+                    host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
+                }
+            }
+            Action::Button(id) if id == "refresh" => self.refresh(ctx),
+            Action::Button(id) => {
+                let mut slot = self.state.borrow_mut();
+                if id == "login" && slot.is_err() {
+                    *slot = crate::auth::login()
+                        .and_then(|()| Inbox::new(Api::for_project(ctx)?, self.scope));
+                } else if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
+                    if id == "new-mr" && inbox.created_to_open.is_none() {
+                        self.open_creation(inbox)?;
+                    } else if let Err(e) = inbox.handle_button(&id, &self.state) {
+                        inbox.error = Some(e);
+                    }
+                }
+            }
+            Action::Select(key) => {
+                let mut slot = self.state.borrow_mut();
+                if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
+                    inbox
+                        .select_request(&key, &self.state)
+                        .map_err(Error::Failed)?;
+                }
+            }
+            other => {
+                let mut slot = self.state.borrow_mut();
+                let Ok(Some(inbox)) = &mut *slot else {
+                    return Err(Error::Stale);
+                };
+                return inbox.handle_picker(other).map_err(Error::Failed);
+            }
+        }
+        let scopes = SCOPES.map(
+            |(id, scope)| json!({"id":id,"label":scope_label(scope),"selected":scope==self.scope}),
+        );
+        Ok(json!({"review":snapshot(&self.state),"locale":host::locale(),"scopes":scopes}))
+    }
+}
+
+pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    use sha2::{Digest, Sha256};
+    let ViewEvent::Message(text) = event else {
+        return Ok(());
+    };
+    let Request {
+        id,
+        window,
+        command,
+    } = serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?;
+    let project = if cfg!(feature = "preview") {
+        String::new()
+    } else {
+        ctx.project()
+            .map(|p| p.root())
+            .transpose()?
+            .unwrap_or_default()
+    };
+    let scope_key = format!("inbox.scope.{:x}", Sha256::digest(&project));
+    let result = PANES.with(|panes| {
+        let mut panes = panes.borrow_mut();
+        let key = (project, window);
+        if matches!(command, Action::Release) {
+            panes.remove(&key);
+            return Ok(serde_json::Value::Null);
+        }
+        let pane = panes.entry(key).or_insert_with(|| InboxPane {
+            scope: Filter::Mine,
+            state: Rc::new(RefCell::new(Ok(None))),
+        });
+        pane.dispatch(command, ctx, &scope_key)
+    });
+    let reply = match result {
+        Ok(data) => json!({"id":id,"data":data}),
+        Err(error) => json!({"id":id,"error":error.to_string()}),
+    };
+    host::post_view_message(VIEW, &reply.to_string())
+}
+
+pub(crate) type InboxLink = std::rc::Weak<RefCell<InboxResult>>;
+
+pub(crate) fn show_native(
+    link: &InboxLink,
+    api: &Api,
+    target: super::Target,
+) -> ResultOf<serde_json::Value> {
+    let state = link.upgrade().ok_or_else(crate::actions::stale)?;
+    let mut slot = state.borrow_mut();
+    let Ok(Some(inbox)) = &mut *slot else {
+        return Err(crate::actions::stale());
+    };
+    if !inbox.api.same_scope(api) {
+        return Err(crate::actions::stale());
+    }
+    host::reveal_view(super::NATIVE).map_err(|e| e.to_string())?;
+    inbox.active = Some(target);
+    host::refresh_view(super::NATIVE);
+    Ok(serde_json::Value::Null)
 }

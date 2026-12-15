@@ -183,8 +183,7 @@ fn switch_source(project: &Project, mr: &Mr, pair: &Pair) -> ResultOf<()> {
 }
 
 pub(crate) fn resolve(api: &Api, mr: &Mr, pair: &Pair) -> ResultOf<bool> {
-    if api.demo()
-        || !mr.active()
+    if !mr.active()
         || mr.conflict_check_status.as_deref() != Some("HAS_CONFLICT")
         || api.repo != mr.target_project_id
         || mr.source_project_id != mr.target_project_id

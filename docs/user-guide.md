@@ -1,11 +1,10 @@
 # Using Codeup in OpenIDEA
 
-> Development preview. Start with the [matching OpenIDEA build](installation.md).
-> This guide describes the connected plugin. The offline sample has no account or Git access.
+> Start with the [installation guide](installation.md) and review the [host requirements and limitations](compatibility.md).
 
 ## Connect to Codeup
 
-The live package targets the Yunxiao central service. Open Codeup and choose
+Open a project with a Codeup Git remote. Open the Codeup tool window and choose
 **Sign in to Yunxiao**. Review the account and permissions in your browser.
 The plugin uses authorization code with PKCE, registers a public client for
 the one-time loopback address and requests `base:read` and `codeup:read_write`.
@@ -19,7 +18,12 @@ server returns HTTP 401 first, it renews and retries once. It never retries
 a timed-out write. A revoked or expired refresh grant requires signing in
 again. Clear both browser credentials in plugin settings to sign out.
 
-For a scoped personal token, use Settings → Plugins → Codeup and grant read
+Before sending a change, the plugin checks the current sign-in method and
+fetches the account ID. If either has changed since the tab opened, refresh
+the inbox and reopen the MR or creation form. A failed account check stops
+the change before submission.
+
+For a scoped personal token, use **Settings → Plugins → Installed → Codeup → Secrets** and grant read
 access to your profile, repositories, files, merge requests, comments and
 checks. Grant the relevant write permissions for comments, reviews, edits,
 merges and label changes. Linking a work item also requires Projex access. Browser sign-in takes priority. Clear the browser credential there
@@ -35,7 +39,7 @@ remote or override, the panel shows an unlinked-project notice and a
 
 **Refresh** reads the settings and remotes again. It keeps filters for the
 same account, organization and repository. Switching scope restores the saved
-status for that scope. The creation tab stays with the repository.
+status for that scope and starts a separate draft session for new requests.
 
 Multi-request operations such as loading the inbox and comparing revisions
 use OpenIDEA's 60-second background task budget. Each Codeup HTTP request
@@ -43,18 +47,31 @@ still has a 10-second limit. A timeout never triggers an automatic write retry.
 
 ## Find a merge request
 
-Connected accounts start on **Created by me** with **Open** selected.
-The offline preview starts on **All merge requests** so the examples are visible.
-Use the scope button to switch between those lists and **Needs my review**.
-The plugin remembers the scope and status per account, organization and repository.
-Each scope keeps its filters and title search during the session.
+The first visit starts on **Created by me** with **Open** selected. Use the menu
+in the top left to switch to **Needs my review** or **All merge requests**.
+Codeup remembers the last scope for the project. The plugin uses local
+storage to remember the last status per account, organization, repository
+and scope. **Needs my review** always shows open requests.
 
-Use the native toolbar to select a status or filter by author, reviewer, type,
-target branch and label. A check mark identifies the current choice.
-For a multi-select filter, confirm the full set of entries you want to use.
-An empty selection clears it. Use **Search organization members…** to find
-people beyond the repository or **Search branches…** to query a branch name.
-Select **All** to clear the target branch.
+The inbox highlights the visible MR when you switch or close editor tabs.
+Filtering out that request hides the highlight until the row returns.
+Reopening a request restores its row if it matches the current filters.
+When multiple MR tabs are visible in split panes, the most recently shown one is highlighted.
+
+During a session each scope keeps its own filters and title search.
+Refresh, create and search appear in the
+tool window header or below the menu in narrow panes. Reset is available
+in the toolbar when applicable. Select a status to switch directly
+between open, merged, closed and all requests.
+
+The row below the statuses
+has author, reviewer, type, target branch
+and repository label filters. Select one target branch or choose **All**
+to clear it. Authors, reviewers and labels support multiple selections.
+Confirm to apply the checked entries, or confirm an empty selection to
+clear the filter. Member search filters loaded names and accounts
+immediately and searches the organization after a short pause. Results
+are combined by user ID. Checked entries survive changes to the search.
 The label picker also offers **New** and **Manage** for live repositories.
 **Reset** returns to open requests in the same scope and clears the title search.
 
@@ -65,14 +82,13 @@ must match the current repository. This keeps the list filters in place.
 **Created by me** fixes the author. **Needs my review** shows only open
 requests assigned to you that you have not reviewed. Only open requests
 have a type filter. Choose **All** to clear just the type filter, or
-select **Draft (WIP)** or **In review**. Confirm to apply or press
-Escape to cancel. Selecting both types or neither also shows **All**.
+select **Draft (WIP)** or **In review**. Confirm to apply, or press Escape to cancel. Selecting both types or neither also shows **All**.
 Choosing another state clears the types.
 
 Counts above 99 appear as **99+**. Filters evaluated locally show the
 selected count once all pages have been checked. Label filtering may need
 individual label lookups for matching requests.
-Choose **Load more** to fetch the next page.
+Scroll near the end to load the next page.
 
 Each row shows the MR state, review votes and comment counts. If a list
 response omits state, the plugin uses a merge revision or matching repository
@@ -82,7 +98,7 @@ and MR IDs in filtered results. Unconfirmed states are shown as unknown.
 
 From the list toolbar, choose **New merge request** to open a form in the
 editor area. Choose remote branches, inspect their latest commits, and switch
-between the form, dated commit rows, and the file tree
+between the form, dated commit rows, and the embedded changes tree
 with inline Diff. Select a file to preview it or double-click to open it
 in the editor. Counts above 99 show **99+**. Hover over
 the badge for the full count. Click the short SHA to reveal the full value
@@ -101,15 +117,15 @@ prevents creation. A clean local check cannot guarantee server mergeability.
 
 The commit list and paged pickers load more as you scroll. If a request
 fails, choose **Retry** to continue from the same place. The tree uses
-the paths returned by the branch comparison. The viewer loads the
+the paths returned by the branch comparison. The plugin loads the
 selected file on demand and verifies both sides against Codeup's object
 IDs. Changing branches replaces the preview. Enter a title and optionally
 add a Markdown description, reviewers, repository labels, and work items
 from the same Yunxiao organization.
 
-- The description cards and **More templates** append Codeup’s five
-  [recommended templates](https://help.aliyun.com/zh/yunxiao/user-guide/review-description-and-consolidation-template).
-  The plugin bundles the Chinese Markdown from Codeup, regardless of IDE language.
+- The description cards and **More templates** append one of five built-in
+  templates for standard changes, detailed reviews, bugs, features or improvements.
+  The plugin keeps their Markdown in Chinese regardless of the IDE language.
   **Description templates** also lists repository templates from the default branch.
   Both menus offer commit notes from the branch comparison. Local Markdown preview
   hides the templates’ instructional comments without removing them from the draft.
@@ -149,12 +165,12 @@ you retry the labels on that MR.
 
 ## Open the overview
 
-Select a request to open an editor tab for that request.
+Click a request or press Enter to open an editor tab for that request.
 The list and filters remain in the tool window. Selecting the same request
 focuses its existing tab. The back arrow closes the tab.
 **Overview** shows the branches, merge conditions, file tree, description,
 versions, discussion and reviewers. Select a file here to switch to **Files**
-in the same request tab. The viewer expands the path and previews the selected file.
+in the same request tab. The plugin expands the path and previews the selected file.
 Choose a version in the activity list to compare it with the latest patch
 on the other side.
 **Base** on the default comparison represents the latest target patch
@@ -186,15 +202,26 @@ or delete your own comments and replies in the activity feed. The version beside
   A target-to-source review uses the MR change tree. Comparing two source
   versions uses their commit IDs directly.
 - **Commits** lists the changes from the latest target to the latest source.
+  Its count comes from that comparison, even after merge. The arrows in the
+  header show how far the branches are currently ahead or behind.
   Select a commit to inspect it against its first parent. Back returns to the commit list. **Files** keeps the
   previous patch comparison. Commits without a parent show an explanation.
-- **Files** shows an inline tree and Diff. Choosing a file in Overview navigates
-  to that file. Double-click a file to open an IDE Diff tab.
-- **Native review** in the file toolbar opens the current comparison in the
-  Codeup tool window. Select a file to preview it, switch between folders and
-  a flat list, or double-click to open an IDE Diff with Locate. Use the back
-  arrow to restore the inbox. Changing the comparison invalidates the old
-  preview. Choose **Native review** again to inspect the new revision.
+- **Files** shows a read-only unified or side-by-side Diff. Use the arrows
+  for previous and next changes. Double-click a file or use **Open in IDE Diff**
+  to inspect the same snapshots in an OpenIDEA editor.
+  Switching to Overview and back keeps the current file and scroll position.
+  Choosing a file in Overview explicitly navigates to it instead.
+
+## Use the native review tool window
+
+In **Files** on a draft or an existing MR, choose **Native review** to show the
+current comparison in the Codeup tool window. Group files by directory or switch
+to a flat list, preview a change and open its read-only Diff. The back arrow
+returns to the inbox. Use the inline viewer in the editor tab to add a line
+comment on the left or right side.
+
+After changing versions or branches, choose **Native review** again to review the
+new comparison. Closing the source tab clears its native review.
 
 ## Discuss a change
 
@@ -204,7 +231,7 @@ or delete your own comments and replies in the activity feed. The version beside
   to preview the matching file Diff. The original line number stays on the row.
   Global discussions, ambiguous paths and comments known to belong to other
   patches stay visible without a Diff link. Use **Read full discussion** to include replies.
-- In the editor tab, click the plus beside a Diff line. Choose to publish or save a draft, then enter a comment on that
+- Click a line number on the left or right in the embedded Diff. Choose to publish or save a draft, then enter a comment on that
   line of the selected patch. The action is available in target-to-source reviews.
 - In **All comments** or **Unresolved comments**, select a thread to reply or
   resolve it. You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.
@@ -258,8 +285,8 @@ clean checkout, including the index and untracked files.
   for the full list, including links added elsewhere.
   Description generation and AI review also open the request in Codeup,
   where you can start the corresponding action.
-- After a plugin reload, close and reopen any request tab that asks you
-  to reopen the request. A reload clears the plugin's in-memory sessions.
+- After a plugin reload, select the request in the inbox again if prompted.
+  This reconnects the existing tab and loads its details.
 
 ## Inspect automated checks
 

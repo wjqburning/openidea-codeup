@@ -7,10 +7,10 @@ const actionStrings = {
   resolveThread: ["Resolve discussion", "解决讨论"], reopenThread: ["Reopen discussion", "重新打开讨论"],
   unlinkItem: ["Unlink work item", "解除工作项关联"], manageItem: ["Link or unlink work item", "关联或解除关联工作项"],
   editTitle: ["Edit title", "编辑标题"], editDescription: ["Edit description", "编辑描述"],
-  addDescription: ["Add description", "点击添加"], generate: ["Generate in Codeup ↗", "生成描述 ↗"],
-  assistant: ["Yunxiao AI", "云效 AI 助手"], requestReview: ["Request review ↗", "请求评审 ↗"],
+  addDescription: ["Add description", "点击添加"], generate: ["Generate in Codeup", "生成描述"],
+  assistant: ["Yunxiao AI", "云效 AI 助手"], requestReview: ["Request review", "请求评审"],
   linkedItems: ["Work items", "关联工作项"], linkItem: ["Link work item", "关联工作项"],
-  viewItems: ["View in Codeup ↗", "在云效查看全部 ↗"], reviewOptions: ["Review options", "评审选项"],
+  viewItems: ["View in Codeup", "在云效查看全部"], reviewOptions: ["Review options", "评审选项"],
   more: ["More actions", "更多操作"], mergeNow: ["Merge", "合并"], mergeTip: ["Merge requirements not met", "未达到合并要求"],
   closeRequest: ["Close merge request", "关闭合并请求"], reopen: ["Reopen merge request", "重新打开合并请求"],
   reviewComment: ["Review comment (optional)", "评审意见（选填）"], mergeMessage: ["Merge message (optional)", "合并提交信息（选填）"],
@@ -25,7 +25,7 @@ const actionStrings = {
   finish: ["Resolve conflicts in Git, then commit and push the source branch.", "请在 Git 中解决冲突，完成后提交并推送源分支。"],
   external: ["Continue on the Codeup overview page", "在云效概览页继续操作"],
   savedReload: ["Saved, but refresh failed. Refresh before continuing.", "已保存，但刷新失败。请刷新后继续。"],
-  attach: ["Attach labels", "关联类标"], removeLabels: ["Remove in Codeup ↗", "在云效移除类标 ↗"],
+  attach: ["Attach labels", "关联类标"], removeLabels: ["Remove in Codeup", "在云效移除类标"],
   knownItems: ["Links verified from this device", "本机已核对的关联"],
   noKnownItems: ["No links recorded on this device", "本机暂无关联记录"],
   moreLinks: ["Check more links", "核对更多关联"],
@@ -66,9 +66,7 @@ function actionMenu(id) {
 function setChoices(anchor, options, value, onChange) {
   const label = node("span", "picker-value");
   label.id = anchor.id + "-value";
-  const arrow = node("span", "chevron");
-  arrow.setAttribute("aria-hidden", "true");
-  anchor.replaceChildren(label, arrow);
+  anchor.replaceChildren(label, iconNode("toolbar-expand"));
   anchor.classList.add("choice-trigger");
   anchor.setAttribute("aria-haspopup", "listbox");
   anchor.setAttribute("aria-expanded", "false");
@@ -111,10 +109,11 @@ function openChoices(anchor, options, choose) {
     if (restoreFocus) anchor.focus({ preventScroll: true });
   }
   for (const option of options) {
-    const item = button(option.label, () => {
+    const item = button("", () => {
       close(true);
       choose(option);
     });
+    item.append(iconNode("check"), node("span", "choice-label", option.label));
     item.tabIndex = -1;
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", String(option.value === anchor.value));
@@ -324,10 +323,12 @@ function downloads() {
     ]) fields.push(node("span", "", t(name)), node("pre", "command", cmd));
   }
   for (const file of ["patch", "diff"]) {
-    fields.push(button(t(file) + " ↗", () => {
+    const download = button(t(file), () => {
       $("operation").close();
       void run(() => ask("archive", { file }));
-    }, "link"));
+    }, "link");
+    download.append(iconNode("external-link"));
+    fields.push(download);
   }
   operation(t("download"), fields);
 }
@@ -336,8 +337,10 @@ let resolvingLocally = false;
 
 function conflictWarning(m) {
   const warning = node("span");
-  warning.append(node("b", "error", "⊖ " + t("blocked")), node("span", "", t("conflict")));
-  if (!sample && m.active) {
+  const blocked = node("b", "error");
+  blocked.append(iconNode("review-non-mergeable"), t("blocked"));
+  warning.append(blocked, node("span", "", t("conflict")));
+  if (m.active) {
     const local = button(t("local"), () => run(async () => {
       const result = await ask("resolveConflicts");
       if (result.opened) {
@@ -385,7 +388,6 @@ function displayActions(m) {
   $("ai").disabled = !m.latest || !!m.aiLimit;
   $("ai-reason").textContent = !m.latest ? t("latestOnly") : m.aiLimit || "";
   $("ai-tip").title = $("ai-reason").textContent || t("external");
-  $("view-items").hidden = sample;
   selectedMembers.clear();
   for (const r of m.reviewers) selectedMembers.set(r.userId, r);
   newLabels.clear();
@@ -401,7 +403,7 @@ function renderLabels() {
     labels.append(chip);
   }
   if (!attachedLabels.size) labels.append(node("span", "muted", t("noLabels")));
-  $("remove-labels").hidden = sample || !current.active || !attachedLabels.size;
+  $("remove-labels").hidden = !current.active || !attachedLabels.size;
 }
 
 let labelRequest = 0;
@@ -409,10 +411,6 @@ async function displayLabels() {
   const token = ++labelRequest;
   const labels = $("labels");
   $("remove-labels").hidden = true;
-  if (sample) {
-    labels.textContent = current.labels.join(" · ") || t("noLabels");
-    return;
-  }
   const trigger = $("label-picker").querySelector(".add-choice");
   trigger.disabled = true;
   try {
@@ -447,10 +445,10 @@ function prepareActions() {
   $("edit-description").onclick = editDescription;
   $("download").onclick = downloads;
   for (const id of ["generate", "ai", "view-items", "remove-labels"]) {
+    $(id).append(iconNode("external-link"));
     $(id).title = t("external");
     $(id).onclick = () => $("web").click();
   }
-  if (sample) return;
   multiPicker("reviewers", selectedMembers, () => {
     const ids = [...selectedMembers.keys()];
     const names = [...selectedMembers.values()].map(p => p.name);

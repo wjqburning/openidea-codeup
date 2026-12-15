@@ -9,8 +9,8 @@
   <link rel="stylesheet" href="review.css">
   <script defer src="expui.js"></script>
   <script defer src="icons.js"></script>
-  <script defer src="review.js"></script>
   <script defer src="mr-common.js"></script>
+  <script defer src="review.js"></script>
   <script defer src="creation-pickers.js"></script>
   <script defer src="comparison-preview.js"></script>
   <script defer src="mr-actions.js"></script>
@@ -21,23 +21,23 @@
 <body>
   <header>
     <div class="heading">
-      <button id="back" class="icon-button" data-label="back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M7 3 2 8l5 5"/></svg></button>
+      <button id="back" class="icon-button" data-label="back" data-ide-icon="arrow-left"></button>
       <h1 id="title"></h1>
-      <button id="edit-title" class="icon-button" data-label="editTitle" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2H2v12h12V8M6 10l.4-2.7 6-6 2.3 2.3-6 6z"/></svg></button>
+      <button id="edit-title" class="icon-button" data-label="editTitle" hidden data-ide-icon="edit"></button>
       <div class="actions">
-        <button id="refresh" class="icon-button" data-label="refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8a6 6 0 0 1 10-4l1 1m0-3v3h-3M14 8A6 6 0 0 1 4 12l-1-1m0 3v-3h3"/></svg></button>
+        <button id="refresh" class="icon-button" data-label="refresh" data-ide-icon="refresh"></button>
         <div class="split" id="review-actions" hidden>
           <button id="approve" class="primary" data-text="approve"></button>
-          <button id="review-more" class="primary" aria-expanded="false" aria-controls="review-options" data-label="reviewOptions"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+          <button id="review-more" class="primary" aria-expanded="false" aria-controls="review-options" data-label="reviewOptions" data-ide-icon="chevron-down"></button>
           <div class="action-menu" id="review-options" hidden>
             <button id="reject" data-text="reject"></button>
           </div>
         </div>
         <span id="merge-tip" hidden><button id="merge" class="primary" data-text="mergeNow"></button></span>
         <div class="more" id="more-actions" hidden>
-          <button id="more" class="icon-button" data-label="more" aria-controls="more-options" aria-expanded="false">•••</button>
+          <button id="more" class="icon-button" data-label="more" aria-controls="more-options" aria-expanded="false" data-ide-icon="more-horizontal"></button>
           <div class="action-menu" id="more-options" hidden>
-            <button id="web" data-text="web" hidden></button>
+            <button id="web" data-text="web"></button>
             <button id="lifecycle"></button>
             <button id="download" data-text="download"></button>
             <button id="wip"></button>
@@ -59,21 +59,21 @@
     <div id="discussion-tools">
       <div class="more">
         <button id="discussion-filter" aria-expanded="false" aria-controls="discussion-options">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12v10H6l-4 3zM5 6h6M5 9h4"/></svg>
+          <i data-ide-icon="review-comment"></i>
           <span id="discussion-label"></span>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          <i data-ide-icon="chevron-down"></i>
         </button>
         <div class="action-menu" id="discussion-options" hidden>
           <button id="unresolved" data-page="unresolved"><span data-text="unresolved"></span><span class="count" id="pending-count"></span></button>
           <button data-page="comments"><span data-text="comments"></span><span class="count" id="comment-count"></span></button>
         </div>
       </div>
-      <button id="previous" data-label="previous"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg></button>
-      <button id="next" data-label="next"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+      <button id="previous" data-label="previous" data-ide-icon="chevron-up"></button>
+      <button id="next" data-label="next" data-ide-icon="chevron-down"></button>
     </div>
     <div id="side-tools" hidden>
-      <button id="tree-toggle" aria-controls="tree-side" data-label="tree"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M6 2v12"/></svg><span data-text="tree"></span></button>
-      <button id="info-toggle" aria-controls="info-side" data-label="info"><span data-text="info"></span><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M10 2v12"/></svg></button>
+      <button id="tree-toggle" aria-controls="tree-side" data-label="tree"><i data-ide-icon="folder"></i><span data-text="tree"></span></button>
+      <button id="info-toggle" aria-controls="info-side" data-label="info"><span data-text="info"></span><i data-ide-icon="editor-preview"></i></button>
     </div>
   </nav>
   <main id="overview" class="panel" hidden>
@@ -81,7 +81,7 @@
       <div class="versions" id="versions">
         <div class="version-pair">
           <button type="button" id="left" data-label="left"></button>
-          <span aria-hidden="true">→</span>
+          <span data-ide-icon="arrow-right"></span>
           <button type="button" id="right" data-label="right"></button>
         </div>
       </div>
@@ -100,7 +100,7 @@
       </div>
       <div id="timeline"></div>
       <div id="discussion" role="status"></div>
-      <details id="draft-panel" hidden>
+      <details id="draft-panel">
         <summary data-text="myDrafts"></summary>
         <div id="draft-list"></div>
       </details>
@@ -127,7 +127,7 @@
       <div class="fact-heading"><h3 data-text="labels"></h3><div id="label-picker" hidden></div></div>
       <div id="labels" class="chips"></div>
       <button class="link" id="remove-labels" data-text="removeLabels" hidden></button>
-      <div class="fact-heading"><h3 data-text="linkedItems"></h3><button id="add-item" class="icon-button" data-label="manageItem" hidden>＋</button></div>
+      <div class="fact-heading"><h3 data-text="linkedItems"></h3><button id="add-item" class="icon-button" data-label="manageItem" hidden data-ide-icon="plus"></button></div>
       <div class="work-item-field" hidden></div>
       <div id="linked"></div>
       <button class="link" id="view-items" data-text="viewItems"></button>
@@ -137,7 +137,7 @@
   <section id="checks" class="panel" hidden><div id="report"></div></section>
   <section id="changes" class="panel" hidden>
     <div id="comparison"></div>
-    <div id="review" class="review-pane"></div>
+    <div id="embedded" class="review-pane"></div>
   </section>
   <dialog id="operation" aria-labelledby="operation-heading">
     <form>

@@ -1,4 +1,5 @@
 mod collaboration;
+mod web_views;
 use super::{
     api::{Api, Publication, remote_path},
     model::*,
@@ -41,11 +42,11 @@ fn wire() -> (MockHost, Api) {
             body: serde_json::to_vec(&obj).unwrap(),
         })
     });
-    let api = Api::connect(false, None, "7").unwrap();
+    let api = Api::connect(None, "7").unwrap();
     (host, api)
 }
 #[test]
-fn open_command_reveals_the_native_tool_window() {
+fn open_command_reveals_the_web_inbox() {
     use openidea_plugin::Plugin;
     let host = MockHost::install();
     super::Codeup
@@ -59,7 +60,7 @@ fn saved_status_is_scoped_to_the_account_organization_and_repository() {
     use super::inbox::RequestList;
     let (_host, mut api) = wire();
     let mut list = RequestList::restore(&api, Filter::All).unwrap();
-    let closed = list.choose(&api, "state.closed").unwrap().unwrap();
+    let closed = list.choose("openidea.choice.off.closed").unwrap().unwrap();
     list.apply(&api, closed.clone()).unwrap();
     let initial = (api.org.clone(), api.uid.clone(), api.repo);
     for (org, uid, repo) in [
@@ -85,7 +86,7 @@ fn inbox_never_queries_an_entire_organization() {
     let (host, api) = wire();
     let before = host.requests().len();
     for invalid in ["", "  ", "0", "00", " 0 "] {
-        assert!(Api::connect(false, None, invalid).is_err());
+        assert!(Api::connect(None, invalid).is_err());
     }
     assert_eq!(host.requests().len(), before);
     let query = ListQuery::opened(Filter::Mine);
@@ -105,7 +106,7 @@ fn inbox_restores_only_successful_status_changes_for_the_same_scope() {
     let (host, api) = wire();
     let mut mine = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(mine.query, ListQuery::opened(Filter::Mine));
-    let merged = mine.choose(&api, "state.merged").unwrap().unwrap();
+    let merged = mine.choose("openidea.choice.off.merged").unwrap().unwrap();
     mine.apply(&api, merged.clone()).unwrap();
     let mut reopened = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(reopened.query, merged);
@@ -115,7 +116,7 @@ fn inbox_restores_only_successful_status_changes_for_the_same_scope() {
             ListQuery::opened(scope)
         );
     }
-    let reset = reopened.choose(&api, "reset").unwrap().unwrap();
+    let reset = reopened.choose("reset").unwrap().unwrap();
     reopened.apply(&api, reset).unwrap();
     assert_eq!(
         RequestList::restore(&api, Filter::Mine).unwrap().query,
@@ -150,7 +151,6 @@ fn remote_matching_is_host_specific() {
     }
 }
 #[test]
-#[cfg(not(feature = "preview"))]
 fn project_connection_resolves_current_remotes_and_settings_on_each_refresh() {
     let host = MockHost::install().with_capabilities(&[
         "project.read",
@@ -361,7 +361,7 @@ fn missing_sides_binary_and_mismatched_objects() {
 #[test]
 fn no_token_and_denied_requests_do_not_expose_data() {
     let host = MockHost::install().with_capabilities(&["secrets", "net:openapi-rdc.aliyuncs.com"]);
-    assert!(Api::connect(false, None, "7").is_err());
+    assert!(Api::connect(None, "7").is_err());
     assert!(host.requests().is_empty());
     host.set_secret("token", "test-only");
     host.on_fetch(|_| {
@@ -371,7 +371,7 @@ fn no_token_and_denied_requests_do_not_expose_data() {
             body: b"private response".to_vec(),
         })
     });
-    let e = Api::connect(false, None, "7").err().unwrap();
+    let e = Api::connect(None, "7").err().unwrap();
     assert!(e.contains("403") && !e.contains("private") && !e.contains("test-only"));
 }
 
@@ -444,12 +444,16 @@ fn file_discussions_resolve_only_unambiguous_current_files() {
     let group = &discussion.groups[&Some("src/cart/price.ts".into())];
     assert_eq!(group.len(), 3);
     assert_eq!(group[0].index, 0);
-    let (g, index) = discussion.find(&group[0].key).unwrap();
+    let (g, first) = discussion.thread(&group[0].key).unwrap();
+    let index = first.file.unwrap();
     assert_eq!(files.changes[index].name(), "src/cart/price.ts");
-    assert!(discussion.find(&group[1].key).is_none());
+    assert!(discussion.thread(&group[1].key).unwrap().1.file.is_none());
     assert_ne!(group[0].key, group[2].key);
-    assert_eq!(discussion.find(&group[2].key), Some((g, index)));
-    assert!(discussion.find(&discussion.groups[&None][0].key).is_none());
+    let (other_group, other) = discussion.thread(&group[2].key).unwrap();
+    assert_eq!((other_group, other.file), (g, Some(index)));
+    let (_, general) = discussion.thread(&discussion.groups[&None][0].key).unwrap();
+    assert!(general.file.is_none());
+    assert!(discussion.thread("missing").is_none());
     discussion.collapsed.insert(format!("discussion:{g}"));
     assert_eq!(discussion.collapsed.len(), 1);
 }
@@ -796,6 +800,84 @@ fn review_base_search_does_not_bypass_permission_errors() {
     assert_eq!(host.requests().len(), before + 1);
 }
 
+fn with_current_user(
+    host: &MockHost,
+    handler: impl Fn(&openidea_plugin::HttpRequest) -> Result<HttpResponse, openidea_plugin::Error>
+    + 'static,
+) {
+    host.on_fetch(move |req| {
+        if req.url.ends_with("/platform/user") {
+            assert_eq!(req.method, "GET");
+            return Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"id":"me"}"#.to_vec(),
+            });
+        }
+        handler(req)
+    });
+}
+
+#[test]
+fn changed_account_or_sign_in_method_blocks_writes_from_open_tabs() {
+    let (host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let before = host.requests().len();
+    host.set_secret("token", "second-test-account");
+    host.on_fetch(|req| {
+        assert_eq!(req.method, "GET");
+        assert!(req.url.ends_with("/platform/user"));
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: br#"{"id":"other"}"#.to_vec(),
+        })
+    });
+    let close = || api.change_request(&mr, &crate::actions::Change::Close);
+    assert!(close().unwrap_err().contains("account changed"));
+    assert!(
+        api.set_resolved(&mr, "thread", "Question?", true)
+            .unwrap_err()
+            .contains("account changed")
+    );
+    assert!(
+        api.attach_labels(&mr, &["bug".into()], false)
+            .unwrap_err()
+            .contains("account changed")
+    );
+    assert_eq!(host.requests().len(), before + 3);
+
+    host.set_secret("oauth_access", "new-browser-session");
+    assert!(close().unwrap_err().contains("account changed"));
+    assert_eq!(host.requests().len(), before + 3);
+}
+
+#[test]
+fn failed_account_check_stops_creation_before_the_post() {
+    let (host, api) = wire();
+    let before = host.requests().len();
+    host.on_fetch(|req| {
+        assert_eq!(req.method, "GET");
+        assert!(req.url.ends_with("/platform/user"));
+        Err(openidea_plugin::Error::Failed("profile unavailable".into()))
+    });
+    let draft = crate::creation::Draft {
+        source: "feature".into(),
+        target: "main".into(),
+        title: "Change".into(),
+        ..Default::default()
+    };
+    let error = api.create(&draft.payload(7)).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            crate::api::CreateError::Rejected(reason) if reason.contains("No change was sent") && !reason.contains("profile unavailable")
+        ),
+        "{error:?}"
+    );
+    assert_eq!(host.requests().len(), before + 1);
+}
+
 #[test]
 fn review_write_requests_use_explicit_targets_and_payloads() {
     let (host, api) = wire();
@@ -809,7 +891,7 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
     }))
     .unwrap();
     let before = host.requests().len();
-    host.on_fetch(|r| {
+    with_current_user(&host, |r| {
         let (status, body) = match r.url.rsplit('/').next().unwrap() {
             "comments" => {
                 assert_eq!(r.method, "POST");
@@ -834,7 +916,11 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
             }
             "thread%231" => {
                 assert_eq!(r.method, "PUT");
-                assert_eq!(r.body.as_deref(), Some(br#"{"resolved":true}"#.as_slice()));
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(r.body.as_deref().unwrap())
+                        .unwrap(),
+                    serde_json::json!({"content":"Question?","resolved":true})
+                );
                 (204, vec![])
             }
             "review" => {
@@ -867,7 +953,8 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
         Publication::Publish,
     )
     .unwrap();
-    api.set_resolved(&m, "thread#1", true).unwrap();
+    api.set_resolved(&m, "thread#1", &parent.content, true)
+        .unwrap();
     api.change_request(
         &m,
         &crate::actions::Change::Review {
@@ -881,12 +968,12 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
         api.post_comment(&m, new_comment(), " ", Publication::Publish)
             .is_err()
     );
-    assert_eq!(host.requests().len() - before, 4);
-    assert!(
-        host.requests()[before..]
-            .iter()
-            .all(|r| r.url.contains("/repositories/7/changeRequests/42/"))
-    );
+    let requests = host.requests();
+    assert_eq!(requests.len() - before, 8);
+    for [identity, write] in requests[before..].as_chunks::<2>().0 {
+        assert!(identity.url.ends_with("/platform/user"));
+        assert!(write.url.contains("/repositories/7/changeRequests/42/"));
+    }
 }
 
 #[test]
@@ -1160,6 +1247,28 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
         &format!("first\n{}\nafter\n", "金额".repeat(5000))
     );
     assert!(patch.len() > 24 * 1024);
+    let command = |rev, kind: &str| {
+        serde_json::from_value::<Action>(json!({
+            "action":"review","revision":rev,"command":{"kind":kind,"key":key}
+        }))
+        .unwrap()
+    };
+    let result = form.handle(command(revision, "preview")).unwrap();
+    assert_eq!(result["hunks"], json!([[1, 2, 1, 3]]));
+    let calls = host.requests().len();
+    form.handle(command(revision, "open")).unwrap();
+    assert_eq!(host.requests().len(), calls);
+    assert_eq!(host.opened_diffs().len(), 1);
+    let native = &host.opened_diffs()[0].0;
+    assert_eq!(json!(native.left), result["left"]);
+    assert_eq!(json!(native.right), result["right"]);
+    assert_eq!(json!(native.left_label), result["leftLabel"]);
+    assert_eq!(json!(native.right_label), result["rightLabel"]);
+    assert_eq!(
+        native.title.as_deref(),
+        result["path"].as_str().unwrap().rsplit('/').next()
+    );
+    assert!(form.handle(command(revision + 1, "preview")).is_err());
 
     let preview = |id: &str| Action::PreviewCommit {
         source: source.clone(),
@@ -1188,8 +1297,8 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
 
     let swapped = form
         .handle(Action::Compare {
-            source: target,
-            target: source,
+            source: target.clone(),
+            target: source.clone(),
             list: CompareList::Files,
             offset: 0,
         })
@@ -1197,6 +1306,24 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
     assert_ne!(swapped["revision"], revision);
     assert!(form.review(commit_id).is_err());
     assert!(form.review(revision).is_err());
+    let requests = host.requests().len();
+    for stale in [
+        preview(&sha),
+        Action::CommitDetails {
+            source: source.clone(),
+            target: target.clone(),
+            sha: sha.clone(),
+        },
+        Action::OpenCommit {
+            source: source.clone(),
+            target: target.clone(),
+            sha: sha.clone(),
+        },
+    ] {
+        assert!(form.handle(stale).is_err());
+    }
+    assert_eq!(host.opened_urls().len(), 1);
+    assert_eq!(host.requests().len(), requests);
     let mut current = form
         .review(serde_json::from_value(swapped["revision"].clone()).unwrap())
         .unwrap();
@@ -1562,10 +1689,11 @@ fn ai_review_checks_the_entire_comparison_before_writing() {
         draft: draft(false),
     })
     .unwrap();
-    assert_eq!(host.requests().len(), before + 1);
     let requests = host.requests();
+    assert_eq!(requests.len(), before + 2);
+    assert!(requests[before].url.ends_with("/platform/user"));
     let payload: serde_json::Value =
-        serde_json::from_slice(requests[before].body.as_ref().unwrap()).unwrap();
+        serde_json::from_slice(requests[before + 1].body.as_ref().unwrap()).unwrap();
     assert!(payload.get("triggerAIReviewRun").is_none());
 }
 
@@ -1635,7 +1763,7 @@ fn label_edits_require_a_known_repository_label_and_a_separate_request_id() {
     let before = host.requests().len();
     assert!(form.handle(save(Some("unknown"))).is_err());
     assert_eq!(host.requests().len(), before);
-    host.on_fetch(|req| {
+    with_current_user(&host, |req| {
         let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
         assert_eq!(
             body,
@@ -1654,11 +1782,14 @@ fn label_edits_require_a_known_repository_label_and_a_separate_request_id() {
         "Repair"
     );
     let requests = host.requests();
-    assert_eq!(requests[before].method, "POST");
-    assert!(requests[before].url.ends_with("/repositories/7/labels"));
-    assert_eq!(requests[before + 1].method, "PUT");
+    assert_eq!(requests.len(), before + 4);
+    assert!(requests[before].url.ends_with("/platform/user"));
+    assert_eq!(requests[before + 1].method, "POST");
+    assert!(requests[before + 1].url.ends_with("/repositories/7/labels"));
+    assert!(requests[before + 2].url.ends_with("/platform/user"));
+    assert_eq!(requests[before + 3].method, "PUT");
     assert!(
-        requests[before + 1]
+        requests[before + 3]
             .url
             .ends_with("/repositories/7/labels/abc")
     );
@@ -1689,7 +1820,7 @@ fn create_rejects_invalid_drafts_without_a_request_and_does_not_retry_uncertain_
     ));
     assert_eq!(host.requests().len(), before);
 
-    host.on_fetch(|_| {
+    with_current_user(&host, |_| {
         Ok(HttpResponse {
             status: 403,
             headers: vec![],
@@ -1699,7 +1830,7 @@ fn create_rejects_invalid_drafts_without_a_request_and_does_not_retry_uncertain_
     assert!(
         matches!(api.create(&draft.payload(7)), Err(CreateError::Rejected(e)) if e.contains("403"))
     );
-    host.on_fetch(|_| {
+    with_current_user(&host, |_| {
         Ok(HttpResponse {
             status: 201,
             headers: vec![],
@@ -1710,10 +1841,13 @@ fn create_rejects_invalid_drafts_without_a_request_and_does_not_retry_uncertain_
         api.create(&draft.payload(7)),
         Err(CreateError::Unconfirmed)
     ));
-    assert_eq!(host.requests().len(), before + 2);
-    assert!(host.requests()[before..].iter().all(|r| r.method == "POST"));
+    assert_eq!(host.requests().len(), before + 4);
+    for [identity, write] in host.requests()[before..].as_chunks::<2>().0 {
+        assert!(identity.url.ends_with("/platform/user"));
+        assert_eq!(write.method, "POST");
+    }
 
-    host.on_fetch(|r| {
+    with_current_user(&host, |r| {
         let (status, body) = if r.url.contains("/branches?") {
             (200, br#"[{"name":"fix/test"},{"name":"main"}]"#.to_vec())
         } else {
@@ -1960,6 +2094,19 @@ fn local_conflicts_fetch_only_missing_objects_once_from_matching_remote() {
     assert!(host.opened_urls().is_empty());
 }
 
+fn select_filter(
+    list: &crate::inbox::RequestList,
+    api: &crate::api::Api,
+    field: &str,
+    ids: &[&str],
+) -> Option<ListQuery> {
+    let mut picker = crate::filters::Picker::start(list, field).unwrap();
+    picker.initial(api).unwrap();
+    picker
+        .apply(list, &ids.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+        .unwrap()
+}
+
 #[test]
 fn member_filter_searches_the_organization_and_keeps_repository_choices() {
     use super::inbox::RequestList;
@@ -1997,13 +2144,11 @@ fn member_filter_searches_the_organization_and_keeps_repository_choices() {
         ("reviewer", "Lin", "sam"),
         ("reviewer", "Sam", "sam"),
     ] {
-        host.answer_next_prompt(Some(&["search"]));
-        host.answer_next_prompt(Some(&[search]));
-        host.answer_next_prompt(Some(&[&format!("member:{user}")]));
-        let q = list
-            .choose(&api, &format!("filter.{field}"))
-            .unwrap()
-            .unwrap();
+        let mut picker = crate::filters::Picker::start(&list, field).unwrap();
+        picker.initial(&api).unwrap();
+        let page = picker.page(&api, search, 1).unwrap();
+        assert_eq!(page["error"].is_string(), search == "Sam");
+        let q = picker.apply(&list, &[user.into()]).unwrap().unwrap();
         let selected = if field == "author" {
             q.authors
         } else {
@@ -2011,10 +2156,12 @@ fn member_filter_searches_the_organization_and_keeps_repository_choices() {
         };
         assert_eq!(selected[0].id, user);
     }
-    host.answer_next_prompt(Some(&["search"]));
-    host.answer_next_prompt(Some(&["Lin"]));
-    host.answer_next_prompt(None);
-    assert!(list.choose(&api, "filter.author").unwrap().is_none());
+    let mut picker = crate::filters::Picker::start(&list, "author").unwrap();
+    picker.initial(&api).unwrap();
+    picker.page(&api, "Lin", 1).unwrap();
+    assert!(picker.apply(&list, &["unknown".into()]).is_err());
+    drop(picker);
+    assert!(list.query.authors.is_empty());
 }
 
 #[test]
@@ -2022,8 +2169,7 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
     use super::inbox::RequestList;
     let (host, api) = wire();
     let list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
-    host.answer_next_prompt(Some(&["member:lin", "member:sam"]));
-    let q = list.choose(&api, "filter.author").unwrap().unwrap();
+    let q = select_filter(&list, &api, "author", &["lin", "sam"]).unwrap();
     assert_eq!(q.authors.len(), 2);
     let list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.rows.len(), 2);
@@ -2032,15 +2178,13 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
             .iter()
             .any(|r| r.url.contains("authorIds=lin,sam"))
     );
-    host.answer_next_prompt(Some(&["tag:#006AD4:bug", "tag:#2FA6A4:improvement"]));
-    let q = list.choose(&api, "filter.label").unwrap().unwrap();
+    let q = select_filter(&list, &api, "label", &["bug", "improvement"]).unwrap();
     assert_eq!(q.labels.len(), 2);
     let list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.rows.len(), 1);
-    host.answer_next_prompt(Some(&["tag:#006AD4:bug"]));
-    let q = list.choose(&api, "filter.label").unwrap().unwrap();
+    let q = select_filter(&list, &api, "label", &["bug"]).unwrap();
     assert_eq!(q.labels.len(), 1);
-    let q = list.choose(&api, "state.closed").unwrap().unwrap();
+    let q = list.choose("openidea.choice.off.closed").unwrap().unwrap();
     let list = RequestList::fetch(&api, q).unwrap();
     assert!(!list.fields().iter().any(|f| f.0 == "kinds"));
 }
@@ -2048,12 +2192,12 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
 #[test]
 fn inbox_type_all_clears_only_the_type_and_keeps_the_current_scope() {
     use super::inbox::RequestList;
-    let (host, api) = wire();
+    let (_host, api) = wire();
     let mut query = ListQuery::opened(Filter::Mine);
     query.target = Some("main".into());
     query.search = "金额".into();
     let list = RequestList::fetch(&api, query.clone()).unwrap();
-    let action = "filter.kinds";
+    let action = "openidea.filter.kinds";
     let caption = |list: &RequestList| {
         list.controls()
             .into_iter()
@@ -2062,19 +2206,21 @@ fn inbox_type_all_clears_only_the_type_and_keeps_the_current_scope() {
             .1
     };
     assert_eq!(caption(&list), "Type: All");
-    host.answer_next_prompt(Some(&["all"]));
-    assert!(list.choose(&api, action).unwrap().is_none());
+    assert!(select_filter(&list, &api, "kinds", &[]).is_none());
 
     for (key, label) in [("UNDER_DEV", "Draft (WIP)"), ("UNDER_REVIEW", "In review")] {
-        host.answer_next_prompt(Some(&["all", key]));
-        let selected = list.choose(&api, action).unwrap().unwrap();
+        let selected = select_filter(&list, &api, "kinds", &[key]).unwrap();
         assert_eq!(selected.kinds, [key]);
         let filtered = RequestList::fetch(&api, selected).unwrap();
         assert_eq!(caption(&filtered), format!("Type: {label}"));
-        host.answer_next_prompt(None);
-        assert!(filtered.choose(&api, action).unwrap().is_none());
-        host.answer_next_prompt(Some(&["all", key]));
-        assert_eq!(filtered.choose(&api, action).unwrap(), Some(query.clone()));
+        let mut picker = crate::filters::Picker::start(&filtered, "kinds").unwrap();
+        assert_eq!(picker.initial(&api).unwrap()["selected"][0]["id"], key);
+        drop(picker);
+        assert_eq!(filtered.query.kinds, [key]);
+        assert_eq!(
+            select_filter(&filtered, &api, "kinds", &[]),
+            Some(query.clone())
+        );
     }
 }
 
@@ -2086,36 +2232,33 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert_eq!(list.rows.len(), 2);
     let ids = |list: &RequestList| list.controls().into_iter().map(|v| v.0).collect::<Vec<_>>();
     let defaults = [
-        "state.opened",
-        "state.merged",
-        "state.closed",
-        "state.all",
-        "filter.author",
-        "filter.reviewer",
-        "filter.kinds",
-        "filter.target",
-        "filter.label",
+        "openidea.choice.on.opened",
+        "openidea.choice.off.merged",
+        "openidea.choice.off.closed",
+        "openidea.choice.off.all",
+        "openidea.filter.author",
+        "openidea.filter.reviewer",
+        "openidea.filter.kinds",
+        "openidea.filter.target",
+        "openidea.filter.label",
     ];
     assert_eq!(ids(&list), defaults);
-    assert!(list.controls()[0].1.starts_with("✓ "));
-    assert!(list.choose(&api, "state.opened").unwrap().is_none());
-    host.answer_next_prompt(None);
-    assert!(list.choose(&api, "filter.kinds").unwrap().is_none());
+    assert!(list.choose("openidea.choice.on.opened").unwrap().is_none());
+    assert!(select_filter(&list, &api, "kinds", &[]).is_none());
     for (field, keys) in [
-        ("author", vec!["member:lin"]),
-        ("reviewer", vec!["member:me"]),
+        ("author", vec!["lin"]),
+        ("reviewer", vec!["me"]),
         ("kinds", vec!["UNDER_DEV", "UNDER_REVIEW"]),
-        ("target", vec!["branch:main"]),
-        ("label", vec!["tag:#006AD4:bug"]),
+        ("target", vec!["main"]),
+        ("label", vec!["bug"]),
         ("search", vec![" 金额 "]),
     ] {
-        let action = if field == "search" {
-            field.to_string()
+        let changed = if field == "search" {
+            host.answer_next_prompt(Some(&keys));
+            list.choose("search").unwrap()
         } else {
-            format!("filter.{field}")
+            select_filter(&list, &api, field, &keys)
         };
-        host.answer_next_prompt(Some(&keys));
-        let changed = list.choose(&api, &action).unwrap();
         if field == "kinds" {
             assert!(changed.is_none(), "Both types include all opened requests");
             continue;
@@ -2132,16 +2275,13 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(
         list.controls()
             .iter()
-            .any(|v| v.0 == "filter.target" && v.1.ends_with("main"))
+            .any(|v| v.0 == "openidea.filter.target" && v.1.ends_with("main"))
     );
-    host.answer_next_prompt(Some(&["UNDER_REVIEW"]));
-    let filtered = list.choose(&api, "filter.kinds").unwrap().unwrap();
+    let filtered = select_filter(&list, &api, "kinds", &["UNDER_REVIEW"]).unwrap();
     assert_eq!(filtered.kinds, ["UNDER_REVIEW"]);
     list = RequestList::fetch(&api, filtered).unwrap();
-    host.answer_next_prompt(Some(&[]));
     assert!(
-        list.choose(&api, "filter.kinds")
-            .unwrap()
+        select_filter(&list, &api, "kinds", &[])
             .unwrap()
             .kinds
             .is_empty()
@@ -2151,7 +2291,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(
         list.controls()
             .iter()
-            .any(|(id, label, _)| id == "filter.reviewer" && label.ends_with("Alex"))
+            .any(|(id, label, _)| id == "openidea.filter.reviewer" && label.ends_with("Alex"))
     );
     assert_eq!(list.query.labels[0].id, "bug");
     assert_eq!(list.query.search, "金额");
@@ -2168,9 +2308,11 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
             .iter()
             .any(|r| r.url.ends_with("/42/labels"))
     );
-    host.answer_next_prompt(None);
-    assert!(list.choose(&api, "filter.target").unwrap().is_none());
-    let q = list.choose(&api, "state.merged").unwrap().unwrap();
+    let mut picker = crate::filters::Picker::start(&list, "target").unwrap();
+    assert_eq!(picker.initial(&api).unwrap()["selected"][0]["id"], "main");
+    drop(picker);
+    assert_eq!(list.query.target.as_deref(), Some("main"));
+    let q = list.choose("openidea.choice.off.merged").unwrap().unwrap();
     assert!(q.kinds.is_empty());
     assert_eq!(q.labels, list.query.labels);
     let mut changed = list.rows[0].clone();
@@ -2179,31 +2321,36 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(list.rows.is_empty());
     assert_eq!(list.counts[ListState::Opened as usize], Some(0));
     assert_eq!(
-        list.choose(&api, "reset").unwrap().unwrap(),
+        list.choose("reset").unwrap().unwrap(),
         ListQuery::opened(Filter::All)
     );
     let mine = RequestList::fetch(&api, ListQuery::opened(Filter::Mine)).unwrap();
-    assert!(mine.choose(&api, "filter.author").unwrap().is_none());
+    assert!(crate::filters::Picker::start(&mine, "author").is_err());
     assert!(!mine.fields().iter().any(|v| v.0 == "author"));
-    let q = mine.choose(&api, "state.merged").unwrap().unwrap();
+    let q = mine.choose("openidea.choice.off.merged").unwrap().unwrap();
     let mine = RequestList::fetch(&api, q).unwrap();
     assert_eq!(mine.rows[0].local_id, 39);
     assert_eq!(
-        mine.choose(&api, "reset").unwrap().unwrap(),
+        mine.choose("reset").unwrap().unwrap(),
         ListQuery::opened(Filter::Mine)
     );
     let pending = RequestList::fetch(&api, ListQuery::opened(Filter::Pending)).unwrap();
     assert_eq!(
         ids(&pending)
             .iter()
-            .filter(|id| id.starts_with("state."))
+            .filter(|id| id.starts_with("openidea.choice."))
             .count(),
         1
     );
-    assert_eq!(ids(&pending)[0], "state.opened");
+    assert_eq!(ids(&pending)[0], "openidea.choice.on.opened");
     assert!(!pending.controls()[0].2);
-    assert!(pending.choose(&api, "state.merged").unwrap().is_none());
-    assert!(pending.choose(&api, "filter.reviewer").unwrap().is_none());
+    assert!(
+        pending
+            .choose("openidea.choice.off.merged")
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::filters::Picker::start(&pending, "reviewer").is_err());
     assert!(pending.fields().iter().any(|v| v.0 == "label"));
     assert!(!pending.fields().iter().any(|v| v.0 == "reviewer"));
 }
@@ -2259,10 +2406,35 @@ fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
 }
 
 #[test]
-fn sample_inbox_needs_no_network_or_background_task() {
-    let host = MockHost::install().with_capabilities(&["storage"]);
-    let api = Api::connect(true, None, "7").unwrap();
-    super::inbox::RequestList::restore(&api, Filter::All).unwrap();
+fn inbox_offers_login_without_contacting_codeup_until_credentials_are_set() {
+    use openidea_plugin::views::{ViewEvent, Views};
+    use serde_json::{Value, json};
+    let host = MockHost::install().with_capabilities(&[
+        "project.read",
+        "vcs.read",
+        "storage",
+        "secrets",
+        "net:openapi-rdc.aliyuncs.com",
+    ]);
+    host.set_project_root(Some("/signed-out"));
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:team/project.git")]);
+    super::Codeup
+        .handle(
+            "codeup",
+            ViewEvent::Message(json!({"id":1,"action":"load","window":[1,2,3,4]}).to_string()),
+            &host.invocation(),
+        )
+        .unwrap();
+    let reply: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    let review = &reply["data"]["review"];
+    assert_eq!(review["rows"][0]["key"], "error");
+    assert!(
+        review["toolbar"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == "login" && b["enabled"] == true)
+    );
     assert!(host.requests().is_empty());
     assert!(host.tasks().is_empty());
 }
@@ -2488,7 +2660,7 @@ fn detail_action_wire_contracts_and_download_links() {
             )
         );
     }
-    host.on_fetch(|req| {
+    with_current_user(&host, |req| {
         let body = if req.url.ends_with("/merge") {
             json!({"targetProjectId":7,"localId":42,"status":"MERGED"})
         } else if req.url.ends_with("/extRelationRecords") {
@@ -2558,7 +2730,7 @@ fn detail_action_wire_contracts_and_download_links() {
         json!({}),
         json!({"status":"MERGED","targetProjectId":8,"localId":42}),
     ] {
-        host.on_fetch(move |_| {
+        with_current_user(&host, move |_| {
             Ok(HttpResponse {
                 status: 200,
                 headers: vec![],
@@ -2576,7 +2748,10 @@ fn detail_action_wire_contracts_and_download_links() {
             )
             .is_err()
         );
-        assert_eq!(host.requests().len(), before + 1);
+        let requests = host.requests();
+        assert_eq!(requests.len(), before + 2);
+        assert!(requests[before].url.ends_with("/platform/user"));
+        assert!(requests[before + 1].url.ends_with("/merge"));
     }
 }
 
@@ -2597,4 +2772,13 @@ fn discussion_feed_preserves_dates_and_omits_deleted_replies() {
     assert_eq!(row["replies"].as_array().unwrap().len(), 1);
     assert_eq!(row["replies"][0]["content"], "Answer");
     assert_eq!(row["replies"][0]["date"], "2026-12-10T13:00:00Z");
+}
+
+#[test]
+fn sample_inbox_needs_no_network_or_background_task() {
+    let host = MockHost::install().with_capabilities(&["storage"]);
+    let api = Api::sample().unwrap();
+    super::inbox::RequestList::restore(&api, Filter::All).unwrap();
+    assert!(host.requests().is_empty());
+    assert!(host.tasks().is_empty());
 }

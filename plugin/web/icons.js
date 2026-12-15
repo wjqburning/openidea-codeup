@@ -14,6 +14,24 @@ function iconNode(name) {
   return svg.cloneNode(true);
 }
 
+function mountIcons(root) {
+  for (const el of root.querySelectorAll("[data-ide-icon]")) {
+    const svg = iconNode(el.dataset.ideIcon);
+    if (el.localName === "i") el.replaceWith(svg);
+    else el.replaceChildren(svg);
+  }
+}
+mountIcons(document);
+for (const template of document.querySelectorAll("template")) mountIcons(template.content);
+
+function iconButton(label, icon, click) {
+  const control = button("", click, "icon-button");
+  control.title = label;
+  control.setAttribute("aria-label", label);
+  control.append(iconNode(icon));
+  return control;
+}
+
 const fileIcons = new Map();
 for (const [type, extensions] of Object.entries({
   ts: "ts mts cts", js: "js mjs cjs", json: "json jsonc json5", md: "md mdx markdown",

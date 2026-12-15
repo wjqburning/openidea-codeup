@@ -1,8 +1,11 @@
 id = "wjqburning.codeup"
 name = "Codeup"
-version = "0.1.40"
+icon = "web/codeup.svg"
+icon-dark = "web/codeup_dark.svg"
+version = "0.3.0"
+categories = ["vcs"]
 license = "Apache-2.0"
-description = "Review Alibaba Cloud Codeup merge requests with native diffs and discussion actions."
+description = "Review Alibaba Cloud Codeup merge requests with embedded diffs and discussion actions."
 engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:*"]
@@ -47,8 +50,17 @@ category = "Codeup"
 [[contributes.views]]
 id = "codeup"
 title = "Codeup"
+icon = "toolwindow-pull-requests"
+location = "left"
+web = "web/inbox.html"
+group = "codeup"
+
+[[contributes.views]]
+id = "changes"
+title = "Native review"
 icon = "branch"
 location = "left"
+group = "codeup"
 review = true
 
 [[contributes.menus]]
@@ -58,7 +70,7 @@ command = "open"
 [[contributes.webTabs]]
 id = "create-mr"
 title = "New merge request"
-icon = "branch"
+icon = "toolwindow-pull-requests"
 web = "web/create-mr.html"
 keepAlive = true
 restorable = false
@@ -66,7 +78,7 @@ restorable = false
 [[contributes.webTabs]]
 id = "mr-detail"
 title = "Merge request"
-icon = "branch"
+icon = "toolwindow-pull-requests"
 web = "web/mr-detail.html"
 keepAlive = true
 restorable = false

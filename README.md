@@ -3,7 +3,8 @@
 [简体中文](README.zh-CN.md) · [Screenshots](docs/screenshots/README.md) · [User guide](docs/user-guide.md)
 
 > [!WARNING]
-> **Development preview. This plugin is not ready for release or the marketplace.**
+> **0.3.0 is in development and has not been released.**
+> On OpenIDEA v0.1.60 (API 1.23), use the signed [0.2.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.2.0) and its [installation guide](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
 > Build [upstream OpenIDEA](docs/installation.md) with plugin API 1.24.
 > [#9620](https://github.com/l0ng-ai/openidea/pull/9620) provides the native review tool window.
 > The editor tabs use a shared inline viewer while [#10234](https://github.com/l0ng-ai/openidea/issues/10234) tracks native embedding.
@@ -12,7 +13,7 @@ Create and review Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA.
 Keep your filters in the side panel while you compare versions, read discussions
 and inspect checks in a separate editor tab for each request.
 
-![Codeup inbox and merge request overview in the OpenIDEA integration build, with simulated data](docs/screenshots/inbox.png)
+![Inline review with sample data](docs/screenshots/embedded.png)
 
 ## Try it offline
 
@@ -37,4 +38,4 @@ Read the [permissions guide](docs/permissions.md) before connecting. Optional `p
 [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 The original plugin code is licensed under [Apache-2.0](LICENSE).
-See [third-party material](docs/compatibility.md#third-party-material) for the bundled Codeup templates.
+See [third-party material](docs/compatibility.md#third-party-material) for icon credits and dependency licenses.

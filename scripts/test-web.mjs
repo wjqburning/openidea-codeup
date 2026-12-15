@@ -17,7 +17,7 @@ async function open(name, locale = "en", versions) {
     const overview = {
       title: "Review receipt", number: 1, author: "Alex", source: "feature", target: "main",
       active: true, state: "UNDER_REVIEW", stateLabel: "In review", latest: true,
-      description: {}, reviewers: [], labels: [], files: [], count: 0, comments: 0, unresolved: 0,
+      description: {}, reviewers: [], files: [], count: 0, comments: 0, unresolved: 0,
       versions: [{ id: "base", sha: "a".repeat(40), version: 1, source: false }, { id: "one", sha: "b".repeat(40), version: 1, source: true },
         { id: "two", sha: "c".repeat(40), version: 2, source: true }],
       base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
@@ -30,7 +30,7 @@ async function open(name, locale = "en", versions) {
     window.sent = [];
     window.openidea = {
       tab: {
-        get: async () => ({ params: JSON.stringify({ locale, sample: false }) }),
+        get: async () => ({ params: JSON.stringify({ locale }) }),
         onChange() {},
       },
       onMessage: listener => { window.receive = listener; },
@@ -86,6 +86,10 @@ async function open(name, locale = "en", versions) {
           case "workItem": return reply({ id: r.query, subject: "Receipt" });
           case "previewCommit": return reply({ revision: 2 });
           case "load":
+            if (sessionStorage.getItem("detached")) {
+              sessionStorage.removeItem("detached");
+              return window.receive(JSON.stringify({id: r.id, error: "Reopen from list"}));
+            }
             Object.assign(overview, window.updates);
             if (window.myActivity) overview.comments = window.myActivity.length;
             return reply({ revision, overview });
@@ -97,7 +101,13 @@ async function open(name, locale = "en", versions) {
           case "files": return reply({ revision });
           case "commit":
           case "stepThread": return reply({ revision: ++revision });
-          case "commits": return reply([commit]);
+          case "commits":
+            if (window.holdCommits) {
+              window.finishCommits = () => reply([commit]);
+              return;
+            }
+            if (window.failCommits) return window.receive(JSON.stringify({ id: r.id, error: "History unavailable" }));
+            return reply(window.historyRows ?? [commit]);
           case "commitDetails": return reply({ message: "More information" });
           case "checks": window.finishChecks = () => reply({ tasks: [] }); return;
           case "activity":
@@ -206,7 +216,12 @@ async function descriptionTemplates() {
   const editor = p.locator("#description");
   const shortcuts = p.locator("#template-shortcuts > button");
   await shortcuts.first().waitFor();
-  assert.deepEqual(await shortcuts.locator("small").allTextContents(), Array(3).fill("来自云效官方推荐"));
+  assert.deepEqual(await shortcuts.locator("small").allTextContents(), Array(3).fill("内置模板"));
+  await p.locator(".description-editor").screenshot({path:"target/description-templates.png"});
+  await p.click("#reviewer-picker .add-choice");
+  await p.locator("#reviewer-picker .option").first().waitFor();
+  assert.match(await p.innerText("#reviewer-picker"), /推荐成员 · 1/);
+  await p.keyboard.press("Escape");
   await p.click("#more-templates summary");
   const more = p.locator("#more-template-options button");
   assert.deepEqual(await more.allTextContents(), names.slice(3));
@@ -214,7 +229,7 @@ async function descriptionTemplates() {
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "listTemplates")), false);
   await p.keyboard.press("Escape");
   assert(await more.first().isHidden());
-  const markers = ["| 之前 | 之后", "* [ ] UT", "* [ ] Critical", "## 需求概括", "* [ ] 代码重构"];
+  const markers = ["| 操作 | 预期 | 实测 |", "- [ ] 已覆盖异常输入与失败恢复", "## 最小复现", "## 用户场景", "## 效果对照"];
   for (const [index, marker] of markers.entries()) {
     await editor.fill("");
     if (index < 3) {
@@ -285,24 +300,27 @@ async function creation() {
   await p.click(".commit-details summary");
   await p.click(".commit-subject button");
   await p.waitForSelector("#commit .review-pane");
-  await p.click("#commit .rv-native");
-  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), 2);
+  assert.equal(await p.getAttribute("#commit .review-pane", "data-revision"), "2");
+  await p.waitForSelector("#commit .rv-source");
   await p.click(".commit-nav button");
   assert(await p.isVisible(".commit-details[open]"));
   await p.click("#tab-files");
   await p.waitForSelector("#files .review-pane");
-  await p.click("#files .rv-native");
-  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), 1);
+  assert.equal(await p.getAttribute("#files .review-pane", "data-revision"), "1");
+  await p.waitForSelector("#files .rv-source");
   await p.setViewportSize({ width: 635, height: 660 });
+  const panelBeforeMenu = await p.locator("#files .review-pane").boundingBox();
   await p.click("#target-picker summary");
   await p.waitForSelector("#target-picker .option");
   await p.waitForFunction(() => {
     const menu = document.querySelector("#target-picker .picker-menu").getBoundingClientRect();
     const slot = document.querySelector("#files .review-pane").getBoundingClientRect();
-    return slot.height > 0 && document.elementFromPoint(menu.left + 10, menu.bottom - 8)?.closest(".picker-menu");
+    return slot.height > 0 && document.querySelector("#target-picker .picker-menu").contains(
+      document.elementFromPoint(menu.left + 12, menu.bottom - 8));
+
   });
+  assert.deepEqual(await p.locator("#files .review-pane").boundingBox(), panelBeforeMenu);
   await p.keyboard.press("Escape");
-  await p.waitForFunction(() => !document.querySelector("#files .review-pane").style.marginTop);
   const filePanel = p.locator("#files .review-pane");
   const before = await filePanel.boundingBox();
   await p.click("#submit");
@@ -328,8 +346,9 @@ async function versionMenus() {
     const pair = await p.locator(".version-pair").boundingBox();
     const box = await menu.boundingBox();
     assert(Math.abs(box.x - pair.x) < 1 && Math.abs(box.width - pair.width) < 1);
-    assert.deepEqual(await menu.locator("button").evaluateAll(items => items.map(b => b.firstChild.textContent)), expected);
+    assert.deepEqual(await menu.locator("button .choice-label").allTextContents(), expected);
     assert.equal(await menu.locator("[aria-selected=true]").count(), 1);
+    assert.equal(await menu.locator("[data-icon=check]:visible").count(), 1);
     assert(await menu.locator("time").evaluateAll(times => times.every(t => t.scrollWidth <= t.clientWidth)));
     return menu;
   };
@@ -366,8 +385,58 @@ async function versionMenus() {
   await p.close();
 }
 
+async function mergedCommitCount() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#commit-count");
+  const count = p.locator("#commit-count");
+  const tab = p.locator("[data-page=commits]");
+  const requests = () => p.evaluate(() => sent.filter(r => r.action === "commits").length);
+  await p.evaluate(() => {
+    window.updates = { state: "MERGED", active: false, ahead: 0, behind: 1 };
+    window.holdCommits = true;
+    return load();
+  });
+  assert(await count.isHidden());
+  await p.evaluate(() => {
+    window.holdCommits = false;
+    window.historyRows = [{ id: "a".repeat(40) }, { id: "b".repeat(40) }];
+    return load();
+  });
+  await count.filter({ hasText: /^2$/ }).waitFor();
+  await p.evaluate(() => finishCommits());
+  assert.equal(await count.textContent(), "2");
+  const before = await requests();
+  await tab.click();
+  await p.waitForSelector("#commits .commit-row");
+  assert.equal(await p.locator("#commits .commit-row").count(), 2);
+  assert.equal(await requests(), before);
+  await p.click("[data-page=overview]");
+  await p.evaluate(() => {
+    window.failCommits = true;
+    return load();
+  });
+  assert(await count.isHidden());
+  assert(await p.isVisible("#overview"));
+  await p.evaluate(() => {
+    window.failCommits = false;
+    window.historyRows = [];
+  });
+  await tab.click();
+  await p.getByText("No commits", { exact: true }).waitFor();
+  assert.equal(await count.textContent(), "0");
+  await p.close();
+}
+
 async function detail() {
   const p = await open("mr-detail");
+  await p.evaluate(() => sessionStorage.setItem("detached", "1"));
+  await p.reload();
+  await p.getByText("Reopen from list").waitFor();
+  const reconnect = () => p.evaluate(() => receive(JSON.stringify({event: "reconnected"})));
+  await reconnect();
+  await p.locator("#title").filter({hasText: "Review receipt"}).waitFor();
+  await reconnect();
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "load").length), 2);
   const tab = name => p.click("[data-page=" + name + "]");
   await p.click("#activity-filter");
   await p.getByRole("option", { name: "Comments" }).click();
@@ -409,15 +478,11 @@ async function detail() {
   assert.equal(await p.evaluate(() => sent.find(r => r.action === "comment").patch), "two");
   assert.equal(await p.inputValue("#content"), "Second patch");
   await tab("files");
-  await p.waitForSelector("#review .rv-line");
-  assert.match(await p.innerText("#review .rv-code"), /<em>a.rs/);
-  await p.click("#review .rv-native");
-  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), +await p.getAttribute("#review", "data-revision"));
-  const diffBox = await p.locator("#review").boundingBox();
+  const diffBox = await p.locator("#embedded").boundingBox();
   await p.click("#left");
   const menuBox = await p.locator("#left-options").boundingBox();
   assert(menuBox.y >= 0 && menuBox.y + menuBox.height <= diffBox.y);
-  assert.deepEqual(await p.locator("#review").boundingBox(), diffBox);
+  assert.deepEqual(await p.locator("#embedded").boundingBox(), diffBox);
   await p.click("#left");
   assert(await p.isHidden("#left-options"));
   await p.focus("#right");
@@ -441,14 +506,14 @@ async function detail() {
   assert.equal(await p.innerText("#right"), "Version 2");
   assert.equal(await p.innerText("#left"), "Base");
   await p.click("#discussion-filter");
-  assert(await p.isVisible("#review"));
+  assert(await p.isVisible("#embedded"));
   await p.keyboard.press("Escape");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: +document.querySelector("#review").dataset.revision, comments: 1, unresolved: 1,
+    event: "discussionChanged", revision: Number(document.querySelector("#embedded").dataset.revision), comments: 1, unresolved: 1,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: +document.querySelector("#review").dataset.revision - 1, comments: 0, unresolved: 0,
+    event: "discussionChanged", revision: Number(document.querySelector("#embedded").dataset.revision) - 1, comments: 0, unresolved: 0,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.click("#next");
@@ -459,7 +524,7 @@ async function detail() {
   await p.click("#comparison button");
   assert(await p.isVisible(".commit-details[open]"));
   await tab("files");
-  const positions = () => p.locator("#nav, #comparison, #review").evaluateAll(
+  const positions = () => p.locator("#nav, #comparison, #embedded").evaluateAll(
     elements => elements.map(el => el.getBoundingClientRect().top)
   );
   const before = await positions();
@@ -633,9 +698,12 @@ async function embeddedReview() {
     window.updates = {files:[{label:"b.rs", key:"b.rs",parent:null,file:{path:"src/b.rs",status:"modified"}}],count:1};
     return load();
   });
-  await p.waitForSelector('#paths button[title="src/b.rs"]');
+  await p.waitForSelector('#paths [data-change="modified"] [data-icon="edit"]');
   await p.click("#paths button");
   await p.waitForSelector(".rv-source");
+  await p.click(".rv-native");
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command), {kind:"native"});
+  assert(await p.locator(".rv-source").first().isVisible());
   for (const name of ["folder", "locate", "expand-all", "collapse-all", "diff", "diff-unified", "arrow-up", "arrow-down"]) {
     assert(await p.locator(`.review-pane [data-icon="${name}"]`).first().isVisible(), name);
   }
@@ -666,9 +734,7 @@ async function embeddedReview() {
   await p.waitForSelector(".rv-source");
   await p.evaluate(() => window.finish());
   assert.match(await p.innerText(".rv-code"), /<em>b.rs/);
-  await p.click("#review .rv-native");
-  assert.deepEqual(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").command), {kind:"native"});
-  await p.screenshot({path:"target/review-api124.png"});
+  await p.screenshot({path:"target/embedded.png"});
   await p.setViewportSize({width:510,height:760});
   await p.evaluate(() => {
     const root = document.documentElement;
@@ -682,21 +748,124 @@ async function embeddedReview() {
   const treeBox = await p.locator(".rv-side").boundingBox();
   const codeBox = await p.locator(".rv-code").boundingBox();
   assert(treeBox.height > 0 && codeBox.height > 0 && treeBox.y + treeBox.height <= codeBox.y);
-  await p.screenshot({path:"target/review-api124-dark.png"});
+  await p.screenshot({path:"target/embedded-dark.png"});
+  await p.close();
+}
+
+async function inbox() {
+  const p = await browser.newPage({viewport:{width:430,height:640}});
+  p.setDefaultTimeout(4000);
+  p.on("pageerror", error => errors.push(error.stack));
+  await p.addInitScript(() => {
+    const scopes=[{id:"mine",label:"我发起的",selected:true},{id:"all",label:"全部合并请求"}];
+    const review={rows:[{key:"mr:1:3",label:"!3 Review",detail:"Alex"}],toolbar:
+      [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"],["reset","重置","undo"],
+       ["openidea.choice.on.opened","已开启 1"],["openidea.filter.reviewer","评审人：全部"],["openidea.loadMore","加载更多"]]
+        .map(([id,label,icon])=>({id,label,icon,enabled:true}))};
+    window.sent=[];
+    window.openidea={onMessage:cb=>window.receive=cb,postMessage:text=>{
+      const {id,action,key,window:pane}=JSON.parse(text);
+      window.pane ??= pane;
+      if (pane?.length !== 4 || JSON.stringify(window.pane) !== JSON.stringify(pane)) throw new Error("Missing or inconsistent inbox key");
+      window.sent.push({action,key});
+      if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
+      const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
+        action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,locale:"zh-CN"};
+      receive(JSON.stringify({id,data}));
+    }};
+  });
+  await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
+  assert.match(await p.innerText("#scope"),/我发起的/);
+  await p.evaluate(() => receive(JSON.stringify({event:"reviewMounted",key:"mount-1"})));
+  assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"bind",key:"mount-1"});
+  for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","搜索"],["reset","重置"]]) {
+    const control = p.getByRole("button", {name:label, exact:true});
+    const icon = control.locator("svg[aria-hidden=true]");
+    assert.equal(await icon.isVisible(), true);
+    assert.equal((await icon.boundingBox()).width, 16);
+    await control.click();
+    assert.deepEqual(await p.evaluate(()=>sent.at(-1)), {action:"button",key:id});
+  }
+  assert(await p.locator("#requests [data-icon=toolwindow-pull-requests]").isVisible());
+  await p.click("#scope");
+  assert(await p.locator("#options [aria-pressed=true] [data-icon=check]").isVisible());
+  await p.getByText("全部合并请求").click();
+  await p.click("#filters button");
+  await p.getByText("Alex",{exact:false}).last().click();
+  await p.fill("#options input","Sam");
+  await p.getByText("Sam").click();
+  await p.screenshot({path:"target/inbox.png"});
+  await p.click("#options .primary");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"apply",key:["a","b"]});
+  await p.click(".inbox-more");
+  assert.equal(await p.evaluate(()=>sent.at(-1).key),"openidea.loadMore");
+  await p.click("#requests button:first-child");
+  assert.equal(await p.evaluate(()=>sent.at(-1).key),"mr:1:3");
+  const rows = [{key:"mr:1:3",label:"!3 Review",detail:"Alex"},{key:"mr:1:4",label:"!4 Update",detail:"Sam"}];
+  const showRows = (rows, selected) => p.evaluate(
+    review => receive(JSON.stringify({event:"updated",review})), {rows,selected,toolbar:[]});
+  const select = key => p.evaluate(selected => receive(JSON.stringify({event:"selection",selected})), key);
+  const pressed = p.locator("#requests [aria-pressed=true]");
+  await showRows(rows, "mr:1:3");
+  assert.match(await pressed.innerText(), /!3 Review/);
+  await p.locator("#requests button").first().focus();
+  await select("mr:1:4");
+  assert.match(await pressed.innerText(), /!4 Update/);
+  assert.equal(await p.locator("#requests button:focus").count(), 1);
+  await select("mr:1:3");
+  assert.match(await pressed.innerText(), /!3 Review/);
+  await showRows(rows.slice(1), "mr:1:3");
+  assert.equal(await pressed.count(), 0);
+  await showRows(rows, "mr:1:3");
+  assert.match(await pressed.innerText(), /!3 Review/);
+  await select(null);
+  assert.equal(await pressed.count(), 0);
+
+  assert.equal(await p.evaluate(async () => {
+    const post = openidea.postMessage;
+    try {
+      openidea.postMessage = () => { throw new Error("disconnected"); };
+      await request("load");
+    } catch (error) {
+      if (error.message !== "disconnected") throw error;
+      return pending.size;
+    } finally {
+      openidea.postMessage = post;
+    }
+  }), 0);
+
+  await p.clock.install();
+  await p.evaluate(() => {
+    receive(JSON.stringify({event:"updated", review:{rows:[], toolbar:[
+      {id:"login", label:"登录云效", enabled:true},
+    ]}}));
+    openidea.postMessage = text => {
+      const {id} = JSON.parse(text);
+      window.finishLogin = () => receive(JSON.stringify({id, data:{review:{rows:[],toolbar:[],status:"Connected"}}}));
+    };
+  });
+  await p.getByRole("button", {name:"登录云效"}).click();
+  await p.clock.fastForward(120_000);
+  assert.equal(await p.getAttribute("body","aria-busy"), "true");
+  assert.equal(await p.innerText("#error"), "");
+  await p.evaluate(() => finishLogin());
+  assert.equal(await p.innerText("#summary"), "Connected");
   await p.close();
 }
 
 try {
+  await inbox();
   await embeddedReview();
   await dropdownHeights();
   await descriptionTemplates();
   await creation();
   await versionMenus();
+  await mergedCommitCount();
   await detail();
   await collaboration();
   await requestOverview();
   assert.deepEqual(errors, []);
-  console.log("Creation and detail interactions passed");
+  console.log("Inbox, creation and detail interactions passed");
 } finally {
   await browser.close();
 }

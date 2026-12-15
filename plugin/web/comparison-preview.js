@@ -1,19 +1,5 @@
 "use strict";
 
-const commitIcons = {
-  "copy-icon": `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1.5" width="8" height="10" rx="1"/><path d="M3 4.5h-.5v10h8V14"/></svg>`,
-  "open-commit-icon": `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4-4 4 4 4m6-8 4 4-4 4M9.5 3l-3 10"/></svg>`,
-};
-
-function iconButton(label, icon, click) {
-  const control = button("", click, "icon-button");
-  control.title = label;
-  control.setAttribute("aria-label", label);
-  if (commitIcons[icon]) control.innerHTML = commitIcons[icon];
-  else control.append(iconNode(icon));
-  return control;
-}
-
 function commitHash(id, send = request) {
   const group = node("div", "commit-id");
   const hash = node("details", "commit-hash");
@@ -24,9 +10,9 @@ function commitHash(id, send = request) {
   status.setAttribute("role", "status");
   hash.append(short, full);
   group.append(hash);
-  if (sample || ![40, 64].includes(id.length)) return group;
+  if (![40, 64].includes(id.length)) return group;
   let timer;
-  const copy = iconButton(t("copySha"), "copy-icon", async () => {
+  const copy = iconButton(t("copySha"), "copy", async () => {
     clearTimeout(timer);
     copy.disabled = true;
     status.textContent = "";
@@ -85,7 +71,7 @@ class CommitListPreview {
     const status = node("p", "error");
     status.setAttribute("role", "status");
     if (commit.canOpen) {
-      const open = iconButton(t("viewCommit"), "open-commit-icon", async () => {
+      const open = iconButton(t("viewCommit"), "external-link", async () => {
         open.disabled = title.disabled = true;
         status.textContent = "";
         try {
@@ -104,7 +90,8 @@ class CommitListPreview {
       const details = node("details", "commit-details");
       const body = node("pre");
       body.hidden = true;
-      const toggle = node("summary", "", "•••");
+      const toggle = node("summary");
+      toggle.append(iconNode("more-horizontal"));
       toggle.title = t("commitDetails");
       toggle.setAttribute("aria-label", toggle.title);
       details.append(toggle, body);

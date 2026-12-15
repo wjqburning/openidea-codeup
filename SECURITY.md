@@ -1,8 +1,8 @@
 # Security
 
-This project is a development preview. For evaluation, prefer the
-[offline sample](docs/installation.md#2-start-offline). Review the
-[capability list](docs/permissions.md) before linking the connected build.
+This release is a beta. For evaluation without credentials,
+run the [automated tests](docs/development.md). Review the
+[capability list](docs/permissions.md) before installing or linking the plugin.
 
 ## Reporting a vulnerability
 

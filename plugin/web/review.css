@@ -22,6 +22,7 @@
   scrollbar-width: thin;
 }
 .rv-tool, .rv-row, .rv-number { background: transparent; border: 0; min-height: var(--small-control); }
+.rv-tools .rv-native { color: var(--link); }
 .rv-tool { min-width: var(--small-control); padding: 0 5px; white-space: nowrap; color: var(--muted); }
 .rv-name, .rv-detail, .rv-caption { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-caption { flex: 1; font-size: .94em; color: var(--muted); padding-inline: 4px; }
@@ -62,21 +63,3 @@ button.rv-number:hover, button.rv-number:focus-visible { color: var(--on-accent)
 button.rv-number svg { display: none; float: left; width: 1em; height: 1em; margin-top: .3em; }
 button.rv-number:is(:hover, :focus-visible) svg { display: block; }
 .rv-eol svg { margin-inline: 4px; }
-
-svg.ide-icon {
-  vertical-align: middle;
-  stroke: none;
-  stroke-width: 1;
-  stroke-linecap: butt;
-  stroke-linejoin: miter;
-  pointer-events: none;
-}
-:root:not([data-theme="dark"]) .dark-art, :root[data-theme="dark"] .light-art { display: none; }
-.change-icon { flex: none; display: inline-flex; align-items: center; color: var(--muted); }
-.change-icon > svg + svg {
-  order: -1; width: 12px; height: 12px; margin-inline: -18px 6px;
-  color: var(--openidea-change-modified, var(--link));
-}
-.change-icon[data-change="added"] > svg + svg { color: var(--openidea-change-added, var(--openidea-success, #299653)); }
-.change-icon[data-change="deleted"] > svg + svg { color: var(--openidea-change-deleted, var(--danger)); }
-.rv-tools .rv-native { color: var(--link); white-space: nowrap; padding-inline: 5px; }

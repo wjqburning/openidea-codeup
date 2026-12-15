@@ -1,7 +1,10 @@
 //! A keyed editor tab owns the draft's repository and the data offered in its pickers.
 use crate::{
     ResultOf,
-    api::{Api, BranchComparison, CreateError, NewMr, PAGE, TemplateCatalog, is_full_sha},
+    api::{
+        Api, BranchComparison, CommitSummary, CreateError, NewMr, PAGE, TemplateCatalog,
+        is_full_sha,
+    },
     model::Mr,
     tr,
 };
@@ -92,6 +95,10 @@ pub(crate) fn ai_review_limit(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(crate) enum Action {
+    Review {
+        revision: u32,
+        command: crate::view::ReviewCommand,
+    },
     Branches {
         page: usize,
         query: String,
@@ -185,7 +192,6 @@ pub(crate) enum CompareList {
 
 pub(crate) struct DraftReview {
     api: Api,
-    repo: u64,
     left: String,
     right: String,
     bases: Vec<String>,
@@ -210,8 +216,8 @@ impl DraftReview {
         let change = &self.files.changes[index];
         if self.cache.as_ref().is_none_or(|(i, _)| *i != index) {
             let pair = self.api.snapshot(
-                (self.repo, &self.left),
-                (self.repo, &self.right),
+                (self.api.repo, &self.left),
+                (self.api.repo, &self.right),
                 change,
                 || Ok(self.bases.clone()),
             )?;
@@ -241,6 +247,7 @@ pub(crate) struct Session {
     wip_unconfirmed: bool,
     comparison: Option<(String, String, BranchComparison)>,
     comparison_id: u32,
+    preview: Option<(u32, DraftReview)>,
     last_revision: u32,
     commit: Option<CommitPreview>,
     unconfirmed: bool,
@@ -262,6 +269,7 @@ impl Session {
             wip_unconfirmed: false,
             comparison: None,
             comparison_id: 0,
+            preview: None,
             last_revision: 0,
             commit: None,
             unconfirmed: false,
@@ -274,12 +282,35 @@ impl Session {
         self.handle_in(action, None)
     }
 
+    fn has_revision(&self, revision: u32) -> bool {
+        revision != 0
+            && (revision == self.comparison_id
+                || self.commit.as_ref().is_some_and(|c| c.revision == revision))
+    }
+
+    fn draft_review(&mut self, revision: u32) -> ResultOf<&mut DraftReview> {
+        if !self.has_revision(revision) {
+            return Err(stale_comparison());
+        }
+        if self.preview.as_ref().is_none_or(|(id, _)| *id != revision) {
+            let draft = self.review(revision)?;
+            if self.preview.replace((revision, draft)).is_some() {
+                openidea_plugin::host::refresh_view(crate::view::NATIVE);
+            }
+        }
+        self.preview
+            .as_mut()
+            .map(|(_, draft)| draft)
+            .ok_or_else(stale_comparison)
+    }
+
     pub(crate) fn handle_in(
         &mut self,
         action: Action,
         ctx: Option<&openidea_plugin::Invocation>,
     ) -> ResultOf<Value> {
         match action {
+            Action::Review { revision, command } => self.draft_review(revision)?.run(command),
             Action::Branches { page, query } => {
                 let rows = self.api.branches(page, query.trim())?;
                 self.branches.extend(
@@ -418,7 +449,7 @@ impl Session {
                         continue;
                     }
                     length += title.chars().count() + 3;
-                    if length > 10_000 {
+                    if length > crate::api::MAX_DESCRIPTION_CHARS {
                         return Err(tr(
                             "The commit list exceeds the description limit. Copy individual titles from the Commits tab.",
                             "提交说明超过描述字数限制，可在「提交列表」中复制单条标题。",
@@ -468,10 +499,7 @@ impl Session {
                 target,
                 sha,
             } => {
-                let commit = self
-                    .matching_comparison(&source, &target)
-                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
-                    .ok_or_else(stale_comparison)?;
+                let commit = self.comparison_commit(&source, &target, &sha)?;
                 Ok(json!({ "message": commit.body() }))
             }
             Action::CheckConflicts {
@@ -481,8 +509,7 @@ impl Session {
                 target_sha,
             } => {
                 self.validate_branches(&source, &target)?;
-                if self.api.demo()
-                    || self.branches[&source].as_ref() != Some(&source_sha)
+                if self.branches[&source].as_ref() != Some(&source_sha)
                     || self.branches[&target].as_ref() != Some(&target_sha)
                     || !is_full_sha(&source_sha)
                     || !is_full_sha(&target_sha)
@@ -513,16 +540,12 @@ impl Session {
                 target,
                 sha,
             } => {
-                let commit = self
-                    .matching_comparison(&source, &target)
-                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
-                    .ok_or_else(stale_comparison)?;
+                let commit = self.comparison_commit(&source, &target, &sha)?;
                 let parent = crate::model::first_parent(&sha, &commit.parent_ids)?.to_owned();
                 if !is_full_sha(&sha) || !is_full_sha(&parent) {
                     return Err(stale_comparison());
                 }
-                let repo = self.api.repo;
-                let diffs = self.api.exact_changes_in(repo, &parent, &sha)?;
+                let diffs = self.api.exact_changes_in(self.api.repo, &parent, &sha)?;
                 let revision = self.next_revision()?;
                 self.commit = Some(CommitPreview {
                     revision,
@@ -537,10 +560,7 @@ impl Session {
                 target,
                 sha,
             } => {
-                let commit = self
-                    .matching_comparison(&source, &target)
-                    .and_then(|c| c.commits.iter().find(|c| c.id == sha))
-                    .ok_or_else(stale_comparison)?;
+                let commit = self.comparison_commit(&source, &target, &sha)?;
                 let url = self.api.commit_web_url(commit)?;
                 openidea_plugin::host::open_url(&url).map_err(|error| error.to_string())?;
                 Ok(json!(null))
@@ -578,6 +598,9 @@ impl Session {
         if self.matching_comparison(source, target).is_none() {
             let comparison = self.api.compare_branches(source, target)?;
             self.comparison_id = self.next_revision()?;
+            if self.preview.take().is_some() {
+                openidea_plugin::host::refresh_view(crate::view::NATIVE);
+            }
             self.commit = None;
             self.comparison = Some((source.into(), target.into(), comparison));
         }
@@ -586,7 +609,6 @@ impl Session {
 
     pub(crate) fn review(&self, revision: u32) -> ResultOf<DraftReview> {
         let (source, target, comparison) = self.comparison.as_ref().ok_or_else(stale_comparison)?;
-        let repo = self.api.repo;
         let reference = |name: &String| {
             self.branches
                 .get(name)
@@ -621,7 +643,7 @@ impl Session {
                 &c.sha[..8],
             )
         };
-        let repo_id = repo.to_string();
+        let repo_id = self.api.repo.to_string();
         let revision_id = revision.to_string();
         let files = crate::tree::Files::build(diffs.clone(), |change| {
             change.snapshot_key(&[&self.api.org, &repo_id, &left, &right, &revision_id])
@@ -637,7 +659,6 @@ impl Session {
         }
         Ok(DraftReview {
             api: self.api.clone(),
-            repo,
             left,
             right,
             bases,
@@ -686,6 +707,12 @@ impl Session {
             .map(|(_, _, c)| c)
     }
 
+    fn comparison_commit(&self, source: &str, target: &str, sha: &str) -> ResultOf<&CommitSummary> {
+        self.matching_comparison(source, target)
+            .and_then(|comparison| comparison.commits.iter().find(|commit| commit.id == sha))
+            .ok_or_else(stale_comparison)
+    }
+
     fn submit(&mut self, draft: &Draft) -> ResultOf<Value> {
         if let Some(receipt) = self.receipt() {
             return Ok(receipt);
@@ -696,7 +723,8 @@ impl Session {
         let repo = self.api.repo;
         let payload = draft.payload(repo);
         payload.validate(repo)?;
-        let _task = self.api.task(tr("Create merge request", "创建合并请求"));
+        let _task =
+            openidea_plugin::host::begin_task(tr("Create merge request", "创建合并请求"), false);
         self.validate_branches(&draft.source, &draft.target)?;
         if draft.ai_review
             && let Some(reason) = self
@@ -778,91 +806,54 @@ fn bounded(s: &str, bytes: usize) -> &str {
     &s[..s.floor_char_boundary(s.len().min(bytes))]
 }
 
-#[cfg(target_arch = "wasm32")]
 mod editor {
     use super::*;
-    use crate::view::InboxLink;
     use openidea_plugin::{
         Error, Invocation, host,
         views::{ViewEvent, WebTab},
     };
-    use std::{
-        cell::RefCell,
-        rc::{Rc, Weak},
-    };
+    use std::cell::{Cell, RefCell};
 
     pub(crate) const TAB: &str = "create-mr";
-    use openidea_plugin::change_review::Error as ReviewError;
-    type DraftState = RefCell<DraftReview>;
-    pub(crate) fn tab_review(
-        key: &str,
-        revision: u32,
-    ) -> Result<(Weak<DraftState>, InboxLink), ReviewError> {
-        EDITORS.with(|editors| {
-            let mut editors = editors.borrow_mut();
-            let editor = editors.get_mut(key).ok_or(ReviewError::Stale)?;
-            if revision == 0
-                || (revision != editor.session.comparison_id
-                    && editor
-                        .session
-                        .commit
-                        .as_ref()
-                        .is_none_or(|c| c.revision != revision))
-            {
-                return Err(ReviewError::Stale);
-            }
-            if editor
-                .preview
-                .as_ref()
-                .is_none_or(|(id, _)| *id != revision)
-            {
-                let draft = editor
-                    .session
-                    .review(revision)
-                    .map_err(ReviewError::Failed)?;
-                editor.preview = Some((revision, Rc::new(RefCell::new(draft))));
-            }
-            let (_, draft) = editor.preview.as_ref().ok_or(ReviewError::Stale)?;
-            Ok((Rc::downgrade(draft), editor.link.clone()))
-        })
-    }
     type OpenCreated = Box<dyn FnOnce(Mr) -> Result<(), Error>>;
 
     struct Editor {
         session: Session,
-        preview: Option<(u32, Rc<DraftState>)>,
-        link: InboxLink,
+        link: crate::view::inbox::InboxLink,
         open_created: Option<OpenCreated>,
     }
 
     thread_local! {
+        static NEXT_KEY: Cell<u64> = const { Cell::new(0) };
         static EDITORS: RefCell<HashMap<String, Editor>> = RefCell::new(HashMap::new());
     }
 
+    pub(crate) fn new_key() -> String {
+        NEXT_KEY.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
+            format!("new-mr-{id}")
+        })
+    }
+
     pub(crate) fn open(
+        key: &str,
         api: &Api,
-        link: InboxLink,
+        link: crate::view::inbox::InboxLink,
         open_created: impl FnOnce(Mr) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
-        let repo = api.repo;
-        let key = format!("new-mr-{}", link.session);
-        let mut tab = WebTab::new(TAB, &key, tr("New merge request", "新建合并请求"));
-        tab.params = Some(
-            json!({
-                "repository": repo.to_string(),
-                "sample": api.demo(),
-                "locale": host::locale()
-            })
-            .to_string(),
-        );
+        let mut tab = WebTab::new(TAB, key, tr("New merge request", "新建合并请求"));
+        tab.params = Some(json!({"locale":host::locale(),"sample":api.demo()}).to_string());
         host::open_web_tab(&tab)?;
         EDITORS.with(|editors| {
-            editors.borrow_mut().entry(key).or_insert_with(|| Editor {
-                link,
-                preview: None,
-                session: Session::new(api.clone()),
-                open_created: Some(Box::new(open_created)),
-            });
+            editors
+                .borrow_mut()
+                .entry(key.to_owned())
+                .or_insert_with(|| Editor {
+                    session: Session::new(api.clone()),
+                    link,
+                    open_created: Some(Box::new(open_created)),
+                });
         });
         Ok(())
     }
@@ -874,10 +865,27 @@ mod editor {
         action: Action,
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn with_draft<T>(
+        key: &str,
+        revision: u32,
+        f: impl FnOnce(&mut DraftReview) -> T,
+    ) -> Option<T> {
+        EDITORS.with(|editors| {
+            let mut editors = editors.borrow_mut();
+            let session = &mut editors.get_mut(key)?.session;
+            if !session.has_revision(revision) {
+                return None;
+            }
+            let (current, draft) = session.preview.as_mut()?;
+            (*current == revision).then(|| f(draft))
+        })
+    }
+
     pub(crate) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         if let Some(key) = event.tab_closed() {
             EDITORS.with(|editors| editors.borrow_mut().remove(&key));
-            host::refresh_view(crate::view::inbox::VIEW);
+            host::refresh_view(crate::view::NATIVE);
         }
         if let Some(message) = event.tab_message() {
             let request: Request = serde_json::from_str(&message.text)
@@ -893,11 +901,21 @@ mod editor {
                         | Action::RetryLabels
                         | Action::OpenCreated
                 );
-                let revision = editor.session.last_revision;
-                let result = editor.session.handle_in(request.action, Some(ctx));
-                if revision != editor.session.last_revision && editor.preview.take().is_some() {
-                    host::refresh_view(crate::view::inbox::VIEW);
-                }
+                let result = if let Action::Review {
+                    revision,
+                    command: crate::view::ReviewCommand::Native,
+                } = request.action
+                {
+                    editor.session.draft_review(revision).and_then(|draft| {
+                        crate::view::inbox::show_native(
+                            &editor.link,
+                            &draft.api,
+                            crate::view::Target::Draft(message.key.clone(), revision),
+                        )
+                    })
+                } else {
+                    editor.session.handle_in(request.action, Some(ctx))
+                };
                 let ready = should_open
                     && editor.session.created.is_some()
                     && (explicit_open
@@ -918,7 +936,7 @@ mod editor {
                 Ok(data) => json!({ "id": request.id, "data": data }),
                 Err(error) => json!({ "id": request.id, "error": error }),
             };
-            host::post_tab_message(TAB, &message.key, &response.to_string())?;
+            crate::view::send_reply(TAB, &message.key, request.id, response)?;
             if let Some((mr, open_created)) = completion
                 && open_created(mr).is_ok()
             {
@@ -929,5 +947,7 @@ mod editor {
     }
 }
 
+pub(crate) use editor::{TAB, handle, new_key, open};
+
 #[cfg(target_arch = "wasm32")]
-pub(crate) use editor::{TAB, handle, open, tab_review};
+pub(crate) use editor::with_draft;

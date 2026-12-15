@@ -1,7 +1,7 @@
 "use strict";
 
 const strings = {
-  ...pickerStrings, ...actionStrings, ...editorStrings,
+  ...pickerStrings, ...actionStrings, ...mrStrings,
   previous: ["Previous thread", "上一条讨论"], next: ["Next thread", "下一条讨论"],
   tree: ["File tree", "文件树"], filter: ["Filter activity", "筛选动态"],
   ...activityStrings,
@@ -11,17 +11,16 @@ const strings = {
   draftBlocked: ["Remove WIP before merging", "请先取消开发中标记"],
   unavailable: ["Merge status not confirmed", "尚未确认可合并"],
   back: ["Back to requests", "返回合并请求列表"], refresh: ["Refresh", "刷新"],
-  web: ["Open in Codeup", "在云效打开"], approve: ["Approve", "通过"],
+  approve: ["Approve", "通过"],
   overview: ["Overview", "概览"], files: ["Files", "文件改动"],
   commits: ["Commits", "提交改动"], checks: ["Automated checks", "自动化检查"],
   comments: ["Comments", "全部评论"], unresolved: ["Unresolved", "待解决"],
-  activity: ["Activity", "动态"], info: ["Basic information", "基础信息"],
-  reviewers: ["Reviewers", "评审人"], labels: ["Labels", "类标"],
+  activity: ["Activity", "动态"],
   left: ["Compare from", "起始版本"], right: ["Compare to", "对比版本"],
   merge: ["wants to merge", "希望将"], into: ["into", "合并至"],
   conflict: ["Merge conflicts unresolved", "代码冲突未解决"], blocked: ["Cannot merge", "无法合并"],
   clean: ["No conflicts", "无代码冲突"], passed: ["Merge requirements passed", "合并条件已满足"],
-  unmet: ["Merge requirements not met", "合并条件尚未满足"], unknown: ["Not reported", "未提供"],
+  unmet: ["Merge requirements not met", "合并条件尚未满足"],
   behind: ["Behind", "落后"], ahead: ["Ahead", "领先"],
   noDescription: ["No description", "暂无描述"], noLabels: ["No labels", "暂无类标"],
   nobody: ["No reviewers", "暂无评审人"], noCommits: ["No commits", "暂无提交"],
@@ -30,8 +29,6 @@ const strings = {
   added: ["Added", "新增"],
   commentHint: ["Write a comment in Markdown", "展开讲讲你的看法，支持 Markdown"],
   publish: ["Publish comment", "发布评论"],
-  timeout: ["OpenIDEA did not return a response.", "OpenIDEA 未返回响应。"],
-  retry: ["Retry", "重试"],
   pending: ["Pending", "待评审"], pass: ["Approved", "通过"], reject: ["Request changes", "不通过"],
 };
 
@@ -42,7 +39,7 @@ let pendingNavigation;
 const commentDrafts = new Map();
 let showPreview;
 let page;
-let commits;
+let commitRequest;
 let threadFilter = "unresolved";
 let discussions = [];
 const ask = (action, args) => request(action, { ...args, revision });
@@ -160,18 +157,16 @@ function paths(data) {
       folder.open = true;
       const heading = node("summary", "path folder");
       heading.style.setProperty("--indent", 6 + 15 * depth + "px");
-      heading.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3h5l2 2h6v8h-13z"/></svg>';
-      heading.append(label);
+      heading.append(iconNode("chevron-right"), iconNode("folder"), label);
       folder.append(heading);
       parent.append(folder);
       folders.set(entry.key, { parent: folder, depth: depth + 1 });
       continue;
     }
     const row = button("", () => navigate("files", { initialComparisonKey: entry.key }), "path");
-    row.style.setProperty("--indent", 23 + 15 * depth + "px");
+    row.style.setProperty("--indent", 28 + 15 * depth + "px");
     row.title = file.path;
-    const [color, symbol] = { added: ["plus", "+"], deleted: ["minus", "−"], renamed: ["renamed","→"], modified: ["modified","·"] }[file.status];
-    row.append(node("span", "status " + color, symbol), label);
+    row.append(changeIcon(file.path, file.status), label);
     if (file.added) row.append(node("small", "plus", "+" + file.added));
     if (file.deleted) row.append(node("small", "minus", "−" + file.deleted));
     parent.append(row);
@@ -201,7 +196,8 @@ function render(result) {
   meta.replaceChildren(state, node("span", "", "#" + m.number), node("span", "", m.author),
     node("span", "", t("merge")), ref(m.source), node("span", "", t("into")), ref(m.target));
   if (m.behind != null && m.ahead != null) {
-    const divergence = node("span", "", m.behind + " ↓  " + m.ahead + " ↑");
+    const divergence = node("span", "divergence");
+    divergence.append(m.behind, iconNode("vcs-incoming"), m.ahead, iconNode("vcs-outgoing"));
     divergence.title = t("behind") + " " + m.behind + " · " + t("ahead") + " " + m.ahead;
     meta.append(divergence);
   }
@@ -212,12 +208,13 @@ function render(result) {
   if (m.conflicts === "HAS_CONFLICT") {
     conditions.append(conflictWarning(m));
   } else if (m.conflicts === "NO_CONFLICT") {
-    conditions.append(node("span", "plus", "✓ " + t("clean")));
+    const clean = node("span", "plus");
+    clean.append(iconNode("success"), t("clean"));
+    conditions.append(clean);
   }
   if (m.conflicts !== "HAS_CONFLICT" && m.requirements != null) conditions.append(node("span", "", t(m.requirements ? "passed" : "unmet")));
   conditions.hidden = !conditions.childElementCount || ["MERGED","CLOSED"].includes(m.state);
   count("file-count", m.count);
-  count("commit-count", commits?.length ?? m.ahead);
   updateDiscussionTools();
   $("reviewers").replaceChildren(...m.reviewers.map(p => person(p.name,
     t(p.status === "PASS" ? "pass" : p.status === "NOT_PASS" ? "reject" : "pending"))));
@@ -291,7 +288,8 @@ async function activity() {
   }
 }
 
-function discussionChanged(message) {
+function onTabEvent(message) {
+  if (message.event === "reconnected" && !current) return load();
   if (message.event !== "discussionChanged" || !current || message.revision !== revision) return;
   current.comments = message.comments;
   current.unresolved = message.unresolved;
@@ -318,22 +316,37 @@ function renderChecks(report) {
     const details = node(task.details ? "details" : "div", "check-task");
     const row = node(task.details ? "summary" : "div", "check-row");
     const state = task.state.toLowerCase();
-    const [icon, tone] = ["pass", "success", "passed"].includes(state) ? ["✓", "plus"] :
-      ["fail", "failed", "error"].includes(state) ? ["×", "error"] : ["◷", "muted"];
-    row.append(node("span", tone, icon), node("strong", "", task.name), node("span", "muted", task.tag), node("span", tone, task.state));
+    const [icon, tone] = ["pass", "success", "passed"].includes(state) ? ["success", "plus"] :
+      ["fail", "failed", "error"].includes(state) ? ["error", "error"] : ["clock", "muted"];
+    row.append(iconNode(icon), node("strong", "", task.name), node("span", "muted", task.tag), node("span", tone, task.state));
+    if (task.details) row.append(iconNode("chevron-right"));
     details.append(row);
     if (task.details) details.append(node("div", "plain muted", task.details));
     root.append(details);
   }
 }
 
+// Branch divergence changes after a merge. The badge and list use the same patch history.
+function loadCommits() {
+  if (!commitRequest) {
+    const pending = ask("commits");
+    commitRequest = pending;
+    pending.then(rows => {
+      if (pending === commitRequest) count("commit-count", rows.length);
+    }, error => {
+      if (pending !== commitRequest) return;
+      commitRequest = undefined;
+      console.warn("Could not load MR commits", error.message);
+    });
+  }
+  return commitRequest;
+}
+
 async function show(name, args) {
-  const hasReview = ["files", "comments", "unresolved", "commit"].includes(name);
-  const selected = name === "commit" ? "commits" : hasReview ? "files" : name;
-  if (name === "commits" && !commits) {
-    commits = await ask("commits");
-    count("commit-count", commits.length);
-    $("commits").replaceChildren();
+  const reviewing = ["files", "comments", "unresolved", "commit"].includes(name);
+  const selected = name === "commit" ? "commits" : reviewing ? "files" : name;
+  if (name === "commits" && !$("commits").childElementCount) {
+    const commits = await loadCommits();
     const list = new CommitListPreview($("commits"), ask, commit => navigate("commit", commit));
     list.append(commits);
     if (!commits.length) $("commits").append(node("p","muted", t("noCommits")));
@@ -345,7 +358,7 @@ async function show(name, args) {
     revision = (await ask(args ? "stepThread" : "comments", { unresolved: name === "unresolved", ...args })).revision;
     threadFilter = name;
   }
-  if (!hasReview || name === "files") {
+  if (!reviewing || name === "files") {
     revision = (await ask("files", { locate: args?.initialComparisonKey })).revision;
   }
   page = name;
@@ -353,24 +366,32 @@ async function show(name, args) {
   $("side-tools").hidden = name !== "overview";
   actionVisibility(current, name);
   for (const tab of document.querySelectorAll("[data-page]")) tab.setAttribute("aria-selected", String(tab.dataset.page === selected));
-  for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== (hasReview ? "changes" : name);
+  for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== (reviewing ? "changes" : name);
   const comparison = $("comparison");
   document.querySelector(".paths").prepend($("versions"));
   comparison.replaceChildren();
   if (name === "files") comparison.append($("versions"));
-  if (name === "commit") comparison.append(button("← " + t("commitBack"), () => navigate("commits"), "link"));
-  if (hasReview) await showReview($("review"), revision, args?.initialComparisonKey);
+  if (name === "commit") {
+    const back = button(t("commitBack"), () => navigate("commits"), "link");
+    back.prepend(iconNode("arrow-left"));
+    comparison.append(back);
+  }
+  // Hiding the panel keeps the file tree, selection and Diff scroll position mounted.
+  if (reviewing) await showReview($("embedded"), revision, args?.initialComparisonKey);
   if (name === "overview") void activity();
 }
 
 async function reloadPage() {
   const data = await ask("load");
   savedNeedsRefresh = false;
-  commits = undefined;
+  commitRequest = undefined;
+  $("commits").replaceChildren();
+  count("commit-count", null);
   render(data);
   await show(page === "commit" ? "commits" : page || "overview");
   void displayLabels();
   if (!sample) void displayItems();
+  void loadCommits();
 }
 
 function load() {
@@ -431,13 +452,13 @@ function prepareLayout() {
 }
 
 async function start() {
-  const scope = await initTab(discussionChanged);
+  await initTab(onTabEvent);
   for (const el of document.querySelectorAll("[data-text]")) el.textContent = t(el.dataset.text);
   for (const el of document.querySelectorAll("[data-label]")) {
     el.title = t(el.dataset.label);
     el.setAttribute("aria-label", el.title);
   }
-  $("title").textContent = scope.sample ? "Codeup · Sample" : "Codeup";
+  $("title").textContent = sample ? "Codeup · Sample" : "Codeup";
   $("web").hidden = sample;
   $("back").onclick = () => openidea.tab.close();
   $("refresh").onclick = load;

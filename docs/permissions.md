@@ -1,11 +1,8 @@
 # Permissions and data
 
-The [connected manifest](../plugin/plugin.toml) requests the capabilities below.
-The [offline build](installation.md#2-start-offline) has a separate plugin ID,
-requests only `storage` and contains no token fields. Use it to explore the UI
-without granting access to a project, Git or the network.
+The [plugin manifest](../plugin/plugin.toml) requests the capabilities below.
 
-## Required for the connected build
+## Required permissions
 
 | Capability | Why the plugin requests it |
 | --- | --- |

@@ -1,6 +1,8 @@
 # Run the development preview
 
-Use the official OpenIDEA source with plugin API 1.24 for both builds.
+For OpenIDEA v0.1.60 (API 1.23), follow the [signed 0.2.0 Beta installation instructions](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
+
+For the unreleased 0.3.0 plugin, use the official OpenIDEA source with plugin API 1.24 for both builds.
 The commands below use the same upstream revision as the plugin SDK.
 See [compatibility](compatibility.md).
 

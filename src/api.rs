@@ -1,6 +1,7 @@
 //! Fixed-origin Codeup API, with review writes scoped to an explicit merge request.
 mod comments;
 mod links;
+mod templates;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use comments::{CommentEdit, Publication};
@@ -9,8 +10,10 @@ use openidea_plugin::{HttpRequest, HttpResponse, host};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::HashSet;
+pub(crate) use templates::TemplateCatalog;
 
 const ROOT: &str = "https://openapi-rdc.aliyuncs.com/oapi/v1";
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 10_000;
 pub(crate) const MAX_COMMENT_CHARS: usize = 65_535;
 pub const PAGE: usize = 20;
 pub const LABEL_COLORS: [&str; 12] = [
@@ -67,9 +70,34 @@ struct Blob {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Connection {
+    #[cfg(any(test, feature = "preview"))]
     Sample,
     Browser,
     Personal,
+}
+
+impl Connection {
+    fn current() -> ResultOf<Self> {
+        if host::secret_is_set("oauth_access") {
+            Ok(Self::Browser)
+        } else if host::secret_is_set("token") {
+            Ok(Self::Personal)
+        } else {
+            Err(tr(
+                "Sign in to Yunxiao or set a personal token in plugin settings",
+                "点击上方「登录云效」，或在插件设置中填写个人令牌",
+            )
+            .into())
+        }
+    }
+
+    fn identity(self) -> ResultOf<Identity> {
+        let user: Identity = request("/platform/user", None, self)?;
+        if user.id.trim().is_empty() {
+            return Err(tr("Missing Codeup user ID", "云效未返回用户 ID").into());
+        }
+        Ok(user)
+    }
 }
 
 fn request<T: DeserializeOwned>(
@@ -95,7 +123,6 @@ fn lookup<T: DeserializeOwned>(
             .map(Some)
             .map_err(|e| e.to_string());
     }
-
     decode(send(path, json, connection)?, json.is_some())
 }
 
@@ -171,13 +198,13 @@ fn send(
         }
     }
     req = match connection {
+        #[cfg(any(test, feature = "preview"))]
+        Connection::Sample => return Err(SendError::Auth("Sample is read-only".into())),
         Connection::Browser => req.header("Authorization", "Bearer {{secret:oauth_access}}"),
         Connection::Personal => req.header("x-yunxiao-token", "{{secret:token}}"),
-        Connection::Sample => return Err(SendError::Auth("Preview data unavailable".into())),
     }
     .header("Accept", "application/json");
     req.timeout_ms = Some(10000);
-    #[cfg(any(test, not(feature = "preview")))]
     if connection == Connection::Browser {
         return crate::auth::send(&req);
     }
@@ -389,30 +416,6 @@ pub struct ProjexProject {
     pub custom_code: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct TemplateEntry {
-    id: String,
-    name: String,
-    path: String,
-    #[serde(rename = "type")]
-    kind: String,
-    mode: String,
-    #[serde(default, rename = "isLFS")]
-    is_lfs: bool,
-}
-
-pub struct TemplateCatalog {
-    pub reference: String,
-    pub files: Vec<TemplateFile>,
-}
-
-#[derive(serde::Serialize)]
-pub struct TemplateFile {
-    pub path: String,
-    #[serde(skip)]
-    blob_id: String,
-}
-
 #[derive(Debug)]
 pub enum CreateError {
     Rejected(String),
@@ -450,7 +453,7 @@ pub(crate) fn validate_title(title: &str) -> ResultOf<()> {
     Ok(())
 }
 pub(crate) fn validate_description(description: &str) -> ResultOf<()> {
-    if description.chars().count() > 10_000 || description.contains('\0') {
+    if description.chars().count() > MAX_DESCRIPTION_CHARS || description.contains('\0') {
         return Err(tr(
             "Enter a description of up to 10,000 characters",
             "说明最多 10,000 个字符",
@@ -501,19 +504,34 @@ fn organization_root(org: &str) -> String {
 }
 
 impl Api {
-    pub fn demo(&self) -> bool {
-        self.connection == Connection::Sample
+    #[cfg(any(test, feature = "preview"))]
+    pub(crate) fn sample() -> ResultOf<Self> {
+        let connection = Connection::Sample;
+        let user = connection.identity()?;
+        Ok(Self {
+            org: user.last.ok_or("Missing sample organization")?,
+            repo: 7,
+            uid: user.id,
+            connection,
+        })
     }
 
-    // A normal OpenIDEA call has five seconds for all its I/O combined. Keep the
-    // progress handle for the whole operation, not one per page or HTTP request.
+    pub(crate) fn demo(&self) -> bool {
+        #[cfg(any(test, feature = "preview"))]
+        if self.connection == Connection::Sample {
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn task(&self, title: &str) -> Option<host::Task> {
         (!self.demo()).then(|| host::begin_task(title, false))
     }
 
     pub fn for_project(ctx: &openidea_plugin::Invocation<'_>) -> ResultOf<Option<Self>> {
-        if cfg!(feature = "preview") {
-            return Self::connect(true, None, "7").map(Some);
+        #[cfg(feature = "preview")]
+        if !cfg!(test) {
+            return Self::sample().map(Some);
         }
         let configured = |key| {
             host::setting_string(key)
@@ -541,34 +559,22 @@ impl Api {
         {
             org = Some(s.to_owned());
         }
-        Self::connect(false, org, &repo).map(Some)
+        Self::connect(org, &repo).map(Some)
     }
 
     pub fn same_scope(&self, other: &Self) -> bool {
         self.repo == other.repo && self.org == other.org && self.uid == other.uid
     }
 
-    pub fn connect(demo: bool, org: Option<String>, repository: &str) -> ResultOf<Self> {
+    pub fn connect(org: Option<String>, repository: &str) -> ResultOf<Self> {
         let repository = repository.trim();
         let id = repository.parse::<u64>().ok();
         if repository.is_empty() || id == Some(0) {
             return Err(repository_required());
         }
-        let connection = if demo {
-            Connection::Sample
-        } else if host::secret_is_set("oauth_access") {
-            Connection::Browser
-        } else if host::secret_is_set("token") {
-            Connection::Personal
-        } else {
-            return Err(tr(
-                "Sign in to Yunxiao or set a personal token in plugin settings",
-                "点击上方「登录云效」，或在插件设置中填写个人令牌",
-            )
-            .into());
-        };
-        let _task = (!demo).then(|| host::begin_task(tr("Connect to Codeup", "连接云效"), false));
-        let user: Identity = request("/platform/user", None, connection)?;
+        let connection = Connection::current()?;
+        let _task = host::begin_task(tr("Connect to Codeup", "连接云效"), false);
+        let user = connection.identity()?;
         let org = org
             .or(user.last)
             .filter(|s| !s.is_empty())
@@ -595,6 +601,30 @@ impl Api {
             connection,
         })
     }
+    fn send_write(&self, path: &str, method: &str, body: &str) -> Result<HttpResponse, SendError> {
+        if self.demo() {
+            return Err(SendError::Auth("Sample is read-only".into()));
+        }
+        // Tabs outlive credential edits. The host injects the current secret, not the one used on open.
+        let unchecked = |reason: String| {
+            SendError::Auth(format!(
+                "{} {reason}",
+                tr(
+                    "Could not verify the Codeup account. No change was sent.",
+                    "无法核对云效账号，本次未发送变更。"
+                )
+            ))
+        };
+        let active = Connection::current().map_err(unchecked)?;
+        if active != self.connection || active.identity().map_err(unchecked)?.id != self.uid {
+            return Err(SendError::Auth(tr(
+                "Codeup account changed. Refresh the list and reopen the request or creation form.",
+                "云效账号已更换，请刷新列表并重新打开详情或新建页面。",
+            ).into()));
+        }
+        send(path, Some((method, body)), active)
+    }
+
     fn root(&self) -> String {
         organization_root(&self.org)
     }
@@ -637,7 +667,6 @@ impl Api {
     }
 
     fn list_response(&self, path: &str) -> ResultOf<(Vec<Mr>, Option<usize>)> {
-        #[cfg(any(test, feature = "preview"))]
         if self.demo() {
             return self.get(path).map(|rows| (rows, None));
         }
@@ -674,7 +703,7 @@ impl Api {
         let (mut list, total) = self.list_response(&path)?;
         let more = total.map_or(list.len() == size, |n| page * size < n);
         let scanned = list.len();
-        let last = list.last().map(|mr| (mr.target_project_id, mr.local_id));
+        let last = list.last().map(Mr::identity);
         if list.is_empty() && more {
             return Err(tr(
                 "Codeup returned an empty page. Refresh the list.",
@@ -697,9 +726,7 @@ impl Api {
                 let prefix = self.list_path(query, scope, 1, (page * size).min(100));
                 let matches: Vec<Mr> = self.get(&prefix)?;
                 for m in list.iter_mut().filter(|m| m.state().is_none()) {
-                    if matches.iter().any(|n| {
-                        (n.target_project_id, n.local_id) == (m.target_project_id, m.local_id)
-                    }) {
+                    if matches.iter().any(|n| n.identity() == m.identity()) {
                         m.status = Some(scope.key().to_ascii_uppercase());
                     }
                 }
@@ -942,128 +969,6 @@ impl Api {
         request(&path, Some(&body.to_string()), self.connection)
     }
 
-    pub fn templates(&self) -> ResultOf<TemplateCatalog> {
-        let repo = self.repo;
-        let _task = self.task(tr("Load merge request templates", "加载合并请求模板"));
-        let info: Repo = self.get(&format!("repositories/{repo}"))?;
-        let reference = info
-            .default_branch
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| {
-                tr(
-                    "The repository has no default branch.",
-                    "代码库没有默认分支。",
-                )
-                .to_owned()
-            })?;
-        let mut files = Vec::new();
-        for root in self.template_entries(repo, &reference, "")? {
-            let directory = root.name.to_ascii_lowercase();
-            if root.kind != "tree"
-                || !matches!(
-                    directory.as_str(),
-                    ".aliyun" | ".github" | ".gitee" | ".gitlab"
-                )
-            {
-                continue;
-            }
-            if directory == ".gitlab" {
-                for child in self.template_entries(repo, &reference, &root.path)? {
-                    if child.kind == "tree"
-                        && child.name.eq_ignore_ascii_case("merge_request_templates")
-                    {
-                        files.extend(
-                            self.template_entries(repo, &reference, &child.path)?
-                                .into_iter()
-                                .filter(|file| file.name.eq_ignore_ascii_case("default.md")),
-                        );
-                    }
-                }
-            } else {
-                for child in self.template_entries(repo, &reference, &root.path)? {
-                    if child.kind == "tree"
-                        && child.name.eq_ignore_ascii_case("PULL_REQUEST_TEMPLATE")
-                    {
-                        files.extend(
-                            self.template_entries(repo, &reference, &child.path)?
-                                .into_iter()
-                                .filter(|file| file.name.to_ascii_lowercase().ends_with(".md")),
-                        );
-                    } else if child.name.eq_ignore_ascii_case("pull_request_template.md") {
-                        files.push(child);
-                    }
-                }
-            }
-        }
-        let mut files: Vec<_> = files
-            .into_iter()
-            .filter(|entry| {
-                entry.kind == "blob"
-                    && matches!(entry.mode.as_str(), "100644" | "100755")
-                    && !entry.is_lfs
-                    && !entry.id.is_empty()
-            })
-            .map(|entry| TemplateFile {
-                path: entry.path,
-                blob_id: entry.id,
-            })
-            .collect();
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
-        Ok(TemplateCatalog { reference, files })
-    }
-
-    fn template_entries(
-        &self,
-        repo: u64,
-        reference: &str,
-        directory: &str,
-    ) -> ResultOf<Vec<TemplateEntry>> {
-        let entries: Vec<TemplateEntry> = self.get(&format!(
-            "repositories/{repo}/files/tree?type=DIRECT&ref={}&path={}",
-            enc(reference),
-            enc(directory)
-        ))?;
-        Ok(entries
-            .into_iter()
-            .filter(|file| {
-                !file.name.is_empty()
-                    && !matches!(file.name.as_str(), "." | "..")
-                    && !file.name.contains(['/', '\\', '\0'])
-                    && file
-                        .path
-                        .rsplit_once('/')
-                        .unwrap_or(("", file.path.as_str()))
-                        == (directory, file.name.as_str())
-            })
-            .collect())
-    }
-
-    pub fn template_text(&self, reference: &str, file: &TemplateFile) -> ResultOf<String> {
-        let repo = self.repo;
-        let blob: Blob = self.get(&format!(
-            "repositories/{repo}/files/{}?ref={}",
-            enc(&file.path),
-            enc(reference)
-        ))?;
-        if blob.blob_id != file.blob_id {
-            return Err(tr(
-                "The template changed. Reopen the template menu to reload it.",
-                "模板已更新，请重新打开模板菜单以加载最新版本。",
-            )
-            .into());
-        }
-        let text = Self::decode(blob)?;
-        if text.chars().count() > 10_000 {
-            return Err(tr(
-                "The template exceeds the description limit.",
-                "模板超过描述的字数限制。",
-            )
-            .into());
-        }
-        Ok(text)
-    }
-
     pub fn repository_labels(&self, page: usize, search: &str) -> ResultOf<Vec<RepositoryLabel>> {
         let repo = self.repo;
         self.get(&format!(
@@ -1080,7 +985,7 @@ impl Api {
         color: &str,
     ) -> ResultOf<RepositoryLabel> {
         let repo = self.repo;
-        if self.demo() || name.trim().is_empty() || !LABEL_COLORS.contains(&color) {
+        if name.trim().is_empty() || !LABEL_COLORS.contains(&color) {
             return Err(tr("Check the label name and color.", "请检查类标名称及颜色。").into());
         }
         let _task = self.task(tr("Save Codeup label", "保存云效类标"));
@@ -1103,7 +1008,8 @@ impl Api {
             )
             .to_owned()
         };
-        let response = send(&path, Some((method, &body)), self.connection)
+        let response = self
+            .send_write(&path, method, &body)
             .map_err(|e| e.write_error(uncertain))?;
         match response.status {
             200 | 201 => {
@@ -1171,7 +1077,8 @@ impl Api {
         }
         let path = format!("{}/{tail}", self.root());
         let body = serde_json::json!({ "label_id_list": missing }).to_string();
-        let response: AttachResult = request(&path, Some(&body), self.connection)?;
+        let response: AttachResult =
+            decode(self.send_write(&path, "POST", &body)?, true)?.ok_or_else(not_found)?;
         if response.result {
             Ok(())
         } else {
@@ -1186,18 +1093,7 @@ impl Api {
         let body =
             serde_json::to_string(draft).map_err(|e| CreateError::Rejected(e.to_string()))?;
 
-        #[cfg(any(feature = "preview", test))]
-        let response = if self.connection == Connection::Sample {
-            crate::sample::response(&path, Some(&body))
-                .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()))
-                .map_err(CreateError::Rejected)?
-        } else {
-            self.send_create(&path, &body)?
-        };
-        #[cfg(not(any(feature = "preview", test)))]
-        let response = self.send_create(&path, &body)?;
-
-        let mr: Mr = response;
+        let mr = self.send_create(&path, &body)?;
         if mr.local_id == 0
             || mr.target_project_id != repo
             || mr.source_project_id != repo
@@ -1210,7 +1106,7 @@ impl Api {
     }
 
     fn send_create(&self, path: &str, body: &str) -> Result<Mr, CreateError> {
-        let response = send(path, Some(("POST", body)), self.connection).map_err(|e| match e {
+        let response = self.send_write(path, "POST", body).map_err(|e| match e {
             SendError::Auth(reason) => CreateError::Rejected(reason),
             SendError::Transport(_) => CreateError::Unconfirmed,
         })?;
@@ -1340,9 +1236,6 @@ impl Api {
     pub(crate) fn change_request(&self, m: &Mr, change: &crate::actions::Change) -> ResultOf<()> {
         use crate::actions::Change::*;
         use serde_json::json;
-        if self.demo() {
-            return Err("Sample is read-only".into());
-        }
         let base = format!("{}/{}", self.root(), Self::mr(m));
         let (method, url, body) = match change {
             Review {
@@ -1396,7 +1289,8 @@ impl Api {
             )
             .to_owned()
         };
-        let response = send(&url, Some((method, &body.to_string())), self.connection)
+        let response = self
+            .send_write(&url, method, &body.to_string())
             .map_err(|e| e.write_error(uncertain))?;
         match response.status {
             200 | 201 => {

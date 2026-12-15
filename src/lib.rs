@@ -1,8 +1,7 @@
-//! Codeup API and OpenIDEA's per-mount native review.
+//! Codeup API and embedded review views.
 #![cfg(any(target_arch = "wasm32", test))]
 mod actions;
 mod api;
-#[cfg(any(test, not(feature = "preview")))]
 mod auth;
 mod conflict;
 mod creation;
@@ -14,12 +13,11 @@ mod inbox;
 mod markdown;
 mod model;
 mod report;
-#[cfg(any(feature = "preview", test))]
+#[cfg(any(test, feature = "preview"))]
 mod sample;
 #[cfg(test)]
 mod tests;
 mod tree;
-#[cfg(target_arch = "wasm32")]
 mod view;
 
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
