@@ -840,7 +840,11 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
             }
             "thread%231" => {
                 assert_eq!(r.method, "PUT");
-                assert_eq!(r.body.as_deref(), Some(br#"{"resolved":true}"#.as_slice()));
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(r.body.as_deref().unwrap())
+                        .unwrap(),
+                    serde_json::json!({"content":"Question?","resolved":true})
+                );
                 (204, vec![])
             }
             "review" => {
@@ -873,7 +877,8 @@ fn review_write_requests_use_explicit_targets_and_payloads() {
         Publication::Publish,
     )
     .unwrap();
-    api.set_resolved(&m, "thread#1", true).unwrap();
+    api.set_resolved(&m, "thread#1", &parent.content, true)
+        .unwrap();
     api.change_request(
         &m,
         &crate::actions::Change::Review {

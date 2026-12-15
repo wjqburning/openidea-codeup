@@ -117,25 +117,34 @@ fn review_only_publishes_selected_unchanged_personal_drafts() {
 fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
     let (host, api) = wire();
     let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
-    host.on_fetch(|req|{
-        if req.url.ends_with("/comments/list"){
-            let body:Value=serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
-            if body["resolved"]!=true || body["comment_type"]!="GLOBAL_COMMENT" {return Ok(response(json!([])))}
-            return Ok(response(json!([{"author":{"name":"Sam","userId":"sam"},"content":"Question","resolved":true,
+    host.on_fetch(|req| {
+        if req.url.ends_with("/comments/list") {
+            let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            if body["resolved"] != true || body["comment_type"] != "GLOBAL_COMMENT" {
+                return Ok(response(json!([])));
+            }
+            return Ok(response(
+                json!([{"author":{"name":"Sam","userId":"sam"},"content":"  Question  \n","resolved":true,
                 "comment_biz_id":"root","child_comments_list":[
                     {"author":{"name":"Alex","userId":"me"},"content":"Answer","comment_biz_id":"reply"},
                     {"author":{"name":"Alex","userId":"me"},"content":"Secret","state":"DRAFT","comment_biz_id":"hidden"}
-                ]}])));
+                ]}]),
+            ));
         }
-        if req.method=="DELETE"{
-            assert!(req.body.is_none()&&req.url.ends_with("/comments/reply"));
-        }else{
-            assert_eq!(req.method,"PUT");
-            let expected=if req.url.ends_with("/comments/root"){json!({"resolved":false})}else{
+        if req.method == "DELETE" {
+            assert!(req.body.is_none() && req.url.ends_with("/comments/reply"));
+        } else {
+            assert_eq!(req.method, "PUT");
+            let expected = if req.url.ends_with("/comments/root") {
+                json!({"content":"  Question  \n","resolved":false})
+            } else {
                 assert!(req.url.ends_with("/comments/reply"));
                 json!({"content":"Revised"})
             };
-            assert_eq!(serde_json::from_slice::<Value>(req.body.as_ref().unwrap()).unwrap(),expected);
+            assert_eq!(
+                serde_json::from_slice::<Value>(req.body.as_ref().unwrap()).unwrap(),
+                expected
+            );
         }
         Ok(response(json!({"result":true})))
     });
@@ -153,7 +162,7 @@ fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
     );
     assert!(api.edit_comment(&mr, reply, false, &reopen).is_err());
     assert!(api.edit_comment(&mr, "stale", false, &reopen).is_err());
-    assert!(api.set_resolved(&mr, "..", false).is_err());
+    assert!(api.set_resolved(&mr, "..", "Question", false).is_err());
     api.edit_comment(&mr, &key, false, &reopen).unwrap();
     api.edit_comment(
         &mr,
@@ -174,7 +183,7 @@ fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
         3
     );
     host.on_fetch(|_| Ok(response(Value::Null)));
-    assert!(api.set_resolved(&mr, "root", false).is_err());
+    assert!(api.set_resolved(&mr, "root", "Question", false).is_err());
 }
 
 #[test]

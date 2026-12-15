@@ -145,7 +145,7 @@ impl Api {
             if draft || !root || comment.resolved != Some(!resolved) {
                 return Err(stale());
             }
-            return self.set_resolved(m, id, *resolved);
+            return self.set_resolved(m, id, &comment.content, *resolved);
         }
         if !comment.owned_by(&self.uid) {
             return Err(stale());
@@ -239,12 +239,20 @@ impl Api {
         self.write(m, "POST", "comments", body)
     }
 
-    pub fn set_resolved(&self, m: &Mr, id: &str, resolved: bool) -> ResultOf<()> {
+    pub(crate) fn set_resolved(
+        &self,
+        m: &Mr,
+        id: &str,
+        content: &str,
+        resolved: bool,
+    ) -> ResultOf<()> {
+        // Codeup rejects a status-only PUT. Echo the revision-checked text verbatim,
+        // including whitespace that can change Markdown rendering.
         self.write(
             m,
             "PUT",
             &comment_path(id)?,
-            serde_json::json!({"resolved":resolved}),
+            json!({"content":content,"resolved":resolved}),
         )
     }
 }
