@@ -122,6 +122,67 @@ fn detail_reload_updates_only_the_renamed_tab() {
 }
 
 #[test]
+fn reopened_request_returns_once_to_the_matching_inbox_without_refresh() {
+    let host = web_inbox_host();
+    let inbox = |message| inbox_command(&host, message);
+    inbox(json!({"id":1,"action":"load"}));
+    inbox(json!({"id":2,"action":"scope","key":"all"}));
+    inbox(json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let tabs = host.web_tabs();
+    let (tab, key) = tabs.keys().next().unwrap();
+    let reload = |status: &'static str, expected: usize| {
+        host.on_fetch(move |req| {
+            let path = req
+                .url
+                .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+                .unwrap();
+            let mut data = sample::response(path, None).unwrap();
+            if path.ends_with("/changeRequests/41") {
+                data["status"] = json!(status);
+            }
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: serde_json::to_vec(&data).unwrap(),
+            })
+        });
+        let before = host.requests().len();
+        let event = ViewEvent::from_tab_message(key, r#"{"action":"load","id":4,"revision":0}"#);
+        Codeup.handle(tab, event, &host.invocation()).unwrap();
+        let data: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(data["event"], "updated");
+        let review = &data["review"];
+        let rows = review["rows"].as_array().unwrap();
+        assert_eq!(
+            rows.iter().filter(|row| row["key"] == "mr:7:41").count(),
+            expected
+        );
+        let total = rows
+            .iter()
+            .filter(|row| row["key"].as_str().unwrap().starts_with("mr:"))
+            .count();
+        assert!(
+            review["toolbar"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["label"] == format!("Open {total}"))
+        );
+        assert!(
+            !host.requests()[before..]
+                .iter()
+                .any(|r| r.url.contains("/changeRequests?"))
+        );
+    };
+    reload("CLOSED", 0);
+    reload("UNDER_REVIEW", 1);
+    reload("UNDER_REVIEW", 1);
+    reload("CLOSED", 0);
+    inbox(json!({"id":5,"action":"scope","key":"mine"}));
+    reload("UNDER_REVIEW", 0);
+}
+
+#[test]
 fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);

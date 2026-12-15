@@ -87,9 +87,24 @@ fn scope_label(scope: Filter) -> &'static str {
 }
 
 impl Inbox {
-    pub(super) fn sync_detail(&mut self, api: &Api, mr: &Mr) {
-        if self.api.same_scope(api) {
-            self.list.update_row(mr.clone(), &api.uid);
+    pub(super) fn sync_detail(&mut self, api: &Api, previous: &Mr, mr: &Mr) {
+        if !self.api.same_scope(api) {
+            return;
+        }
+        self.list.update_row(mr.clone(), &api.uid);
+        if previous.state() == Some("CLOSED") && mr.active() {
+            let query = &self.list.query;
+            if !query.matches_basic(mr, &api.uid) || !query.matches_kind(mr) {
+                return;
+            }
+            // Codeup evaluates title searches and may omit labels from the detail response.
+            if !query.search.is_empty() || !query.labels.is_empty() && mr.labels.is_none() {
+                if let Err(error) = self.list.apply(api, query.clone()) {
+                    self.error = Some(error);
+                }
+            } else {
+                self.list.include_matching(mr, &api.uid);
+            }
         }
     }
 
@@ -278,13 +293,8 @@ impl Inbox {
     }
 
     fn accept_created(&mut self, mr: Mr, state: &InboxState) -> ResultOf<()> {
-        if self.list.query.search.is_empty()
-            && self.list.query.scope != Filter::Pending
-            && self.list.query.matches(&mr, &self.api.uid)
-            && !self.list.rows.iter().any(|m| m.identity() == mr.identity())
-        {
-            self.list.rows.insert(0, mr.clone());
-            self.list.invalidate_counts();
+        if self.list.query.search.is_empty() && self.list.query.scope != Filter::Pending {
+            self.list.include_matching(&mr, &self.api.uid);
         }
         self.created_to_open = Some(mr);
         self.open_created(state)

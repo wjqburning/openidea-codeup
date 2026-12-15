@@ -163,7 +163,7 @@ impl Editor {
         let Some(review) = &self.review else { return };
         if let Some(state) = self.list.upgrade() {
             if let Ok(Some(inbox)) = &mut *state.borrow_mut() {
-                inbox.sync_detail(&self.api, &review.mr);
+                inbox.sync_detail(&self.api, &self.request, &review.mr);
             }
             inbox::publish(&state);
         }
@@ -194,7 +194,6 @@ impl Editor {
                     Err(error) => host::log(openidea_plugin::LogLevel::Warn, &error.to_string()),
                 }
             }
-            self.request = review.mr.clone();
             self.review = Some(review);
             self.commits = None;
         } else if request.revision != self.revision {
@@ -417,7 +416,9 @@ impl Editor {
             Value::Null
         };
         if snapshot && !compare {
+            let updated = r.mr.clone();
             self.sync_lists();
+            self.request = updated;
         }
         Ok(json!({"revision":self.revision,"overview":data}))
     }

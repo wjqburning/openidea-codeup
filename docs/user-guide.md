@@ -55,6 +55,7 @@ and scope. **Needs my review** always shows open requests.
 
 The inbox highlights the visible MR when you switch or close editor tabs.
 Filtering out that request hides the highlight until the row returns.
+Reopening a request restores its row if it matches the current filters.
 When multiple MR tabs are visible in split panes, the most recently shown one is highlighted.
 
 During a session each scope keeps its own filters and title search.

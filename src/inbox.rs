@@ -101,6 +101,15 @@ impl RequestList {
         }
     }
 
+    pub fn include_matching(&mut self, mr: &Mr, uid: &str) {
+        if self.query.matches(mr, uid)
+            && !self.rows.iter().any(|row| row.identity() == mr.identity())
+        {
+            self.rows.insert(0, mr.clone());
+            self.invalidate_counts();
+        }
+    }
+
     pub fn update_row(&mut self, mut detail: Mr, uid: &str) {
         let Some(index) = self
             .rows
