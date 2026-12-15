@@ -1,8 +1,8 @@
 # Security
 
-This project is a development preview. For evaluation without credentials,
+This release is a beta. For evaluation without credentials,
 run the [automated tests](docs/development.md). Review the
-[capability list](docs/permissions.md) before linking the plugin.
+[capability list](docs/permissions.md) before installing or linking the plugin.
 
 ## Reporting a vulnerability
 

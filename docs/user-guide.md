@@ -1,6 +1,6 @@
 # Using Codeup in OpenIDEA
 
-> Development preview. Start with the [matching OpenIDEA build](installation.md).
+> Start with the [installation guide](installation.md) and review the [Beta limitations](compatibility.md).
 
 ## Connect to Codeup
 

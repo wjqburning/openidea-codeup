@@ -1,6 +1,6 @@
 # Codeup in OpenIDEA
 
-[English](../../README.md) · [简体中文](../../README.zh-CN.md) · [Run the preview](../installation.md)
+[English](../../README.md) · [简体中文](../../README.zh-CN.md) · [Install the Beta](../installation.md)
 
 ## Standalone review · 独立版评审
 

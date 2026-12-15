@@ -1,6 +1,6 @@
 # Host compatibility and release status
 
-**Development preview.** This branch pins the official [v0.1.60 SDK](https://github.com/l0ng-ai/openidea/tree/v0.1.60/sdk/rust/openidea-plugin)
+**0.2.0 Beta.** This branch pins the official [v0.1.60 SDK](https://github.com/l0ng-ai/openidea/tree/v0.1.60/sdk/rust/openidea-plugin)
 and targets API 1.23. The manifest was checked with the CLI built from that tag.
 On macOS, OpenIDEA v0.1.60 installed the unsigned 0.1.40 package in a clean
 profile. The system keychain still provided the existing account. A disposable
@@ -14,9 +14,22 @@ Codeup confirmed the closed state. A second package differing only in plugin
 ID started with empty secret entries, completed browser sign-in and refreshed
 the inbox. Its local credentials and installation were removed after testing.
 
-During the upgrade from 0.1.41, the host preselected `editor.read` even though
-it was previously disabled. Clearing it before installation kept the plugin
-on its five required permissions.
+On the standalone branch, a second disposable MR covered assigning the author
+as reviewer, attaching a label, requesting changes, publishing selected drafts
+with approval and merging into a temporary target branch. A review opened
+before a source update was rejected without posting the stale comment.
+After the fixes included in 0.2.0, reopening a third MR restored its row
+without a refresh. The merged MR showed two commits both before and after
+opening the **Commits** tab. These checks used a development link on macOS.
+
+On macOS, OpenIDEA v0.1.60 installed the signed 0.2.0 package from a local
+catalog in a clean profile and upgraded a separate copy of 0.1.42. The fresh
+install preselected `editor.read`. Clearing it left five required permissions.
+The upgrade preserved those same five grants and the four declined options.
+Both installations matched the signed files. The fresh install loaded three
+sandbox requests after restoring the default catalog. The upgraded plugin
+opened the changed files and displayed a diff. These checks used the existing
+system keychain account and made no changes to the requests.
 
 | Surface | Implementation |
 | --- | --- |
@@ -41,10 +54,13 @@ Browser session renewal requires the host implementation of
 The pinned SDK's mock expands and form-encodes secrets before passing the
 request to the test handler. It redacts echoed secrets in the response.
 
-## Before release
+## Beta limitations
 
-- Retest optional permission defaults and revocation on a published host with the consent fixes.
-- Exercise the [outstanding write scenarios](../TODO.md) on disposable requests, including rejected writes and stale revisions. Simulated responses alone cannot verify server behavior.
+- Review optional permissions on every install or upgrade. The host also preselected `editor.read` during an earlier upgrade from 0.1.41.
+- After a reinstall or upgrade, a restored detail tab may ask you to reopen the MR from the inbox.
+- HTTP 403 responses have automated coverage. A write with a restricted Codeup account and linking a disposable Projex work item still need live tests.
+- Local conflict checks need Git credentials when commits are missing. Cloud sign-in alone does not authenticate a Git fetch.
+- See the [remaining MR features](../TODO.md#remaining-gaps-in-the-mr-view) for label removal, work item discovery and activity history.
 
 ## Third-party material
 

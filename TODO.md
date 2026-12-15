@@ -7,7 +7,7 @@ Items marked **Reference** or **Legacy** are tracked for coverage and are outsid
 the implementation checklist.
 
 See [host compatibility](docs/compatibility.md) for the live checks completed
-on a disposable MR. Mock responses cover additional write paths.
+on disposable MRs. Mock responses cover additional write paths.
 
 ## Current scope
 
@@ -30,11 +30,10 @@ in place.
   Offer recent reviewers, Markdown preview, repository templates, and scoped
   project work item search. After submission, open the returned MR and refresh
   **Created by me**.
-- [ ] **Verify review votes on a test MR.** Check both review outcomes in the
-  plugin and Codeup.
-- [ ] **Verify MR changes on disposable requests.** Check reviewer changes,
-  labels, work item links, reopening and merging.
-  Cover permission errors and stale review versions.
+- [x] Verify approval, request changes, selected drafts and stale review rejection.
+- [x] Verify reviewer and label assignment, closing, reopening and merging into a temporary branch.
+- [ ] Verify a denied write with a restricted test account.
+- [ ] Verify linking and unlinking a dedicated Projex test item.
 
 ## Complete the developer workflow
 
