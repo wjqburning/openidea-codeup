@@ -3,7 +3,7 @@ use super::{
     inbox::{InboxResult, InboxState},
     *,
 };
-use openidea_plugin::views::{ViewEvent as TabEvent, WebTab, WebTabPatch};
+use openidea_plugin::views::{TabBadge, ViewEvent as TabEvent, WebTab, WebTabPatch};
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Weak};
 
@@ -12,6 +12,7 @@ struct Editor {
     api: Api,
     request: Mr,
     tab_title: String,
+    badge_count: Option<u64>,
     tab_key: String,
     choices: creation::Session,
     review: Option<ReviewState>,
@@ -54,6 +55,7 @@ pub(super) fn open(api: &Api, mr: Mr, inbox: &InboxState, session: &str) -> Resu
                 api: scoped,
                 request: mr,
                 tab_title: String::new(),
+                badge_count: None,
                 tab_key: key.clone(),
                 review: None,
                 commits: None,
@@ -63,6 +65,9 @@ pub(super) fn open(api: &Api, mr: Mr, inbox: &InboxState, session: &str) -> Resu
         });
         let mut editor = editor.borrow_mut();
         editor.tab_title = title;
+        // Opening an existing keyed tab replaces its badge even when the page stays mounted.
+        editor.badge_count = None;
+        editor.sync_badge();
         editor.list = Rc::downgrade(inbox);
         waiting
     });
@@ -161,7 +166,41 @@ impl Editor {
         }
     }
 
-    fn sync_lists(&self) {
+    fn sync_badge(&mut self) {
+        let count = self
+            .review
+            .as_ref()
+            .and_then(|r| r.mr.un_resolved_comment_count)
+            .filter(|&n| n > 0);
+        if count == self.badge_count {
+            return;
+        }
+        let result = match count {
+            Some(n) => {
+                let label = if n > 99 {
+                    "99+".to_owned()
+                } else {
+                    n.to_string()
+                };
+                let tooltip = format!("{} {n}", tr("Unresolved comments", "待解决评论"));
+                host::set_web_tab_badge(
+                    TAB,
+                    &self.tab_key,
+                    TabBadge::Warning,
+                    Some(&label),
+                    Some(&tooltip),
+                )
+            }
+            None => host::set_web_tab_badge(TAB, &self.tab_key, TabBadge::None, None, None),
+        };
+        match result {
+            Ok(()) => self.badge_count = count,
+            Err(error) => host::log(openidea_plugin::LogLevel::Warn, &error.to_string()),
+        }
+    }
+
+    fn sync_summary(&mut self) {
+        self.sync_badge();
         let Some(review) = &self.review else { return };
         if let Some(state) = self.list.upgrade() {
             if let Ok(Some(inbox)) = &mut *state.borrow_mut() {
@@ -171,13 +210,13 @@ impl Editor {
         }
     }
 
-    fn discussion_changed(&self) {
+    fn discussion_changed(&mut self) {
         let Some(r) = &self.review else {
             return;
         };
         let event = json!({"event":"discussionChanged","revision":self.revision,
                         "comments":r.mr.total_comment_count,"unresolved":r.mr.un_resolved_comment_count});
-        self.sync_lists();
+        self.sync_summary();
         host::refresh_view(NATIVE);
         if host::post_tab_message(TAB, &self.tab_key, &event.to_string()).is_err() {
             host::notify(
@@ -373,7 +412,7 @@ impl Editor {
                             .collect(),
                     );
                     self.request.labels.clone_from(&r.mr.labels);
-                    self.sync_lists();
+                    self.sync_summary();
                 }
                 return Ok(json!(labels));
             }
@@ -433,7 +472,7 @@ impl Editor {
         };
         if snapshot && !compare {
             let updated = r.mr.clone();
-            self.sync_lists();
+            self.sync_summary();
             self.request = updated;
         }
         Ok(json!({"revision":self.revision,"overview":data}))

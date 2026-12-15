@@ -225,6 +225,11 @@ new comparison. Closing the source tab clears its native review.
 
 ## Discuss a change
 
+Each MR editor tab shows its unresolved comment count. Hover over a **99+**
+badge for the exact count. The badge updates with the MR details and discussion
+actions. Refresh the MR to see changes from other reviewers. The badge stays
+hidden when the count is zero or unavailable.
+
 - The discussion menu groups published threads by file. Choose **All comments**
   or **Unresolved** and use the arrows to step through one thread at a time.
   Choose the filter again to restore the full list. Open a thread

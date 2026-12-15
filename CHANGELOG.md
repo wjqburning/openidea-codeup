@@ -2,6 +2,7 @@
 
 ## 0.3.0 (unreleased)
 
+- Show unresolved comment counts on individual MR editor tabs.
 - Keep the filterable inbox, creation and detail tabs from 0.2.0 on the main branch.
 - Open the same comparison in OpenIDEA's native review tool window using API 1.24.
   The inline viewer still supports side-by-side diffs and line comments.

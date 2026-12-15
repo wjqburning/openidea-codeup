@@ -1,6 +1,6 @@
 use super::*;
 use crate::Codeup;
-use openidea_plugin::views::{ViewEvent, Views};
+use openidea_plugin::views::{TabBadge, ViewEvent, Views};
 use serde_json::{Value, json};
 
 #[test]
@@ -95,7 +95,10 @@ fn detail_reload_updates_only_the_renamed_tab() {
         assert!(reply["data"]["revision"].is_number(), "{reply}");
     };
     load(4);
-    assert!(host.web_tab_updates().is_empty());
+    let initial = host.web_tab_updates();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].2.badge, Some(TabBadge::Warning));
+    assert!(initial[0].2.title.is_none());
     host.on_fetch(|req| {
         let path = req
             .url
@@ -113,13 +116,114 @@ fn detail_reload_updates_only_the_renamed_tab() {
     });
     load(5);
     load(6);
-    let updates = host.web_tab_updates();
+    let updates = &host.web_tab_updates()[initial.len()..];
     assert_eq!(updates.len(), 1);
     assert_eq!((&updates[0].0, &updates[0].1), (tab, key));
     assert_eq!(
         updates[0].2.title,
         Some(format!("!41 · Edited {}", "改".repeat(45)))
     );
+}
+
+#[test]
+fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
+    let host = web_inbox_host();
+    let inbox = |message| inbox_command(&host, message);
+    inbox(json!({"id":1,"action":"load"}));
+    inbox(json!({"id":2,"action":"scope","key":"all"}));
+    let select = |key| inbox(json!({"id":3,"action":"select","key":key}));
+    select("mr:7:41");
+    select("mr:7:42");
+    let tabs = host.web_tabs();
+    let tab = |suffix: &str| tabs.keys().find(|(_, k)| k.ends_with(suffix)).unwrap();
+    let first = tab(":41");
+    let second = tab(":42");
+    let send = |(id, key): &(String, String), request: Value| {
+        let event = ViewEvent::from_tab_message(key, request.to_string());
+        Codeup.handle(id, event, &host.invocation()).unwrap();
+        let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["data"].clone()
+    };
+    let load = |tab| send(tab, json!({"id":4,"action":"load","revision":0}));
+    load(first);
+    load(second);
+    assert_eq!(host.web_tab_badge_texts()[first], "1");
+    assert_eq!(host.web_tab_badge_texts()[second], "1");
+
+    let resolved = std::cell::Cell::new(false);
+    let count = std::cell::Cell::new(Some(12_345u64));
+    with_current_user(&host, move |req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let payload = || serde_json::from_slice::<Value>(req.body.as_ref().unwrap()).unwrap();
+        let data = if path.ends_with("/comments/root") {
+            assert_eq!(req.method, "PUT");
+            resolved.set(payload()["resolved"].as_bool().unwrap());
+            json!({"result":true})
+        } else if path.ends_with("/comments/list") {
+            let body = payload();
+            if body["comment_type"] == "GLOBAL_COMMENT" && body["resolved"] == resolved.get() {
+                json!([{"author":{"name":"Sam"},"comment_biz_id":"root","content":"Question","resolved":resolved.get()}])
+            } else {
+                json!([])
+            }
+        } else {
+            let mut data = sample::response(path, None).unwrap();
+            if path.ends_with("/changeRequests/41") {
+                data["unResolvedCommentCount"] = json!(u64::from(!resolved.get()));
+            } else if path.ends_with("/changeRequests/42") {
+                data["unResolvedCommentCount"] = json!(count.take());
+            }
+            data
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    let comments = send(
+        first,
+        json!({"id":5,"action":"comments","revision":1,"unresolved":false}),
+    );
+    let review = |command: Value| {
+        send(
+            first,
+            json!({"id":6,"action":"review","revision":comments["revision"],"command":command}),
+        )
+    };
+    for (button, expected) in [("resolve", None), ("reopen", Some("1"))] {
+        let tree = review(json!({"kind":"tree"}));
+        let row = tree["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"].as_str().unwrap().starts_with("thread:"))
+            .unwrap();
+        review(json!({"kind":"select","key":row["key"]}));
+        review(json!({"kind":"button","id":button,"key":row["key"]}));
+        assert_eq!(
+            host.web_tab_badge_texts().get(first).map(String::as_str),
+            expected
+        );
+        assert_eq!(host.web_tab_badge_texts()[second], "1");
+    }
+    select("mr:7:41");
+    assert_eq!(host.web_tabs()[first].badge, Some(TabBadge::Warning));
+    host.set_locale("zh-CN");
+    load(second);
+    assert_eq!(host.web_tab_badge_texts()[second], "99+");
+    assert_eq!(
+        host.web_tabs()[second].badge_tooltip.as_deref(),
+        Some("待解决评论 12345")
+    );
+    load(second);
+    assert_eq!(host.web_tabs()[second].badge, Some(TabBadge::None));
+    assert!(!host.web_tab_badge_texts().contains_key(second));
+    assert_eq!(host.web_tab_badge_texts()[first], "1");
 }
 
 #[test]
