@@ -35,7 +35,7 @@ remote or override, the panel shows an unlinked-project notice and a
 
 **Refresh** reads the settings and remotes again. It keeps filters for the
 same account, organization and repository. Switching scope restores the saved
-status for that scope and starts a separate draft session for new requests.
+status for that scope. The creation tab stays with the repository.
 
 Multi-request operations such as loading the inbox and comparing revisions
 use OpenIDEA's 60-second background task budget. Each Codeup HTTP request
@@ -43,26 +43,18 @@ still has a 10-second limit. A timeout never triggers an automatic write retry.
 
 ## Find a merge request
 
-The first visit starts on **Created by me** with **Open** selected. Use the menu
-in the top left to switch to **Needs my review** or **All merge requests**.
-OpenIDEA remembers the last scope for the project. The plugin uses local
-storage to remember the last status per account, organization, repository
-and scope. **Needs my review** always shows open requests.
+Connected accounts start on **Created by me** with **Open** selected.
+The offline preview starts on **All merge requests** so the examples are visible.
+Use the scope button to switch between those lists and **Needs my review**.
+The plugin remembers the scope and status per account, organization and repository.
+Each scope keeps its filters and title search during the session.
 
-During a session each scope keeps its own filters and title search.
-Refresh, create and search appear in the
-tool window header or below the menu in narrow panes. Reset is available
-from the header menu when applicable. Select a status to switch directly
-between open, merged, closed and all requests.
-
-The row below the statuses
-has author, reviewer, type, target branch
-and repository label filters. Select one target branch or choose **All**
-to clear it. Authors, reviewers and labels support multiple selections.
-Confirm to apply the checked entries, or confirm an empty selection to
-clear the filter. Member search filters loaded names and accounts
-immediately and searches the organization after a short pause. Results
-are combined by user ID. Checked entries survive changes to the search.
+Use the native toolbar to select a status or filter by author, reviewer, type,
+target branch and label. A check mark identifies the current choice.
+For a multi-select filter, confirm the full set of entries you want to use.
+An empty selection clears it. Use **Search organization members…** to find
+people beyond the repository or **Search branches…** to query a branch name.
+Select **All** to clear the target branch.
 The label picker also offers **New** and **Manage** for live repositories.
 **Reset** returns to open requests in the same scope and clears the title search.
 
@@ -73,14 +65,14 @@ must match the current repository. This keeps the list filters in place.
 **Created by me** fixes the author. **Needs my review** shows only open
 requests assigned to you that you have not reviewed. Only open requests
 have a type filter. Choose **All** to clear just the type filter, or
-select **Draft (WIP)** or **In review**. Click outside to apply or press
+select **Draft (WIP)** or **In review**. Confirm to apply or press
 Escape to cancel. Selecting both types or neither also shows **All**.
 Choosing another state clears the types.
 
 Counts above 99 appear as **99+**. Filters evaluated locally show the
 selected count once all pages have been checked. Label filtering may need
 individual label lookups for matching requests.
-Scroll near the end to load the next page.
+Choose **Load more** to fetch the next page.
 
 Each row shows the MR state, review votes and comment counts. If a list
 response omits state, the plugin uses a merge revision or matching repository
@@ -90,7 +82,7 @@ and MR IDs in filtered results. Unconfirmed states are shown as unknown.
 
 From the list toolbar, choose **New merge request** to open a form in the
 editor area. Choose remote branches, inspect their latest commits, and switch
-between the form, dated commit rows, and OpenIDEA's native changes tree
+between the form, dated commit rows, and the file tree
 with inline Diff. Select a file to preview it or double-click to open it
 in the editor. Counts above 99 show **99+**. Hover over
 the badge for the full count. Click the short SHA to reveal the full value
@@ -109,7 +101,7 @@ prevents creation. A clean local check cannot guarantee server mergeability.
 
 The commit list and paged pickers load more as you scroll. If a request
 fails, choose **Retry** to continue from the same place. The tree uses
-the paths returned by the branch comparison. The native Diff loads the
+the paths returned by the branch comparison. The viewer loads the
 selected file on demand and verifies both sides against Codeup's object
 IDs. Changing branches replaces the preview. Enter a title and optionally
 add a Markdown description, reviewers, repository labels, and work items
@@ -157,12 +149,12 @@ you retry the labels on that MR.
 
 ## Open the overview
 
-Click a request or press Enter to open an editor tab for that request.
+Select a request to open an editor tab for that request.
 The list and filters remain in the tool window. Selecting the same request
 focuses its existing tab. The back arrow closes the tab.
 **Overview** shows the branches, merge conditions, file tree, description,
 versions, discussion and reviewers. Select a file here to switch to **Files**
-in the same request tab. The integration host expands the path and previews the selected file.
+in the same request tab. The viewer expands the path and previews the selected file.
 Choose a version in the activity list to compare it with the latest patch
 on the other side.
 **Base** on the default comparison represents the latest target patch
@@ -196,10 +188,13 @@ or delete your own comments and replies in the activity feed. The version beside
 - **Commits** lists the changes from the latest target to the latest source.
   Select a commit to inspect it against its first parent. Back returns to the commit list. **Files** keeps the
   previous patch comparison. Commits without a parent show an explanation.
-- **Files** embeds OpenIDEA's native file tree and read-only Diff inside the
-  request tab. This requires the [integration host](compatibility.md).
-  Switching to Overview and back keeps the current file and scroll position.
-  Choosing a file in Overview explicitly navigates to it instead.
+- **Files** shows an inline tree and Diff. Choosing a file in Overview navigates
+  to that file. Double-click a file to open an IDE Diff tab.
+- **Native review** in the file toolbar opens the current comparison in the
+  Codeup tool window. Select a file to preview it, switch between folders and
+  a flat list, or double-click to open an IDE Diff with Locate. Use the back
+  arrow to restore the inbox. Changing the comparison invalidates the old
+  preview. Choose **Native review** again to inspect the new revision.
 
 ## Discuss a change
 
@@ -209,8 +204,7 @@ or delete your own comments and replies in the activity feed. The version beside
   to preview the matching file Diff. The original line number stays on the row.
   Global discussions, ambiguous paths and comments known to belong to other
   patches stay visible without a Diff link. Use **Read full discussion** to include replies.
-- Click the plus beside a Diff line or use **Add Review Comment** in its
-  context menu. Choose to publish or save a draft, then enter a comment on that
+- In the editor tab, click the plus beside a Diff line. Choose to publish or save a draft, then enter a comment on that
   line of the selected patch. The action is available in target-to-source reviews.
 - In **All comments** or **Unresolved comments**, select a thread to reply or
   resolve it. You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.

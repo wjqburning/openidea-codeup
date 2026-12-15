@@ -17,5 +17,7 @@ case "${1-}" in
 esac
 cargo build --locked --release --target wasm32-wasip2 "$@"
 mkdir -p "$out/dist"
+cp LICENSE "$out/LICENSE"
+if [ "$out" != plugin ]; then cp plugin/NOTICE "$out/NOTICE"; fi
 cp target/wasm32-wasip2/release/openidea_codeup.wasm "$out/dist/plugin.wasm"
 if command -v openidea-plugin >/dev/null; then openidea-plugin check "$out"; fi

@@ -32,7 +32,6 @@ async function open(name, locale = "en", versions) {
       tab: {
         get: async () => ({ params: JSON.stringify({ locale, sample: false }) }),
         onChange() {},
-        review: async (slot, revision) => { window.review = slot && { revision, panel: slot.parentElement.id }; },
       },
       onMessage: listener => { window.receive = listener; },
       postMessage(text) {
@@ -40,6 +39,23 @@ async function open(name, locale = "en", versions) {
         window.sent.push(r);
         const reply = data => window.receive(JSON.stringify({ id: r.id, data }));
         switch (r.action) {
+          case "review": {
+            const { kind, key, event } = r.command;
+            if (kind === "open" || kind === "native") return reply(null);
+            if (kind === "preview") {
+              const show = () => reply({
+                path: "src/" + key, leftLabel: "Base", rightLabel: "Head",
+                left: "a\nold\nc\n", right: "a\n<em>" + key + "</em>\nplus\nc\n",
+                hunks: [[1, 2, 1, 3]],
+              });
+              if (window.hold === key) window.finish = show; else show();
+              return;
+            }
+            if (event) window.collapsed = ["collapseAll", "collapse"].includes(event.kind);
+            const rows = [{ key: "src", label: "src", parent: null, expandable:true, expanded:!window.collapsed },
+              ...["a.rs","b.rs"].map(key => ({key, parent:"src", path:"src/" + key, label:key, status:"modified", detail:"+2 −1"}))];
+            return reply({rows, toolbar:[{id:"add-line-comment"}], status:"2 files"});
+          }
           case "description": return reply("**Receipt**");
           case "knownWorkItems": return reply(Object.keys(window.linkedItems || {}));
           case "linkedItem": return reply(window.linkedItems[r.itemId]);
@@ -268,24 +284,26 @@ async function creation() {
   await p.click("#tab-commits");
   await p.click(".commit-details summary");
   await p.click(".commit-subject button");
-  await p.waitForSelector("#commit .native-review");
-  assert.deepEqual(await p.evaluate(() => review), { revision: 2, panel: "commit" });
+  await p.waitForSelector("#commit .review-pane");
+  await p.click("#commit .rv-native");
+  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), 2);
   await p.click(".commit-nav button");
   assert(await p.isVisible(".commit-details[open]"));
   await p.click("#tab-files");
-  await p.waitForSelector("#files .native-review");
-  assert.deepEqual(await p.evaluate(() => review), { revision: 1, panel: "files" });
+  await p.waitForSelector("#files .review-pane");
+  await p.click("#files .rv-native");
+  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), 1);
   await p.setViewportSize({ width: 635, height: 660 });
   await p.click("#target-picker summary");
   await p.waitForSelector("#target-picker .option");
   await p.waitForFunction(() => {
     const menu = document.querySelector("#target-picker .picker-menu").getBoundingClientRect();
-    const slot = document.querySelector("#files .native-review").getBoundingClientRect();
-    return slot.height > 0 && slot.top >= menu.bottom;
+    const slot = document.querySelector("#files .review-pane").getBoundingClientRect();
+    return slot.height > 0 && document.elementFromPoint(menu.left + 10, menu.bottom - 8)?.closest(".picker-menu");
   });
   await p.keyboard.press("Escape");
-  await p.waitForFunction(() => !document.querySelector("#files .native-review").style.marginTop);
-  const filePanel = p.locator("#files .native-review");
+  await p.waitForFunction(() => !document.querySelector("#files .review-pane").style.marginTop);
+  const filePanel = p.locator("#files .review-pane");
   const before = await filePanel.boundingBox();
   await p.click("#submit");
   assert(await p.isDisabled("#submit"));
@@ -391,11 +409,15 @@ async function detail() {
   assert.equal(await p.evaluate(() => sent.find(r => r.action === "comment").patch), "two");
   assert.equal(await p.inputValue("#content"), "Second patch");
   await tab("files");
-  const diffBox = await p.locator("#native").boundingBox();
+  await p.waitForSelector("#review .rv-line");
+  assert.match(await p.innerText("#review .rv-code"), /<em>a.rs/);
+  await p.click("#review .rv-native");
+  assert.equal(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").revision), +await p.getAttribute("#review", "data-revision"));
+  const diffBox = await p.locator("#review").boundingBox();
   await p.click("#left");
   const menuBox = await p.locator("#left-options").boundingBox();
   assert(menuBox.y >= 0 && menuBox.y + menuBox.height <= diffBox.y);
-  assert.deepEqual(await p.locator("#native").boundingBox(), diffBox);
+  assert.deepEqual(await p.locator("#review").boundingBox(), diffBox);
   await p.click("#left");
   assert(await p.isHidden("#left-options"));
   await p.focus("#right");
@@ -419,14 +441,14 @@ async function detail() {
   assert.equal(await p.innerText("#right"), "Version 2");
   assert.equal(await p.innerText("#left"), "Base");
   await p.click("#discussion-filter");
-  assert(await p.isVisible("#native"));
+  assert(await p.isVisible("#review"));
   await p.keyboard.press("Escape");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: review.revision, comments: 1, unresolved: 1,
+    event: "discussionChanged", revision: +document.querySelector("#review").dataset.revision, comments: 1, unresolved: 1,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: review.revision - 1, comments: 0, unresolved: 0,
+    event: "discussionChanged", revision: +document.querySelector("#review").dataset.revision - 1, comments: 0, unresolved: 0,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.click("#next");
@@ -437,7 +459,7 @@ async function detail() {
   await p.click("#comparison button");
   assert(await p.isVisible(".commit-details[open]"));
   await tab("files");
-  const positions = () => p.locator("#nav, #comparison, #native").evaluateAll(
+  const positions = () => p.locator("#nav, #comparison, #review").evaluateAll(
     elements => elements.map(el => el.getBoundingClientRect().top)
   );
   const before = await positions();
@@ -598,7 +620,74 @@ async function requestOverview() {
   await p.close();
 }
 
+async function embeddedReview() {
+  const p = await open("mr-detail", "zh-CN");
+  await p.waitForSelector("#left");
+  const invalid = await p.evaluate(() => [...expui.keys()].filter(name => {
+    const svg = iconNode(name);
+    return svg.localName !== "svg" || svg.dataset.icon !== name || !svg.childElementCount ||
+      svg.getAttribute("aria-hidden") !== "true" || svg.querySelector("script, foreignObject, [id], [href]");
+  }));
+  assert.deepEqual(invalid, []);
+  await p.evaluate(() => {
+    window.updates = {files:[{label:"b.rs", key:"b.rs",parent:null,file:{path:"src/b.rs",status:"modified"}}],count:1};
+    return load();
+  });
+  await p.waitForSelector('#paths button[title="src/b.rs"]');
+  await p.click("#paths button");
+  await p.waitForSelector(".rv-source");
+  for (const name of ["folder", "locate", "expand-all", "collapse-all", "diff", "diff-unified", "arrow-up", "arrow-down"]) {
+    assert(await p.locator(`.review-pane [data-icon="${name}"]`).first().isVisible(), name);
+  }
+  assert.equal(await p.getAttribute("[data-page=files]","aria-selected"),"true");
+  assert.match(await p.innerText(".rv-row[aria-pressed=true]"), /b.rs/);
+  assert(await p.locator(".rv-row .change-icon").evaluateAll(icons => icons.length === 2 && icons.every(icon => {
+    const [file, change] = [...icon.children].map(svg => svg.getBoundingClientRect());
+    return file.width === 16 && change.width > 0 && change.right <= file.left &&
+      change.left >= icon.closest(".rv-row").getBoundingClientRect().left;
+  })));
+  assert.equal(await p.locator(".rv-code em").count(), 0);
+  assert.match(await p.innerText(".rv-code"), /<em>b.rs/);
+  await p.locator(".rv-cell.add button").last().click();
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command.target),
+    {rowKey:"b.rs",comparisonKey:"b.rs",side:"right",line:2});
+  await p.click('[aria-label="统一视图"]');
+  assert(await p.locator('[aria-label="并排视图"] [data-icon="diff-side-by-side"]').isVisible());
+  await p.locator(".rv-cell.del button").click();
+  assert.equal(await p.evaluate(() => sent.at(-1).command.target.side),"left");
+  await p.click('[aria-label="在 IDE Diff 中打开"]');
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command),{kind:"open",key:"b.rs"});
+  await p.click(".rv-row[aria-expanded=true]");
+  assert.equal(await p.locator(".rv-row").count(),1);
+  await p.click('[aria-label="定位文件"]');
+  await p.evaluate(() => {window.hold="a.rs";});
+  await p.click('[title="src/a.rs"]');
+  await p.click('.rv-row[title="src/b.rs"]');
+  await p.waitForSelector(".rv-source");
+  await p.evaluate(() => window.finish());
+  assert.match(await p.innerText(".rv-code"), /<em>b.rs/);
+  await p.click("#review .rv-native");
+  assert.deepEqual(await p.evaluate(() => sent.findLast(r => r.command?.kind === "native").command), {kind:"native"});
+  await p.screenshot({path:"target/review-api124.png"});
+  await p.setViewportSize({width:510,height:760});
+  await p.evaluate(() => {
+    const root = document.documentElement;
+    root.dataset.theme = "dark";
+    root.style.setProperty("--openidea-bg", "#1e1f22");
+    root.style.setProperty("--openidea-fg", "#dfe1e5");
+    root.style.setProperty("--openidea-fg-strong", "#dfe1e5");
+    root.style.setProperty("--openidea-bg-selected", "#2e436e");
+    root.style.setProperty("--openidea-border", "#44464c");
+  });
+  const treeBox = await p.locator(".rv-side").boundingBox();
+  const codeBox = await p.locator(".rv-code").boundingBox();
+  assert(treeBox.height > 0 && codeBox.height > 0 && treeBox.y + treeBox.height <= codeBox.y);
+  await p.screenshot({path:"target/review-api124-dark.png"});
+  await p.close();
+}
+
 try {
+  await embeddedReview();
   await dropdownHeights();
   await descriptionTemplates();
   await creation();

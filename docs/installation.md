@@ -1,17 +1,18 @@
 # Run the development preview
 
-**The published OpenIDEA v0.1.59 host cannot run the full plugin.** Both the
-offline and connected builds need the [integration branch of our OpenIDEA fork](https://github.com/wjqburning/openidea/tree/codex/codeup-integration).
-Even the manifest validator needs the fork's extensions. See [compatibility](compatibility.md).
+Use the official OpenIDEA source with plugin API 1.24 for both builds.
+The commands below use the same upstream revision as the plugin SDK.
+See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
 
-Follow the fork's [platform prerequisites](https://github.com/wjqburning/openidea/blob/codex/codeup-integration/docs/en/contribute/setup.mdx)
+Follow OpenIDEA's [platform prerequisites](https://github.com/l0ng-ai/openidea/blob/main/docs/en/contribute/setup.mdx)
 for Rust, Node, pnpm and Tauri. In a new parent directory, use the following
 commands in a POSIX shell.
 
 ```sh
-git clone --branch codex/codeup-integration https://github.com/wjqburning/openidea.git openidea
+git clone https://github.com/l0ng-ai/openidea.git openidea
+git -C openidea switch --detach 9ad221ca833efb373cd1d42d81fc1a87c4479b7c
 git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
@@ -92,4 +93,4 @@ remotes, projects or credentials.
 
 - Rebuild the same variant, then use **Reload** in the plugin's settings. Reopen MR tabs if prompted.
 - To remove the link, run `openidea-plugin unlink plugin` or `openidea-plugin unlink target/preview/plugin` in the same terminal and reopen plugin settings.
-- If the plugin is missing, check `openidea-plugin links`, the host identifier and the plugins directory. If validation rejects `reviewScopes` or `review`, verify that the CLI and host both came from the integration checkout.
+- If the plugin is missing, check `openidea-plugin links`, the host identifier and the plugins directory. If validation rejects `review`, verify that the CLI and host both support API 1.24.

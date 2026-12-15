@@ -36,27 +36,6 @@ function request(action, payload) {
   });
 }
 
-// A native review is above the web frame. Reserve just the overlapping menu area.
-function prepareReviewMenus(menus, panels) {
-  function fit() {
-    const panel = panels.find(p => !p.hidden);
-    if (!panel) return;
-    const menu = menus.find(m => !m.hidden && !m.closest("details:not([open])") && m.getClientRects().length);
-    const slot = panel.querySelector(".native-review");
-    if (!slot) return;
-    if (!menu) {
-      slot.style.marginTop = "";
-      return;
-    }
-    const top = slot.getBoundingClientRect().top - parseFloat(getComputedStyle(slot).marginTop);
-    slot.style.marginTop = Math.max(0, Math.ceil(menu.getBoundingClientRect().bottom + 6 - top)) + "px";
-  }
-  const observer = new ResizeObserver(fit);
-  for (const el of [...menus, ...panels]) observer.observe(el);
-  window.addEventListener("resize", fit);
-  return fit;
-}
-
 function authorAvatar(name, count = 2) {
   const letters = Array.from(name.trim());
   const initials = count > 1 && /\p{Script=Han}/u.test(name) ? letters.slice(-count) : letters.slice(0, count);

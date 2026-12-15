@@ -45,33 +45,11 @@ title = "Codeup: Merge Requests"
 category = "Codeup"
 
 [[contributes.views]]
-id = "codeup-mine"
-title = "Codeup"
-tabTitle = "Created by me"
-reviewScopes = true
-icon = "branch"
-location = "left"
-group = "codeup"
-review = true
-reviewInEditor = true
-
-[[contributes.views]]
-id = "codeup-pending"
-title = "Needs my review"
-icon = "branch"
-location = "left"
-group = "codeup"
-review = true
-reviewInEditor = true
-
-[[contributes.views]]
 id = "codeup"
-title = "All merge requests"
+title = "Codeup"
 icon = "branch"
 location = "left"
-group = "codeup"
 review = true
-reviewInEditor = true
 
 [[contributes.menus]]
 menu = "tools"
@@ -82,7 +60,6 @@ id = "create-mr"
 title = "New merge request"
 icon = "branch"
 web = "web/create-mr.html"
-review = true
 keepAlive = true
 restorable = false
 
@@ -91,6 +68,5 @@ id = "mr-detail"
 title = "Merge request"
 icon = "branch"
 web = "web/mr-detail.html"
-review = true
 keepAlive = true
 restorable = false

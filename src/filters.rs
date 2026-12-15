@@ -53,15 +53,6 @@ impl RequestList {
         }
     }
 
-    fn state_id(&self, state: ListState) -> String {
-        let mode = if self.query.state == state {
-            "on"
-        } else {
-            "off"
-        };
-        format!("openidea.choice.{mode}.{}", state.key())
-    }
-
     pub(crate) fn fields(&self) -> Vec<(&'static str, Option<String>)> {
         let q = &self.query;
         let names = |choices: &[Choice]| {
@@ -100,15 +91,15 @@ impl RequestList {
         for state in ListState::OPTIONS {
             if q.scope != Filter::Pending || state == ListState::Opened {
                 buttons.push((
-                    self.state_id(state),
-                    self.state_label(state),
+                    format!("state.{}", state.key()),
+                    marked(q.state == state, &self.state_label(state)),
                     q.scope != Filter::Pending,
                 ));
             }
         }
         for (id, value) in self.fields() {
             buttons.push((
-                format!("openidea.filter.{id}"),
+                format!("filter.{id}"),
                 field_label(id, value.as_deref()),
                 true,
             ));
@@ -123,7 +114,7 @@ impl RequestList {
         let mut q = self.query.clone();
         if let Some(state) = ListState::OPTIONS
             .into_iter()
-            .find(|s| self.state_id(*s) == action)
+            .find(|s| action.strip_prefix("state.") == Some(s.key()))
         {
             if q.scope == Filter::Pending || q.state == state {
                 return Ok(None);
@@ -150,31 +141,26 @@ impl RequestList {
             };
             q.search = value.trim().into();
         } else {
-            let Some(id) = action.strip_prefix("openidea.filter.") else {
+            let Some(id) = action.strip_prefix("filter.") else {
                 return Ok(None);
             };
             let Some((_, value)) = self.fields().into_iter().find(|(field, _)| *field == id) else {
                 return Ok(None);
             };
-            // The host anchors a quick pick only when its title matches the button exactly.
             let title = field_label(id, value.as_deref());
             match id {
                 "kinds" => {
                     let was_all = q.kinds.is_empty();
-                    let mut items = vec![PickItem::new(
-                        &pick_key(was_all, "openidea.option.all"),
-                        caption("all"),
-                    )];
+                    let mut items = vec![PickItem::new("all", &marked(was_all, caption("all")))];
                     items.extend(kinds().map(|(key, name)| {
                         let checked = q.kinds.iter().any(|k| k == key);
-                        PickItem::new(&pick_key(checked, &format!("openidea.option.{key}")), name)
+                        PickItem::new(key, &marked(checked, name))
                     }));
                     let Some(keys) = host::pick_many(&title, &items).map_err(|e| e.to_string())?
                     else {
                         return Ok(None);
                     };
-                    // The picker returns the final checked set. A newly checked All clears
-                    // a specific type, while a prechecked All yields to a new type.
+                    // A newly chosen All clears a type. A specific choice replaces All.
                     let clear = !was_all && keys.contains(&items[0].key);
                     q.kinds = kinds()
                         .into_iter()
@@ -208,11 +194,11 @@ impl RequestList {
     }
 }
 
-fn pick_key(checked: bool, key: &str) -> String {
-    if checked {
-        format!("openidea.checked.{key}")
+fn marked(current: bool, label: &str) -> String {
+    if current {
+        format!("✓ {label}")
     } else {
-        key.to_owned()
+        label.to_owned()
     }
 }
 
@@ -279,17 +265,16 @@ fn pick_field(
     title: &str,
     initial: &[Choice],
 ) -> ResultOf<Option<Vec<Choice>>> {
-    let (layout, heading) = match field {
-        "author" => ("members", tr("Select author", "选择发起人")),
-        "reviewer" => ("members", tr("Select reviewer", "选择评审人")),
-        "label" => ("tags", tr("Labels", "类标")),
-        "target" => ("lookup", caption(field)),
+    let heading = match field {
+        "author" | "reviewer" => tr("Search organization members…", "搜索组织成员…"),
+        "label" => tr("Search labels…", "搜索类标…"),
+        "target" => tr("Search branches…", "搜索分支…"),
         _ => unreachable!(),
     };
     let multiple = field != "target";
     let loading = api.task(tr("Load Codeup filters", "加载云效筛选项"));
     // Repository members remain available if the organization lookup fails.
-    let (mut base, has_more, mut error) = if layout == "members" {
+    let (mut base, has_more, mut error) = if matches!(field, "author" | "reviewer") {
         let repository = member_candidates(api.repository_members()?);
         match candidates(api, field, 1, "") {
             Ok(mut members) => {
@@ -332,8 +317,8 @@ fn pick_field(
             items.push(PickItem::new("all", caption("all")));
         }
         if field == "label" && !api.demo() {
-            items.push(PickItem::new("openidea.new", tr("New", "新建")));
-            items.push(PickItem::new("openidea.manage", tr("Manage", "管理")));
+            items.push(PickItem::new("new", tr("New", "新建")));
+            items.push(PickItem::new("manage", tr("Manage", "管理")));
         }
         let mut found = Vec::new();
         for (group, remote) in [(&matches, true), (&base, false), (&retained, false)] {
@@ -343,22 +328,21 @@ fn pick_field(
                 if id.is_empty() || row.choice.name.is_empty() || !ids.insert(id) {
                     continue;
                 }
-                let key = pick_key(initial.iter().any(|c| c.id == *id), &row.key);
-                let mut item = PickItem::new(&key, &row.choice.name);
+                let key = row.key.clone();
+                let current = initial.iter().any(|c| c.id == *id);
+                let mut item = PickItem::new(&key, &marked(current, &row.choice.name));
                 item.description = row.detail.clone();
                 choices.insert(key, row);
                 output.push(item);
             }
         }
-        let mut marker = PickItem::new("openidea.search", heading);
-        marker.description = Some(layout.into());
-        items.push(marker);
+        items.push(PickItem::new("search", heading));
         items.extend(found);
         if more {
-            items.push(PickItem::new("openidea.more", tr("Next page", "下一页")));
+            items.push(PickItem::new("more", tr("Next page", "下一页")));
         }
         if let Some(e) = &error {
-            items.push(PickItem::new("openidea.error", e));
+            items.push(PickItem::new("error", e));
         }
         let answer = if multiple {
             host::pick_many(title, &items)
@@ -382,7 +366,7 @@ fn pick_field(
         match action {
             None => return Ok(Some(selected)),
             Some("all") => return Ok(Some(vec![])),
-            Some("openidea.manage") => {
+            Some("manage") => {
                 let url = format!(
                     "https://codeup.aliyun.com/{}/settings/labels",
                     api.repository_path()?
@@ -390,14 +374,14 @@ fn pick_field(
                 host::open_url(&url).map_err(|e| e.to_string())?;
                 return Ok(None);
             }
-            Some("openidea.new") => {
+            Some("new") => {
                 let Some(label) = new_label(api)? else {
                     return Ok(None);
                 };
                 selected.push(label);
                 return Ok(Some(selected));
             }
-            Some("openidea.search") => {
+            Some("search") => {
                 let Some(text) = host::input(title, Some(&query)).map_err(|e| e.to_string())?
                 else {
                     return Ok(None);
@@ -415,8 +399,8 @@ fn pick_field(
                     continue;
                 }
             }
-            Some("openidea.more") => page += 1,
-            Some("openidea.error") => {}
+            Some("more") => page += 1,
+            Some("error") => {}
             _ => return Err("Unknown filter action".into()),
         }
         match candidates(api, field, page, &query) {

@@ -86,7 +86,6 @@ function picker(container, labelId, placeholder, searchLabel, load, display, onC
     return option;
   });
   root.addEventListener("toggle", () => {
-    fitReviewMenus();
     if (root.open) {
       search.focus();
       pages.search("");
@@ -132,7 +131,6 @@ let comparisonVersion = 0;
 let conflictTimer;
 let comparisonCommits;
 let commitScroll = 0;
-let fitReviewMenus;
 let sending = false;
 let locked = false;
 let titleEdited = false;
@@ -251,9 +249,6 @@ function setBranch(side, branch, pick) {
     conflictTimer = setTimeout(checkConflicts, 250);
   }
   if (active === "commit") changeTab("commits");
-  if ($("files").querySelector(".native-review")) {
-    void openidea.tab.review(null).catch(error => showCheck(error.message));
-  }
   loaded.clear();
   comparisonCommits = undefined;
   commitScroll = 0;
@@ -273,7 +268,6 @@ function changeTab(next, focus = false) {
   if (active === "commits") commitScroll = document.querySelector(".scroll").scrollTop;
   if (active === "commit") {
     $("commit").replaceChildren();
-    void openidea.tab.review(null).catch(error => info(error.message, true));
   }
   active = next;
   $("commit").hidden = next !== "commit";
@@ -292,7 +286,7 @@ function changeTab(next, focus = false) {
 async function previewCommit(refs, commit) {
   const panel = $("commit");
   const nav = node("div", "commit-nav");
-  const slot = node("div", "native-review");
+  const slot = node("div", "review-pane");
   const back = button("← " + t("commitBack"), () => changeTab("commits", true), "text-action");
   nav.append(back, node("code", "", commit.id.slice(0, 8)));
   if (!sample) nav.append(button(t("web"), async () => {
@@ -302,7 +296,6 @@ async function previewCommit(refs, commit) {
       if (nav.isConnected) info(error.message, true);
     }
   }, "text-action"));
-  // Only one native surface can be attached to the tab at a time.
   loaded.delete("files");
   $("files").replaceChildren();
   changeTab("commit");
@@ -312,8 +305,7 @@ async function previewCommit(refs, commit) {
   try {
     const result = await request("previewCommit", { ...refs, sha: commit.id });
     if (!nav.isConnected) return;
-    fitReviewMenus();
-    await openidea.tab.review(slot, result.revision);
+    await showReview(slot, result.revision);
   } catch (error) {
     if (!nav.isConnected) return;
     slot.replaceWith(node("p", "message error", error.message));
@@ -332,7 +324,7 @@ async function renderComparison(list, offset = 0) {
   }
   if (!offset) loaded.add(list);
   const feedback = offset ? comparisonCommits.more : panel;
-  const slot = list === "files" ? node("div", "native-review") : null;
+  const slot = list === "files" ? node("div", "review-pane") : null;
   if (slot) panel.append(slot);
   const owner = slot || feedback;
   owner.setAttribute("aria-busy", "true");
@@ -349,8 +341,7 @@ async function renderComparison(list, offset = 0) {
     }
     if (slot) {
       if (result.files) {
-        fitReviewMenus();
-        await openidea.tab.review(slot, result.revision);
+        await showReview(slot, result.revision);
       } else {
         slot.replaceWith(node("p", "message muted", t("none")));
       }
@@ -684,7 +675,6 @@ async function start() {
       t("branchSearch"), loadBranches, (row) => [row.name, row.defaultBranch ? t("defaultBranch") : ""],
       (row) => setBranch(side, row, branchPickers[side]));
   }
-  fitReviewMenus = prepareReviewMenus([...document.querySelectorAll("#branches .picker-menu")], [$("files"), $("commit")]);
   void loadBranches(1, "").then(({ rows }) => {
     const defaultBranch = rows.find((row) => row.defaultBranch && row.name !== branches.source?.name);
     if (defaultBranch && !branches.target) setBranch("target", defaultBranch, branchPickers.target);

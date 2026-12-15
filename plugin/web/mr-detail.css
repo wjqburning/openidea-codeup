@@ -51,7 +51,6 @@ button { cursor: pointer; }
 #side-tools button:hover { background: var(--toolbar-hover); }
 #side-tools button[aria-expanded=true] { color: var(--strong); background: var(--surface); }
 #side-tools span { display: none; }
-body:has(#operation[open]) #native { visibility: hidden; }
 .panel { flex: 1; min-height: 0; overflow: auto; }
 #overview { position: relative; display: flex; }
 .paths { flex: none; width: var(--tree-width); }
@@ -155,7 +154,7 @@ details[open] > .check-row::after { transform: rotate(90deg); }
 #comparison { padding: 0 var(--gutter); border-bottom: 1px solid var(--border); }
 #comparison .versions { min-width: 260px; width: 350px; padding: 6px 0; }
 #comparison:empty { display: none; }
-#native { flex: 1; min-height: 0; }
+#review { flex: 1; min-height: 0; }
 @media (max-width: 980px) {
   .facts, .paths { background: var(--canvas); }
   .facts { position: absolute; inset: 0 0 0 auto; z-index: 3; box-shadow: var(--popup-shadow); width: min(320px, 90vw); }

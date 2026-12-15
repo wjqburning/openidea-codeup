@@ -1,6 +1,7 @@
 //! Tool windows own the inbox. Each editor tab owns its comparison and preview.
 mod detail;
-mod inbox;
+pub(crate) mod inbox;
+mod web;
 use crate::{
     Codeup, ResultOf,
     api::{Api, CommentAnchor, Publication},
@@ -10,16 +11,16 @@ use crate::{
     tr,
     tree::Files,
 };
+pub(crate) use inbox::InboxLink;
 use openidea_plugin::{ContentTab, NotificationLevel, change_review::*, host};
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 
-pub struct Mounted(ReviewKind);
+pub struct Mounted(inbox::InboxPane);
 
 enum ReviewKind {
-    Inbox(inbox::InboxPane),
     Detail(detail::Mount),
-    Draft(Box<RefCell<creation::DraftReview>>),
+    Draft(std::rc::Weak<RefCell<creation::DraftReview>>),
 }
 
 enum Mode {
@@ -52,6 +53,11 @@ impl openidea_plugin::views::Views for Codeup {
         event: openidea_plugin::views::ViewEvent,
         ctx: &openidea_plugin::Invocation,
     ) -> Result<(), openidea_plugin::Error> {
+        if let Some(message) = event.tab_message()
+            && let Some(reply) = web::dispatch(view, &message.key, &message.text)?
+        {
+            return host::post_tab_message(view, &message.key, &reply);
+        }
         match view {
             detail::TAB => detail::handle(event),
             creation::TAB => creation::handle(event, ctx),
@@ -63,21 +69,10 @@ impl openidea_plugin::views::Views for Codeup {
 impl Guest for Codeup {
     type ReviewView = Mounted;
     fn open(view: String, ctx: &Invocation) -> Result<Option<ReviewView>, Error> {
-        let kind = if let Some(tab) = view.strip_prefix("tab:") {
-            let (id, rest) = tab.split_once(':').ok_or(Error::Stale)?;
-            let (revision, key) = rest.split_once(':').ok_or(Error::Stale)?;
-            let revision = revision.parse().map_err(|_| Error::Stale)?;
-            match id {
-                detail::TAB => ReviewKind::Detail(detail::mount(key, revision)?),
-                creation::TAB => {
-                    ReviewKind::Draft(Box::new(RefCell::new(creation::tab_review(key, revision)?)))
-                }
-                _ => return Err(Error::NotFound(view)),
-            }
-        } else {
-            ReviewKind::Inbox(inbox::InboxPane::open(view, ctx)?)
-        };
-        Ok(Some(ReviewView::new(Mounted(kind))))
+        if view != inbox::VIEW {
+            return Ok(None);
+        }
+        Ok(Some(ReviewView::new(Mounted(inbox::InboxPane::open(ctx)))))
     }
 }
 fn group(key: &str, title: &str, detail: Option<String>, icon: Option<&str>) -> Row {
@@ -414,10 +409,72 @@ impl creation::DraftReview {
 
 impl GuestReviewView for Mounted {
     fn render(&self, _: &Invocation) -> Result<Review, Error> {
-        match &self.0 {
-            ReviewKind::Inbox(pane) => Ok(pane.render()),
+        if let Some(active) = self.0.active() {
+            match active.render() {
+                Ok(mut review) => {
+                    // Line actions need the editor's explicit side and line number.
+                    review.toolbar.retain(|b| b.id != "add-line-comment");
+                    review.toolbar.insert(
+                        0,
+                        button(
+                            "inbox",
+                            tr("Back to merge requests", "返回列表"),
+                            Some("arrow-left"),
+                        ),
+                    );
+                    return Ok(review);
+                }
+                Err(Error::Stale) => self.0.leave_review(),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self.0.render())
+    }
+
+    fn handle(&self, event: Event, ctx: &Invocation) -> Result<(), Error> {
+        if matches!(event, Event::Other(_)) {
+            return Ok(());
+        }
+        if let Some(active) = self.0.active() {
+            if matches!(&event, Event::Tree(ViewEvent::Button(id)) if id == "inbox") {
+                self.0.leave_review();
+                return Ok(());
+            }
+            if let Event::Tree(ViewEvent::Activate(key)) = event {
+                let (diff, name) = active.diff(&key)?.map_err(Error::Failed)?;
+                return open_diff(
+                    &Target {
+                        row_key: key.clone(),
+                        comparison_key: key,
+                    },
+                    &diff,
+                    Some(&name),
+                );
+            }
+            return active.handle(event);
+        }
+        self.0.handle(event, ctx)
+    }
+
+    fn read_preview(&self, target: Target, _: &Invocation) -> Result<Preview, Error> {
+        if target.row_key != target.comparison_key {
+            return Err(Error::Stale);
+        }
+        let active = self.0.active().ok_or(Error::Stale)?;
+        let body = match active.diff(&target.row_key)? {
+            Ok((diff, _)) => PreviewBody::Diff(diff),
+            Err(e) => PreviewBody::Message(e),
+        };
+        Ok(Preview { target, body })
+    }
+}
+
+impl ReviewKind {
+    fn render(&self) -> Result<Review, Error> {
+        match self {
             ReviewKind::Detail(mount) => mount.render(),
             ReviewKind::Draft(draft) => {
+                let draft = draft.upgrade().ok_or(Error::Stale)?;
                 let draft = draft.borrow();
                 let mut review = Review {
                     rows: vec![],
@@ -431,54 +488,31 @@ impl GuestReviewView for Mounted {
         }
     }
 
-    fn handle(&self, event: Event, ctx: &Invocation) -> Result<(), Error> {
-        if matches!(event, Event::Other(_)) {
-            return Ok(());
-        }
-        match &self.0 {
-            ReviewKind::Inbox(pane) => pane.handle(event, ctx),
-            ReviewKind::Detail(mount) => mount.handle(event),
-            ReviewKind::Draft(draft) => {
-                let mut draft = draft.borrow_mut();
-                match event {
-                    Event::Tree(ViewEvent::Select(_)) => Ok(()),
-                    Event::Tree(ViewEvent::Activate(k)) => {
-                        let (diff, name) = draft.diff(&k).map_err(Error::Failed)?;
-                        open_diff(
-                            &Target {
-                                row_key: k.clone(),
-                                comparison_key: k,
-                            },
-                            &diff,
-                            Some(&name),
-                        )
-                    }
-                    event => file_event(&mut draft.files, event).map_err(Error::Failed),
+    fn handle(&self, event: Event) -> Result<(), Error> {
+        match self {
+            Self::Detail(mount) => mount.handle(event),
+            Self::Draft(draft) => {
+                if matches!(event, Event::Tree(ViewEvent::Select(_))) {
+                    return Ok(());
                 }
+                let draft = draft.upgrade().ok_or(Error::Stale)?;
+                file_event(&mut draft.borrow_mut().files, event).map_err(Error::Failed)
             }
         }
     }
 
-    fn read_preview(&self, target: Target, _: &Invocation) -> Result<Preview, Error> {
-        if target.row_key != target.comparison_key {
-            return Err(Error::Stale);
-        }
-        let result = match &self.0 {
-            ReviewKind::Inbox(_) => return Err(Error::Stale),
-            ReviewKind::Detail(mount) => mount.diff(&target.row_key)?,
-            ReviewKind::Draft(draft) => {
+    fn diff(&self, key: &str) -> Result<ResultOf<(FileDiff, String)>, Error> {
+        match self {
+            Self::Detail(mount) => mount.diff(key),
+            Self::Draft(draft) => {
+                let draft = draft.upgrade().ok_or(Error::Stale)?;
                 let mut draft = draft.borrow_mut();
-                if !draft.files.keys.contains(&target.row_key) {
+                if !draft.files.keys.iter().any(|k| k == key) {
                     return Err(Error::Stale);
                 }
-                draft.diff(&target.row_key)
+                Ok(draft.diff(key))
             }
-        };
-        let body = match result {
-            Ok((diff, _)) => PreviewBody::Diff(diff),
-            Err(e) => PreviewBody::Message(e),
-        };
-        Ok(Preview { target, body })
+        }
     }
 }
 

@@ -9,7 +9,8 @@ function iconButton(label, icon, click) {
   const control = button("", click, "icon-button");
   control.title = label;
   control.setAttribute("aria-label", label);
-  control.innerHTML = commitIcons[icon];
+  if (commitIcons[icon]) control.innerHTML = commitIcons[icon];
+  else control.append(iconNode(icon));
   return control;
 }
 

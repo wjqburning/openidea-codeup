@@ -9,21 +9,23 @@ use std::{collections::HashMap, rc::Weak};
 
 pub(crate) const TAB: &str = "mr-detail";
 struct Editor {
+    tab_key: String,
     api: Api,
     request: Mr,
     choices: creation::Session,
     review: Option<ReviewState>,
     commits: Option<Vec<Commit>>,
     revision: u32,
-    lists: HashMap<&'static str, Weak<RefCell<InboxResult>>>,
+    list: Weak<RefCell<InboxResult>>,
+    link: InboxLink,
 }
 type Session = Rc<RefCell<Editor>>;
 thread_local! {
     static EDITORS: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
 }
 
-pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -> ResultOf<()> {
-    let key = api.request_key(mr);
+pub(super) fn open(api: &Api, mr: &Mr, inbox: &InboxState, link: InboxLink) -> ResultOf<()> {
+    let key = format!("{}:{}", link.session, api.request_key(mr));
     let title = format!(
         "!{} · {}",
         mr.local_id,
@@ -38,7 +40,7 @@ pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
     EDITORS.with(|tabs| {
         let mut tabs = tabs.borrow_mut();
-        let editor = tabs.entry(key).or_insert_with(|| {
+        tabs.entry(key.clone()).or_insert_with(|| {
             let mut scoped = api.clone();
             scoped.repo = mr.target_project_id;
             Rc::new(RefCell::new(Editor {
@@ -48,10 +50,11 @@ pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -
                 review: None,
                 commits: None,
                 revision: 0,
-                lists: HashMap::new(),
+                tab_key: key,
+                list: Rc::downgrade(inbox),
+                link,
             }))
         });
-        editor.borrow_mut().lists.insert(view, Rc::downgrade(inbox));
     });
     Ok(())
 }
@@ -134,13 +137,11 @@ enum Action {
 impl Editor {
     fn sync_lists(&self) {
         let Some(review) = &self.review else { return };
-        for (view, list) in &self.lists {
-            if let Some(state) = list.upgrade()
-                && let Ok(Some(inbox)) = &mut *state.borrow_mut()
-            {
-                inbox.sync_detail(&self.api, &review.mr);
-                host::refresh_view(view);
-            }
+        if let Some(state) = self.list.upgrade()
+            && let Ok(Some(inbox)) = &mut *state.borrow_mut()
+        {
+            inbox.sync_detail(&self.api, &review.mr);
+            host::refresh_view(inbox::VIEW);
         }
     }
 
@@ -210,7 +211,6 @@ impl Editor {
             }
             Action::Compare { left, right } => r.compare(api, &left, &right)?,
             Action::Files { locate } => {
-                // The host locates only on mount. Explicit file clicks need a fresh mount.
                 if let Some(key) = locate {
                     if !r.files.keys.contains(&key) {
                         return Err("Unknown comparison".into());
@@ -366,6 +366,7 @@ impl Editor {
 pub(crate) fn handle(event: TabEvent) -> Result<(), openidea_plugin::Error> {
     if let Some(key) = event.tab_closed() {
         EDITORS.with(|tabs| tabs.borrow_mut().remove(&key));
+        host::refresh_view(inbox::VIEW);
     }
     if let Some(message) = event.tab_message() {
         let req: Request = serde_json::from_str(&message.text)
@@ -380,7 +381,15 @@ pub(crate) fn handle(event: TabEvent) -> Result<(), openidea_plugin::Error> {
                 )
                 .to_owned()
             })
-            .and_then(|editor| editor.borrow_mut().run(req));
+            .and_then(|editor| {
+                let mut editor = editor.borrow_mut();
+                let old = editor.revision;
+                let result = editor.run(req);
+                if editor.revision != old {
+                    host::refresh_view(inbox::VIEW);
+                }
+                result
+            });
         let reply = match result {
             Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
@@ -394,21 +403,25 @@ pub(super) struct Mount {
     editor: Weak<RefCell<Editor>>,
     revision: u32,
 }
-pub(super) fn mount(key: &str, revision: u32) -> Result<Mount, Error> {
+pub(super) fn mount(key: &str, revision: u32) -> Result<(Mount, InboxLink), Error> {
     let editor = EDITORS
         .with(|tabs| tabs.borrow().get(key).cloned())
         .ok_or(Error::Stale)?;
     if editor.borrow().revision != revision || revision == 0 {
         return Err(Error::Stale);
     }
-    Ok(Mount {
-        editor: Rc::downgrade(&editor),
-        revision,
-    })
+    let link = editor.borrow().link.clone();
+    Ok((
+        Mount {
+            editor: Rc::downgrade(&editor),
+            revision,
+        },
+        link,
+    ))
 }
 
 impl Mount {
-    fn with_review<T>(
+    pub(super) fn with_review<T>(
         &self,
         f: impl FnOnce(&mut ReviewState, &Api) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -455,25 +468,8 @@ impl Mount {
             Event::Tree(ViewEvent::Select(k)) => {
                 if matches!(r.mode, Mode::Comments(_)) {
                     r.selected_thread = Some(k);
-                    host::refresh_view(TAB);
+                    host::refresh_view(inbox::VIEW);
                 }
-                Ok(())
-            }
-            Event::Tree(ViewEvent::Activate(k)) => {
-                let (diff, name) = r.diff(api, &k).map_err(Error::Failed)?;
-                open_diff(
-                    &Target {
-                        row_key: k.clone(),
-                        comparison_key: k,
-                    },
-                    &diff,
-                    Some(&name),
-                )
-            }
-            Event::Tree(ViewEvent::Message(text)) => {
-                let comment = serde_json::from_str(&text)
-                    .map_err(|_| Error::Failed("Invalid line comment target".into()))?;
-                wrote = r.line_comment(api, comment).map_err(Error::Failed)?;
                 Ok(())
             }
             Event::Tree(ViewEvent::Button(id))
@@ -488,16 +484,25 @@ impl Mount {
             Event::Tree(ViewEvent::Button(_)) => Err(Error::Stale),
             event => r.navigate(event).map_err(Error::Failed),
         })?;
+        self.notify_write(wrote)
+    }
+
+    pub(super) fn line_comment(&self, target: LineComment) -> Result<(), Error> {
+        let wrote =
+            self.with_review(|r, api| r.line_comment(api, target).map_err(Error::Failed))?;
+        self.notify_write(wrote)
+    }
+
+    fn notify_write(&self, wrote: bool) -> Result<(), Error> {
         if wrote && let Some(editor) = self.editor.upgrade() {
             let editor = editor.borrow();
             editor.sync_lists();
             let review = editor.review.as_ref().ok_or(Error::Stale)?;
-            let key = editor.api.request_key(&editor.request);
             let event = json!({
                 "event": "discussionChanged", "revision": self.revision,
                 "comments": review.mr.total_comment_count, "unresolved": review.mr.un_resolved_comment_count
             });
-            if host::post_tab_message(TAB, &key, &event.to_string()).is_err() {
+            if host::post_tab_message(TAB, &editor.tab_key, &event.to_string()).is_err() {
                 host::notify(
                     NotificationLevel::Warning,
                     "Codeup",

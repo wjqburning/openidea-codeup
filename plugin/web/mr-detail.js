@@ -328,8 +328,8 @@ function renderChecks(report) {
 }
 
 async function show(name, args) {
-  const native = ["files", "comments", "unresolved", "commit"].includes(name);
-  const selected = name === "commit" ? "commits" : native ? "files" : name;
+  const hasReview = ["files", "comments", "unresolved", "commit"].includes(name);
+  const selected = name === "commit" ? "commits" : hasReview ? "files" : name;
   if (name === "commits" && !commits) {
     commits = await ask("commits");
     count("commit-count", commits.length);
@@ -345,7 +345,7 @@ async function show(name, args) {
     revision = (await ask(args ? "stepThread" : "comments", { unresolved: name === "unresolved", ...args })).revision;
     threadFilter = name;
   }
-  if (!native || name === "files") {
+  if (!hasReview || name === "files") {
     revision = (await ask("files", { locate: args?.initialComparisonKey })).revision;
   }
   page = name;
@@ -353,14 +353,13 @@ async function show(name, args) {
   $("side-tools").hidden = name !== "overview";
   actionVisibility(current, name);
   for (const tab of document.querySelectorAll("[data-page]")) tab.setAttribute("aria-selected", String(tab.dataset.page === selected));
-  for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== (native ? "changes" : name);
+  for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== (hasReview ? "changes" : name);
   const comparison = $("comparison");
   document.querySelector(".paths").prepend($("versions"));
   comparison.replaceChildren();
   if (name === "files") comparison.append($("versions"));
   if (name === "commit") comparison.append(button("← " + t("commitBack"), () => navigate("commits"), "link"));
-  // Hiding the panel keeps the host tree, selection and Diff scroll position mounted.
-  if (native) await openidea.tab.review($("native"), revision, args?.initialComparisonKey);
+  if (hasReview) await showReview($("review"), revision, args?.initialComparisonKey);
   if (name === "overview") void activity();
 }
 
@@ -446,7 +445,6 @@ async function start() {
   prepareActions();
   prepareLayout();
   actionMenu("discussion-filter");
-  prepareReviewMenus([...document.querySelectorAll(".action-menu")], [$("changes")]);
   $("previous").onclick = () => navigate(threadFilter, { backward: true });
   $("next").onclick = () => navigate(threadFilter, { backward: false });
   prepareActivityFilter("all");

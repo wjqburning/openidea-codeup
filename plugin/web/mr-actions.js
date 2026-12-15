@@ -131,7 +131,6 @@ function openChoices(anchor, options, choose) {
   anchor.setAttribute("aria-controls", menu.id);
   (dialog || document.body).append(menu);
 
-  // The native Diff paints above the web frame. Open above it without moving the slot.
   const pair = anchor.closest(".version-pair");
   const box = (pair || anchor).getBoundingClientRect();
   menu.style.width = (pair ? box.width : Math.max(box.width, menu.offsetWidth)) + "px";

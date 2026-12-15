@@ -1,0 +1,14 @@
+Codeup for OpenIDEA
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
+
+This product includes the selected expUI icons
+from https://github.com/l0ng-ai/openidea/tree/v0.1.60 (Apache License 2.0).
+The plugin adapts SVG markup and colors for inline use in themed WebViews.
+Individual icon credits appear in web/expui.js.
+
+This product includes software and icons developed by JetBrains s.r.o. and
+contributors as part of the IntelliJ Platform (https://github.com/JetBrains/intellij-community,
+https://github.com/JetBrains/intellij-plugins), licensed under the Apache License 2.0.
+Copyright 2000-2026 JetBrains s.r.o. and contributors.

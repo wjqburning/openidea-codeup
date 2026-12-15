@@ -45,13 +45,13 @@ fn wire() -> (MockHost, Api) {
     (host, api)
 }
 #[test]
-fn open_command_reveals_the_group_without_selecting_a_scope() {
+fn open_command_reveals_the_native_tool_window() {
     use openidea_plugin::Plugin;
     let host = MockHost::install();
     super::Codeup
         .run_command("open", &host.invocation(), None)
         .unwrap();
-    assert_eq!(host.revealed_views(), ["group:codeup"]);
+    assert_eq!(host.revealed_views(), ["codeup"]);
 }
 
 #[test]
@@ -59,10 +59,7 @@ fn saved_status_is_scoped_to_the_account_organization_and_repository() {
     use super::inbox::RequestList;
     let (_host, mut api) = wire();
     let mut list = RequestList::restore(&api, Filter::All).unwrap();
-    let closed = list
-        .choose(&api, "openidea.choice.off.closed")
-        .unwrap()
-        .unwrap();
+    let closed = list.choose(&api, "state.closed").unwrap().unwrap();
     list.apply(&api, closed.clone()).unwrap();
     let initial = (api.org.clone(), api.uid.clone(), api.repo);
     for (org, uid, repo) in [
@@ -108,10 +105,7 @@ fn inbox_restores_only_successful_status_changes_for_the_same_scope() {
     let (host, api) = wire();
     let mut mine = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(mine.query, ListQuery::opened(Filter::Mine));
-    let merged = mine
-        .choose(&api, "openidea.choice.off.merged")
-        .unwrap()
-        .unwrap();
+    let merged = mine.choose(&api, "state.merged").unwrap().unwrap();
     mine.apply(&api, merged.clone()).unwrap();
     let mut reopened = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(reopened.query, merged);
@@ -2003,11 +1997,11 @@ fn member_filter_searches_the_organization_and_keeps_repository_choices() {
         ("reviewer", "Lin", "sam"),
         ("reviewer", "Sam", "sam"),
     ] {
-        host.answer_next_prompt(Some(&["openidea.search"]));
+        host.answer_next_prompt(Some(&["search"]));
         host.answer_next_prompt(Some(&[search]));
         host.answer_next_prompt(Some(&[&format!("member:{user}")]));
         let q = list
-            .choose(&api, &format!("openidea.filter.{field}"))
+            .choose(&api, &format!("filter.{field}"))
             .unwrap()
             .unwrap();
         let selected = if field == "author" {
@@ -2017,14 +2011,10 @@ fn member_filter_searches_the_organization_and_keeps_repository_choices() {
         };
         assert_eq!(selected[0].id, user);
     }
-    host.answer_next_prompt(Some(&["openidea.search"]));
+    host.answer_next_prompt(Some(&["search"]));
     host.answer_next_prompt(Some(&["Lin"]));
     host.answer_next_prompt(None);
-    assert!(
-        list.choose(&api, "openidea.filter.author")
-            .unwrap()
-            .is_none()
-    );
+    assert!(list.choose(&api, "filter.author").unwrap().is_none());
 }
 
 #[test]
@@ -2033,10 +2023,7 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
     let (host, api) = wire();
     let list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
     host.answer_next_prompt(Some(&["member:lin", "member:sam"]));
-    let q = list
-        .choose(&api, "openidea.filter.author")
-        .unwrap()
-        .unwrap();
+    let q = list.choose(&api, "filter.author").unwrap().unwrap();
     assert_eq!(q.authors.len(), 2);
     let list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.rows.len(), 2);
@@ -2046,17 +2033,14 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
             .any(|r| r.url.contains("authorIds=lin,sam"))
     );
     host.answer_next_prompt(Some(&["tag:#006AD4:bug", "tag:#2FA6A4:improvement"]));
-    let q = list.choose(&api, "openidea.filter.label").unwrap().unwrap();
+    let q = list.choose(&api, "filter.label").unwrap().unwrap();
     assert_eq!(q.labels.len(), 2);
     let list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.rows.len(), 1);
-    host.answer_next_prompt(Some(&["openidea.checked.tag:#006AD4:bug"]));
-    let q = list.choose(&api, "openidea.filter.label").unwrap().unwrap();
+    host.answer_next_prompt(Some(&["tag:#006AD4:bug"]));
+    let q = list.choose(&api, "filter.label").unwrap().unwrap();
     assert_eq!(q.labels.len(), 1);
-    let q = list
-        .choose(&api, "openidea.choice.off.closed")
-        .unwrap()
-        .unwrap();
+    let q = list.choose(&api, "state.closed").unwrap().unwrap();
     let list = RequestList::fetch(&api, q).unwrap();
     assert!(!list.fields().iter().any(|f| f.0 == "kinds"));
 }
@@ -2069,7 +2053,7 @@ fn inbox_type_all_clears_only_the_type_and_keeps_the_current_scope() {
     query.target = Some("main".into());
     query.search = "金额".into();
     let list = RequestList::fetch(&api, query.clone()).unwrap();
-    let action = "openidea.filter.kinds";
+    let action = "filter.kinds";
     let caption = |list: &RequestList| {
         list.controls()
             .into_iter()
@@ -2078,24 +2062,18 @@ fn inbox_type_all_clears_only_the_type_and_keeps_the_current_scope() {
             .1
     };
     assert_eq!(caption(&list), "Type: All");
-    host.answer_next_prompt(Some(&["openidea.checked.openidea.option.all"]));
+    host.answer_next_prompt(Some(&["all"]));
     assert!(list.choose(&api, action).unwrap().is_none());
 
     for (key, label) in [("UNDER_DEV", "Draft (WIP)"), ("UNDER_REVIEW", "In review")] {
-        host.answer_next_prompt(Some(&[
-            "openidea.checked.openidea.option.all",
-            &format!("openidea.option.{key}"),
-        ]));
+        host.answer_next_prompt(Some(&["all", key]));
         let selected = list.choose(&api, action).unwrap().unwrap();
         assert_eq!(selected.kinds, [key]);
         let filtered = RequestList::fetch(&api, selected).unwrap();
         assert_eq!(caption(&filtered), format!("Type: {label}"));
         host.answer_next_prompt(None);
         assert!(filtered.choose(&api, action).unwrap().is_none());
-        host.answer_next_prompt(Some(&[
-            "openidea.option.all",
-            &format!("openidea.checked.openidea.option.{key}"),
-        ]));
+        host.answer_next_prompt(Some(&["all", key]));
         assert_eq!(filtered.choose(&api, action).unwrap(), Some(query.clone()));
     }
 }
@@ -2108,35 +2086,25 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert_eq!(list.rows.len(), 2);
     let ids = |list: &RequestList| list.controls().into_iter().map(|v| v.0).collect::<Vec<_>>();
     let defaults = [
-        "openidea.choice.on.opened",
-        "openidea.choice.off.merged",
-        "openidea.choice.off.closed",
-        "openidea.choice.off.all",
-        "openidea.filter.author",
-        "openidea.filter.reviewer",
-        "openidea.filter.kinds",
-        "openidea.filter.target",
-        "openidea.filter.label",
+        "state.opened",
+        "state.merged",
+        "state.closed",
+        "state.all",
+        "filter.author",
+        "filter.reviewer",
+        "filter.kinds",
+        "filter.target",
+        "filter.label",
     ];
     assert_eq!(ids(&list), defaults);
-    assert!(
-        list.choose(&api, "openidea.choice.on.opened")
-            .unwrap()
-            .is_none()
-    );
+    assert!(list.controls()[0].1.starts_with("✓ "));
+    assert!(list.choose(&api, "state.opened").unwrap().is_none());
     host.answer_next_prompt(None);
-    assert!(
-        list.choose(&api, "openidea.filter.kinds")
-            .unwrap()
-            .is_none()
-    );
+    assert!(list.choose(&api, "filter.kinds").unwrap().is_none());
     for (field, keys) in [
         ("author", vec!["member:lin"]),
         ("reviewer", vec!["member:me"]),
-        (
-            "kinds",
-            vec!["openidea.option.UNDER_DEV", "openidea.option.UNDER_REVIEW"],
-        ),
+        ("kinds", vec!["UNDER_DEV", "UNDER_REVIEW"]),
         ("target", vec!["branch:main"]),
         ("label", vec!["tag:#006AD4:bug"]),
         ("search", vec![" 金额 "]),
@@ -2144,7 +2112,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         let action = if field == "search" {
             field.to_string()
         } else {
-            format!("openidea.filter.{field}")
+            format!("filter.{field}")
         };
         host.answer_next_prompt(Some(&keys));
         let changed = list.choose(&api, &action).unwrap();
@@ -2164,15 +2132,15 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(
         list.controls()
             .iter()
-            .any(|v| v.0 == "openidea.filter.target" && v.1.ends_with("main"))
+            .any(|v| v.0 == "filter.target" && v.1.ends_with("main"))
     );
-    host.answer_next_prompt(Some(&["openidea.option.UNDER_REVIEW"]));
-    let filtered = list.choose(&api, "openidea.filter.kinds").unwrap().unwrap();
+    host.answer_next_prompt(Some(&["UNDER_REVIEW"]));
+    let filtered = list.choose(&api, "filter.kinds").unwrap().unwrap();
     assert_eq!(filtered.kinds, ["UNDER_REVIEW"]);
     list = RequestList::fetch(&api, filtered).unwrap();
     host.answer_next_prompt(Some(&[]));
     assert!(
-        list.choose(&api, "openidea.filter.kinds")
+        list.choose(&api, "filter.kinds")
             .unwrap()
             .unwrap()
             .kinds
@@ -2183,7 +2151,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(
         list.controls()
             .iter()
-            .any(|(id, label, _)| id == "openidea.filter.reviewer" && label.ends_with("Alex"))
+            .any(|(id, label, _)| id == "filter.reviewer" && label.ends_with("Alex"))
     );
     assert_eq!(list.query.labels[0].id, "bug");
     assert_eq!(list.query.search, "金额");
@@ -2201,15 +2169,8 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
             .any(|r| r.url.ends_with("/42/labels"))
     );
     host.answer_next_prompt(None);
-    assert!(
-        list.choose(&api, "openidea.filter.target")
-            .unwrap()
-            .is_none()
-    );
-    let q = list
-        .choose(&api, "openidea.choice.off.merged")
-        .unwrap()
-        .unwrap();
+    assert!(list.choose(&api, "filter.target").unwrap().is_none());
+    let q = list.choose(&api, "state.merged").unwrap().unwrap();
     assert!(q.kinds.is_empty());
     assert_eq!(q.labels, list.query.labels);
     let mut changed = list.rows[0].clone();
@@ -2222,16 +2183,9 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         ListQuery::opened(Filter::All)
     );
     let mine = RequestList::fetch(&api, ListQuery::opened(Filter::Mine)).unwrap();
-    assert!(
-        mine.choose(&api, "openidea.filter.author")
-            .unwrap()
-            .is_none()
-    );
+    assert!(mine.choose(&api, "filter.author").unwrap().is_none());
     assert!(!mine.fields().iter().any(|v| v.0 == "author"));
-    let q = mine
-        .choose(&api, "openidea.choice.off.merged")
-        .unwrap()
-        .unwrap();
+    let q = mine.choose(&api, "state.merged").unwrap().unwrap();
     let mine = RequestList::fetch(&api, q).unwrap();
     assert_eq!(mine.rows[0].local_id, 39);
     assert_eq!(
@@ -2242,24 +2196,14 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert_eq!(
         ids(&pending)
             .iter()
-            .filter(|id| id.starts_with("openidea.choice."))
+            .filter(|id| id.starts_with("state."))
             .count(),
         1
     );
-    assert_eq!(ids(&pending)[0], "openidea.choice.on.opened");
+    assert_eq!(ids(&pending)[0], "state.opened");
     assert!(!pending.controls()[0].2);
-    assert!(
-        pending
-            .choose(&api, "openidea.choice.off.merged")
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        pending
-            .choose(&api, "openidea.filter.reviewer")
-            .unwrap()
-            .is_none()
-    );
+    assert!(pending.choose(&api, "state.merged").unwrap().is_none());
+    assert!(pending.choose(&api, "filter.reviewer").unwrap().is_none());
     assert!(pending.fields().iter().any(|v| v.0 == "label"));
     assert!(!pending.fields().iter().any(|v| v.0 == "reviewer"));
 }

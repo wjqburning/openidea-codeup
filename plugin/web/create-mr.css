@@ -676,7 +676,7 @@ main:has(:is(#files, #commit):not([hidden])) {
 }
 #commit .commit-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-block: 6px; }
 #files, #commit { display: flex; flex-direction: column; }
-#creation .native-review { flex: 1; min-height: 0; margin-inline: calc(-1 * var(--gutter)); }
+#creation .review-pane { flex: 1; min-height: 0; margin-inline: calc(-1 * var(--gutter)); }
 main:has(:is(#files, #commit):not([hidden])) #branches .picker-results { max-height: min(240px, 30vh); }
 
 @media (max-width: 900px) {

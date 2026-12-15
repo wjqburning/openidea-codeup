@@ -781,52 +781,72 @@ fn bounded(s: &str, bytes: usize) -> &str {
 #[cfg(target_arch = "wasm32")]
 mod editor {
     use super::*;
+    use crate::view::InboxLink;
     use openidea_plugin::{
         Error, Invocation, host,
         views::{ViewEvent, WebTab},
     };
-    use std::cell::{Cell, RefCell};
+    use std::{
+        cell::RefCell,
+        rc::{Rc, Weak},
+    };
 
     pub(crate) const TAB: &str = "create-mr";
     use openidea_plugin::change_review::Error as ReviewError;
-    pub(crate) fn tab_review(key: &str, revision: u32) -> Result<DraftReview, ReviewError> {
+    type DraftState = RefCell<DraftReview>;
+    pub(crate) fn tab_review(
+        key: &str,
+        revision: u32,
+    ) -> Result<(Weak<DraftState>, InboxLink), ReviewError> {
         EDITORS.with(|editors| {
-            editors
-                .borrow()
-                .get(key)
-                .ok_or(ReviewError::Stale)?
-                .session
-                .review(revision)
-                .map_err(ReviewError::Failed)
+            let mut editors = editors.borrow_mut();
+            let editor = editors.get_mut(key).ok_or(ReviewError::Stale)?;
+            if revision == 0
+                || (revision != editor.session.comparison_id
+                    && editor
+                        .session
+                        .commit
+                        .as_ref()
+                        .is_none_or(|c| c.revision != revision))
+            {
+                return Err(ReviewError::Stale);
+            }
+            if editor
+                .preview
+                .as_ref()
+                .is_none_or(|(id, _)| *id != revision)
+            {
+                let draft = editor
+                    .session
+                    .review(revision)
+                    .map_err(ReviewError::Failed)?;
+                editor.preview = Some((revision, Rc::new(RefCell::new(draft))));
+            }
+            let (_, draft) = editor.preview.as_ref().ok_or(ReviewError::Stale)?;
+            Ok((Rc::downgrade(draft), editor.link.clone()))
         })
     }
     type OpenCreated = Box<dyn FnOnce(Mr) -> Result<(), Error>>;
 
     struct Editor {
         session: Session,
+        preview: Option<(u32, Rc<DraftState>)>,
+        link: InboxLink,
         open_created: Option<OpenCreated>,
     }
 
     thread_local! {
-        static NEXT_KEY: Cell<u64> = const { Cell::new(0) };
         static EDITORS: RefCell<HashMap<String, Editor>> = RefCell::new(HashMap::new());
     }
 
-    pub(crate) fn new_key() -> String {
-        NEXT_KEY.with(|next| {
-            let id = next.get();
-            next.set(id + 1);
-            format!("new-mr-{id}")
-        })
-    }
-
     pub(crate) fn open(
-        key: &str,
         api: &Api,
+        link: InboxLink,
         open_created: impl FnOnce(Mr) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
         let repo = api.repo;
-        let mut tab = WebTab::new(TAB, key, tr("New merge request", "新建合并请求"));
+        let key = format!("new-mr-{}", link.session);
+        let mut tab = WebTab::new(TAB, &key, tr("New merge request", "新建合并请求"));
         tab.params = Some(
             json!({
                 "repository": repo.to_string(),
@@ -837,13 +857,12 @@ mod editor {
         );
         host::open_web_tab(&tab)?;
         EDITORS.with(|editors| {
-            editors
-                .borrow_mut()
-                .entry(key.to_owned())
-                .or_insert_with(|| Editor {
-                    session: Session::new(api.clone()),
-                    open_created: Some(Box::new(open_created)),
-                });
+            editors.borrow_mut().entry(key).or_insert_with(|| Editor {
+                link,
+                preview: None,
+                session: Session::new(api.clone()),
+                open_created: Some(Box::new(open_created)),
+            });
         });
         Ok(())
     }
@@ -858,6 +877,7 @@ mod editor {
     pub(crate) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         if let Some(key) = event.tab_closed() {
             EDITORS.with(|editors| editors.borrow_mut().remove(&key));
+            host::refresh_view(crate::view::inbox::VIEW);
         }
         if let Some(message) = event.tab_message() {
             let request: Request = serde_json::from_str(&message.text)
@@ -873,7 +893,11 @@ mod editor {
                         | Action::RetryLabels
                         | Action::OpenCreated
                 );
+                let revision = editor.session.last_revision;
                 let result = editor.session.handle_in(request.action, Some(ctx));
+                if revision != editor.session.last_revision && editor.preview.take().is_some() {
+                    host::refresh_view(crate::view::inbox::VIEW);
+                }
                 let ready = should_open
                     && editor.session.created.is_some()
                     && (explicit_open
@@ -906,4 +930,4 @@ mod editor {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use editor::{TAB, handle, new_key, open, tab_review};
+pub(crate) use editor::{TAB, handle, open, tab_review};

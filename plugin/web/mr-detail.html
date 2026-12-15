@@ -6,6 +6,10 @@
   <title>Merge request</title>
   <link rel="stylesheet" href="create-mr.css">
   <link rel="stylesheet" href="mr-detail.css">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="expui.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="review.js"></script>
   <script defer src="mr-common.js"></script>
   <script defer src="creation-pickers.js"></script>
   <script defer src="comparison-preview.js"></script>
@@ -133,7 +137,7 @@
   <section id="checks" class="panel" hidden><div id="report"></div></section>
   <section id="changes" class="panel" hidden>
     <div id="comparison"></div>
-    <div id="native" class="native-review"></div>
+    <div id="review" class="review-pane"></div>
   </section>
   <dialog id="operation" aria-labelledby="operation-heading">
     <form>

@@ -4,9 +4,9 @@
 
 > [!WARNING]
 > **目前是开发预览版，尚未达到正式发布或上架插件市场的条件。**
-> 官方 OpenIDEA v0.1.59 仍缺少合并请求列表和内嵌原生 Diff 所需的宿主接口。
-> 开发体验请用[我们维护的 OpenIDEA 分支 `codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration)。
-> 插件已使用 [#9620](https://github.com/l0ng-ai/openidea/pull/9620) 合入的官方 SDK。[在 Web Tab 中内嵌原生评审](https://github.com/l0ng-ai/openidea/issues/10234) 仍依赖集成分支。
+> 请使用包含 [#9620](https://github.com/l0ng-ai/openidea/pull/9620) 的官方 OpenIDEA 源码构建宿主和 CLI，插件 API 需为 1.24。
+> 在「文件改动」中点击「原生评审」，即可在 Codeup 工具窗口查看原生文件树和 Diff，点返回箭头恢复列表。
+> 页内对比和行评由插件提供。Web Tab 内嵌原生评审的进展见 [#10234](https://github.com/l0ng-ai/openidea/issues/10234)。
 
 在 OpenIDEA 里创建和评审阿里云云效 Codeup 合并请求（MR）。左侧保留列表和筛选条件，每个 MR 在独立标签页打开，可以切换版本、查看讨论和检查结果。
 

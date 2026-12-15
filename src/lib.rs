@@ -7,6 +7,7 @@ mod auth;
 mod conflict;
 mod creation;
 mod detail;
+mod diff;
 mod discussion;
 mod filters;
 mod inbox;
@@ -36,7 +37,7 @@ impl Plugin for Codeup {
         if id != "open" {
             return Err(Error::NotFound(id.to_owned()));
         }
-        host::reveal_view("group:codeup")?;
+        host::reveal_view("codeup")?;
         Ok(None)
     }
 }
