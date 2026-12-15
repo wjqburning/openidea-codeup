@@ -1,0 +1,29 @@
+body { display: flex; flex-direction: column; height: 100dvh; }
+#inbox-bar, #states, #filters, #tools, .inbox-buttons { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+#inbox-bar, #states:not(:empty), #filters:not(:empty) { padding: 5px 8px; border-bottom: 1px solid var(--border); }
+#inbox-bar, .inbox-buttons { justify-content: space-between; }
+#inbox-bar button, #states button, #requests button, .inbox-choices button { background: transparent; border: 0; }
+#scope { font-weight: 600; }
+#scope svg, #filters svg { color: var(--muted); margin-inline-start: 4px; }
+#requests svg { color: var(--muted); margin-inline-end: 6px; }
+.inbox-choices [data-icon="check"] { margin-inline-end: 4px; }
+#tools { gap: 0; flex-wrap: nowrap; }
+#tools button:not(.icon-button), #states button, #filters button, #requests button { min-height: var(--small-control); color: inherit; padding: 0 6px; }
+#filters button, #requests button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#requests { flex: 1; min-height: 0; padding: 5px; overflow: auto; }
+#requests > * { display: block; text-align: left; width: 100%; }
+#requests span, #summary, .inbox-choices small { color: var(--muted); }
+#requests .inbox-more { text-align: center; color: var(--link); }
+#requests p, #summary, #error:not(:empty) { padding: 5px 8px; overflow-wrap: anywhere; }
+#summary:not(:empty) { border-top: 1px solid var(--border); font-size: .93em; }
+#error, #requests .inbox-error, .inbox-warning { color: var(--danger); }
+#options { position: fixed; display: flex; flex-direction: column; gap: 5px; max-height: min(380px, 80vh); width: min(295px, 96vw); background: var(--surface); box-shadow: var(--popup-shadow); padding: 6px; border: 1px solid var(--control-edge); border-radius: var(--toolbar-radius); }
+#options.compact { width: min(195px, 96vw); }
+.inbox-choices { min-height: 0; overflow: auto; }
+.inbox-choices button { width: 100%; display: block; padding: 2px 7px; min-height: var(--picker-row); text-align: left; overflow-wrap: anywhere; }
+.inbox-choices small { display: block; margin-inline-start: 20px; }
+.inbox-buttons button { min-height: var(--small-control); }
+body button:enabled:hover { background: var(--toolbar-hover); }
+body button[aria-pressed=true], body button[aria-pressed=true]:hover { background: var(--selection) !important; }
+body[aria-busy=true] { cursor: progress; }
+body[aria-busy=true] button { pointer-events: none; }

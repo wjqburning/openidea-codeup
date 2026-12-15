@@ -24,7 +24,8 @@ function showItem(list, row, relation) {
   const details = [row.space?.name, row.assignedTo?.name].filter(Boolean).join(" · ");
   if (details) item.append(node("small", "muted", details));
   if (current.active) {
-    const unlink = button("×", () => confirmItem(row, relation), "icon-button");
+    const unlink = button("", () => confirmItem(row, relation), "icon-button");
+    unlink.append(iconNode("close"));
     unlink.title = t("unlinkItem");
     unlink.setAttribute("aria-label", unlink.title + " · " + itemTitle(row));
     item.append(unlink);

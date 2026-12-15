@@ -91,10 +91,11 @@ impl Discussion {
         self.focused = Some(threads[index].key.clone());
         self.focused.clone()
     }
-    pub fn find(&self, key: &str) -> Option<(usize, usize)> {
+    // A global or outdated thread still belongs to a group even without a file.
+    pub fn thread(&self, key: &str) -> Option<(usize, &Thread)> {
         self.groups
             .values()
             .enumerate()
-            .find_map(|(g, threads)| threads.iter().find(|t| t.key == key)?.file.map(|i| (g, i)))
+            .find_map(|(group, threads)| threads.iter().find(|t| t.key == key).map(|t| (group, t)))
     }
 }

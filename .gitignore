@@ -1,5 +1,6 @@
 /target/
 /plugin/dist/
+/plugin/LICENSE
 /.codegraph/
 .DS_Store
 .env*

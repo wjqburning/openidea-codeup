@@ -1,8 +1,10 @@
 id = "wjqburning.codeup"
 name = "Codeup"
-version = "0.1.40"
+icon = "web/codeup.svg"
+icon-dark = "web/codeup_dark.svg"
+version = "0.1.42"
 license = "Apache-2.0"
-description = "Review Alibaba Cloud Codeup merge requests with native diffs and discussion actions."
+description = "Review Alibaba Cloud Codeup merge requests with embedded diffs and discussion actions."
 engines.openidea = "^1.23"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:*"]
@@ -45,33 +47,11 @@ title = "Codeup: Merge Requests"
 category = "Codeup"
 
 [[contributes.views]]
-id = "codeup-mine"
-title = "Codeup"
-tabTitle = "Created by me"
-reviewScopes = true
-icon = "branch"
-location = "left"
-group = "codeup"
-review = true
-reviewInEditor = true
-
-[[contributes.views]]
-id = "codeup-pending"
-title = "Needs my review"
-icon = "branch"
-location = "left"
-group = "codeup"
-review = true
-reviewInEditor = true
-
-[[contributes.views]]
 id = "codeup"
-title = "All merge requests"
-icon = "branch"
+title = "Codeup"
+icon = "toolwindow-pull-requests"
 location = "left"
-group = "codeup"
-review = true
-reviewInEditor = true
+web = "web/inbox.html"
 
 [[contributes.menus]]
 menu = "tools"
@@ -80,17 +60,15 @@ command = "open"
 [[contributes.webTabs]]
 id = "create-mr"
 title = "New merge request"
-icon = "branch"
+icon = "toolwindow-pull-requests"
 web = "web/create-mr.html"
-review = true
 keepAlive = true
 restorable = false
 
 [[contributes.webTabs]]
 id = "mr-detail"
 title = "Merge request"
-icon = "branch"
+icon = "toolwindow-pull-requests"
 web = "web/mr-detail.html"
-review = true
 keepAlive = true
 restorable = false

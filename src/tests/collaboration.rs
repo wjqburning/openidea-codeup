@@ -54,28 +54,31 @@ fn search_references_stay_in_the_current_repository() {
 fn review_only_publishes_selected_unchanged_personal_drafts() {
     let (host, api) = wire();
     let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
-    host.on_fetch(|req|{
-        let body:Value=serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
-        assert_eq!(req.method,"POST");
-        if req.url.ends_with("/comments/list"){
-            assert_eq!(body["state"],"DRAFT");
-            let mine=json!({"name":"Alex","userId":"me"});
-            let rows=if body["comment_type"]=="INLINE_COMMENT"{
+    with_current_user(&host, |req| {
+        let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+        assert_eq!(req.method, "POST");
+        if req.url.ends_with("/comments/list") {
+            assert_eq!(body["state"], "DRAFT");
+            let mine = json!({"name":"Alex","userId":"me"});
+            let rows = if body["comment_type"] == "INLINE_COMMENT" {
                 json!([{"state":"DRAFT","comment_biz_id":"a","author":mine,"content":"Line","filePath":"x.rs","line_number":5}])
-            }else{
+            } else {
                 json!([{"state":"DRAFT","comment_biz_id":"b","author":mine,"content":"Review"},
                     {"state":"DRAFT","comment_biz_id":"c","author":{"name":"Sam","userId":"sam"},"content":"Foreign"},
                     {"state":"OPENED","comment_biz_id":"d","author":mine,"content":"Public"}])
             };
             return Ok(response(rows));
         }
-        if req.url.ends_with("/comments"){
-            assert_eq!(body["draft"],true);
-            assert_eq!(body["file_path"],"x.rs");
-            return Ok(response(json!({"comment_biz_id":"a"})))
+        if req.url.ends_with("/comments") {
+            assert_eq!(body["draft"], true);
+            assert_eq!(body["file_path"], "x.rs");
+            return Ok(response(json!({"comment_biz_id":"a"})));
         }
         assert!(req.url.ends_with("/review"));
-        assert_eq!(body,json!({"reviewOpinion":"PASS","reviewComment":"OK","submitDraftCommentIds":["a"]}));
+        assert_eq!(
+            body,
+            json!({"reviewOpinion":"PASS","reviewComment":"OK","submitDraftCommentIds":["a"]})
+        );
         Ok(response(json!(true)))
     });
     api.post_comment(
@@ -117,7 +120,7 @@ fn review_only_publishes_selected_unchanged_personal_drafts() {
 fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
     let (host, api) = wire();
     let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
-    host.on_fetch(|req| {
+    with_current_user(&host, |req| {
         if req.url.ends_with("/comments/list") {
             let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
             if body["resolved"] != true || body["comment_type"] != "GLOBAL_COMMENT" {
@@ -182,7 +185,7 @@ fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
             .count(),
         3
     );
-    host.on_fetch(|_| Ok(response(Value::Null)));
+    with_current_user(&host, |_| Ok(response(Value::Null)));
     assert!(api.set_resolved(&mr, "root", "Question", false).is_err());
 }
 
@@ -195,14 +198,21 @@ fn unlink_requires_the_same_work_item_repository_and_mr() {
     let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
     let mut choices = crate::creation::Session::new(api.clone());
     choices.work_items.insert("item".into());
-    host.on_fetch(|req|{
-        if req.method=="DELETE"{
+    with_current_user(&host, |req| {
+        if req.method == "DELETE" {
             assert!(req.url.ends_with("/workitems/item/extRelationRecords/link"));
             assert!(req.body.is_none());
-            return Ok(response(json!(true)))
+            return Ok(response(json!(true)));
         }
-        if req.url.ends_with("/42"){return Ok(response(sample::response("/changeRequests/42",None).unwrap()))}
-        assert!(req.url.ends_with("/workitems/item/extRelationRecords?category=codeupMergeRequest"));
+        if req.url.ends_with("/42") {
+            return Ok(response(
+                sample::response("/changeRequests/42", None).unwrap(),
+            ));
+        }
+        assert!(
+            req.url
+                .ends_with("/workitems/item/extRelationRecords?category=codeupMergeRequest")
+        );
         Ok(response(json!([
             {"projectId":"8","businessId":"42","category":"codeupMergeRequest","relationRecordId":"other"},
             {"projectId":"7","businessId":"42","category":"codeupMergeRequest","relationRecordId":"link"}

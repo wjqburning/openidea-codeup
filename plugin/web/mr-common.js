@@ -19,42 +19,20 @@ const button = (label, onClick, className) => {
 
 let sequence = 0;
 const pending = new Map();
-function request(action, payload) {
+function request(action, payload, extraWaitMs = 0) {
+  const id = ++sequence;
+  let timeout;
   return new Promise((resolve, reject) => {
-    const id = ++sequence;
-    // Allow the host’s 60-second background task to finish and send its reply.
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(t("timeout")));
-    }, 65_000);
+    timeout = setTimeout(() => reject(new Error(t("timeout"))), 65_000 + extraWaitMs);
     pending.set(id, ({ data, error }) => {
-      clearTimeout(timeout);
       if (error) reject(new Error(error));
       else resolve(data);
     });
     openidea.postMessage(JSON.stringify({ ...payload, id, action }));
+  }).finally(() => {
+    clearTimeout(timeout);
+    pending.delete(id);
   });
-}
-
-// A native review is above the web frame. Reserve just the overlapping menu area.
-function prepareReviewMenus(menus, panels) {
-  function fit() {
-    const panel = panels.find(p => !p.hidden);
-    if (!panel) return;
-    const menu = menus.find(m => !m.hidden && !m.closest("details:not([open])") && m.getClientRects().length);
-    const slot = panel.querySelector(".native-review");
-    if (!slot) return;
-    if (!menu) {
-      slot.style.marginTop = "";
-      return;
-    }
-    const top = slot.getBoundingClientRect().top - parseFloat(getComputedStyle(slot).marginTop);
-    slot.style.marginTop = Math.max(0, Math.ceil(menu.getBoundingClientRect().bottom + 6 - top)) + "px";
-  }
-  const observer = new ResizeObserver(fit);
-  for (const el of [...menus, ...panels]) observer.observe(el);
-  window.addEventListener("resize", fit);
-  return fit;
 }
 
 function authorAvatar(name, count = 2) {
@@ -67,27 +45,32 @@ function authorAvatar(name, count = 2) {
   return avatar;
 }
 
-let sample;
+function setLocale(locale) {
+  language = locale?.startsWith("zh") ? 1 : 0;
+  document.documentElement.lang = language ? "zh-CN" : "en";
+}
+
 async function initTab(onEvent) {
   const { params } = await openidea.tab.get();
-  const scope = JSON.parse(params);
-  sample = scope.sample;
-  language = scope.locale?.startsWith("zh") ? 1 : 0;
-  document.documentElement.lang = language ? "zh-CN" : "en";
+  setLocale(JSON.parse(params).locale);
+  listenForReplies(onEvent);
+}
+
+function listenForReplies(onEvent) {
   openidea.onMessage((text) => {
     const message = JSON.parse(text);
     if (message.event) return onEvent?.(message);
-    const resolve = pending.get(message.id);
-    if (resolve) {
-      pending.delete(message.id);
-      resolve(message);
-    }
+    pending.get(message.id)?.(message);
   });
-
-  return scope;
 }
 
-const editorStrings = {
+const mrStrings = {
+  info: ["Basic information", "基础信息"],
+  web: ["Open in Codeup", "在云效打开"],
+  reviewers: ["Reviewers", "评审人"],
+  labels: ["Labels", "类标"],
+  retry: ["Retry", "重试"],
+  timeout: ["OpenIDEA did not return a response.", "OpenIDEA 未返回响应。"],
   copySha: ["Copy commit SHA", "复制提交 SHA"],
   copied: ["Copied", "已复制"],
   copyDenied: ["Select and copy the SHA manually, or allow clipboard access in plugin settings.", "可手动复制完整 SHA，或在插件设置中允许写入剪贴板。"],
@@ -121,10 +104,7 @@ function dateText(value) {
 function markdownControls(editor, preview, send, emptyText) {
   const controls = editor.closest(".description-editor").querySelector(".description-controls");
   controls.innerHTML = `
-    <button type="button" class="preview-toggle" aria-pressed="false">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8Q8 -2 15 8Q8 18 1 8Z"/><circle cx="8" cy="8" r="2"/></svg>
-
-    </button>
+    <button type="button" class="preview-toggle" aria-pressed="false">${expui.get("eye")}</button>
     <div class="formatting" role="group" aria-label="Markdown formatting">
       <button type="button" data-format="bold"><b>B</b></button>
       <button type="button" data-format="italic"><i>I</i></button>

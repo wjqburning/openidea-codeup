@@ -80,7 +80,8 @@ impl RequestList {
             page: 0,
             previous: None,
         };
-        let _task = api.task(tr("Load merge requests", "加载合并请求"));
+        // Keep the host task open across all pages and count requests for the longer I/O budget.
+        let _task = host::begin_task(tr("Load merge requests", "加载合并请求"), false);
         list.append_page(api)?;
         if let Err(error) = list.fill_counts(api) {
             // Status badges are independent of a successful list request.
@@ -101,9 +102,11 @@ impl RequestList {
     }
 
     pub fn update_row(&mut self, mut detail: Mr, uid: &str) {
-        let Some(index) = self.rows.iter().position(|mr| {
-            mr.target_project_id == detail.target_project_id && mr.local_id == detail.local_id
-        }) else {
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|mr| mr.identity() == detail.identity())
+        else {
             return;
         };
         let previous = &mut self.rows[index];
@@ -165,18 +168,16 @@ impl RequestList {
         if !self.can_load_more() {
             return Ok(());
         }
-        let _task = api.task(tr("Load more merge requests", "加载更多合并请求"));
+        let _task = host::begin_task(tr("Load more merge requests", "加载更多合并请求"), false);
         self.append_page(api)
     }
 
     fn append_page(&mut self, api: &Api) -> ResultOf<()> {
         let mut page = api.list(&self.query, self.page + 1)?;
-        // A new update can move the same MR across page boundaries. Local
-        // IDs are only unique within one target repository.
-        let key = |m: &Mr| (m.target_project_id, m.local_id);
-        let mut seen: HashSet<_> = self.rows.iter().map(key).collect();
+        // A new update can move the same MR across page boundaries.
+        let mut seen: HashSet<_> = self.rows.iter().map(Mr::identity).collect();
         let filtered_empty = page.rows.is_empty();
-        page.rows.retain(|m| seen.insert(key(m)));
+        page.rows.retain(|m| seen.insert(m.identity()));
         if page.more && (page.last == self.previous || !filtered_empty && page.rows.is_empty()) {
             return Err(tr(
                 "Codeup repeated a page. Refresh the list.",

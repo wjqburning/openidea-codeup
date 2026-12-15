@@ -1,9 +1,9 @@
-//! One session per keyed editor. Native mounts may outlive a comparison or the tab.
+//! One session per keyed editor. Review commands are bound to its current revision.
 use super::{
     inbox::{InboxResult, InboxState},
     *,
 };
-use openidea_plugin::views::{ViewEvent as TabEvent, WebTab};
+use openidea_plugin::views::{ViewEvent as TabEvent, WebTab, WebTabPatch};
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Weak};
 
@@ -11,20 +11,21 @@ pub(crate) const TAB: &str = "mr-detail";
 struct Editor {
     api: Api,
     request: Mr,
+    tab_title: String,
     choices: creation::Session,
     review: Option<ReviewState>,
     commits: Option<Vec<Commit>>,
     revision: u32,
-    lists: HashMap<&'static str, Weak<RefCell<InboxResult>>>,
+    list: Weak<RefCell<InboxResult>>,
 }
 type Session = Rc<RefCell<Editor>>;
 thread_local! {
-    static EDITORS: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
+    // None records a mounted tab that asked to load after a plugin reload.
+    static EDITORS: RefCell<HashMap<String, Option<Session>>> = RefCell::new(HashMap::new());
 }
 
-pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -> ResultOf<()> {
-    let key = api.request_key(mr);
-    let title = format!(
+fn tab_title(mr: &Mr) -> String {
+    format!(
         "!{} · {}",
         mr.local_id,
         mr.title
@@ -32,27 +33,42 @@ pub(super) fn open(api: &Api, mr: &Mr, view: &'static str, inbox: &InboxState) -
             .chars()
             .take(52)
             .collect::<String>()
-    );
+    )
+}
+
+pub(super) fn open(api: &Api, mr: Mr, inbox: &InboxState) -> ResultOf<()> {
+    let key = api.request_key(&mr);
+    let title = tab_title(&mr);
     let mut tab = WebTab::new(TAB, &key, &title);
-    tab.params = Some(json!({"sample":api.demo(),"locale":host::locale()}).to_string());
+    tab.params = Some(json!({"locale":host::locale()}).to_string());
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
-    EDITORS.with(|tabs| {
+    let reconnect = EDITORS.with(|tabs| {
         let mut tabs = tabs.borrow_mut();
-        let editor = tabs.entry(key).or_insert_with(|| {
+        let waiting = matches!(tabs.get(&key), Some(None));
+        let editor = tabs.entry(key.clone()).or_default().get_or_insert_with(|| {
             let mut scoped = api.clone();
             scoped.repo = mr.target_project_id;
             Rc::new(RefCell::new(Editor {
                 choices: creation::Session::new(scoped.clone()),
                 api: scoped,
-                request: mr.clone(),
+                request: mr,
+                tab_title: String::new(),
                 review: None,
                 commits: None,
                 revision: 0,
-                lists: HashMap::new(),
+                list: Weak::new(),
             }))
         });
-        editor.borrow_mut().lists.insert(view, Rc::downgrade(inbox));
+        let mut editor = editor.borrow_mut();
+        editor.tab_title = title;
+        editor.list = Rc::downgrade(inbox);
+        waiting
     });
+    if reconnect && let Err(error) = host::post_tab_message(TAB, &key, r#"{"event":"reconnected"}"#)
+    {
+        EDITORS.with(|tabs| tabs.borrow_mut().insert(key, None));
+        return Err(error.to_string());
+    }
     Ok(())
 }
 
@@ -67,6 +83,9 @@ struct Request {
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Action {
     Load,
+    Review {
+        command: ReviewCommand,
+    },
     Compare {
         left: String,
         right: String,
@@ -132,21 +151,27 @@ enum Action {
 }
 
 impl Editor {
+    fn set_visible(&self, visible: bool) {
+        if let Some(state) = self.list.upgrade()
+            && let Ok(Some(inbox)) = &mut *state.borrow_mut()
+        {
+            inbox.tab_visibility(&self.api, &self.request, visible);
+        }
+    }
+
     fn sync_lists(&self) {
         let Some(review) = &self.review else { return };
-        for (view, list) in &self.lists {
-            if let Some(state) = list.upgrade()
-                && let Ok(Some(inbox)) = &mut *state.borrow_mut()
-            {
+        if let Some(state) = self.list.upgrade() {
+            if let Ok(Some(inbox)) = &mut *state.borrow_mut() {
                 inbox.sync_detail(&self.api, &review.mr);
-                host::refresh_view(view);
             }
+            inbox::publish(&state);
         }
     }
 
     fn run(&mut self, request: Request) -> ResultOf<Value> {
         let api = &self.api;
-        if matches!(request.action, Action::Web) && !api.demo() {
+        if matches!(request.action, Action::Web) {
             host::open_url(self.request.url()?).map_err(|e| e.to_string())?;
             return Ok(Value::Null);
         }
@@ -157,6 +182,17 @@ impl Editor {
             }
             if review.mr.labels.is_none() {
                 review.mr.labels.clone_from(&self.request.labels);
+            }
+            let title = tab_title(&review.mr);
+            if title != self.tab_title {
+                let patch = WebTabPatch {
+                    title: Some(title.clone()),
+                    ..Default::default()
+                };
+                match host::update_web_tab(TAB, &api.request_key(&self.request), &patch) {
+                    Ok(()) => self.tab_title = title,
+                    Err(error) => host::log(openidea_plugin::LogLevel::Warn, &error.to_string()),
+                }
             }
             self.request = review.mr.clone();
             self.review = Some(review);
@@ -183,10 +219,35 @@ impl Editor {
         };
         match request.action {
             Action::Load => {}
+            Action::Review { command } => {
+                let (data, wrote) = r.run(api, command)?;
+                if wrote {
+                    let event = json!({"event":"discussionChanged","revision":self.revision,
+                        "comments":r.mr.total_comment_count,"unresolved":r.mr.un_resolved_comment_count});
+                    self.sync_lists();
+                    if host::post_tab_message(
+                        TAB,
+                        &api.request_key(&self.request),
+                        &event.to_string(),
+                    )
+                    .is_err()
+                    {
+                        host::notify(
+                            NotificationLevel::Warning,
+                            "Codeup",
+                            tr(
+                                "Discussion saved. Refresh the request.",
+                                "讨论已保存，请刷新合并请求。",
+                            ),
+                        );
+                    }
+                }
+                return Ok(data);
+            }
             Action::Markdown { text } => {
                 return crate::markdown::render(&text).map(|html| json!({"html":html}));
             }
-            Action::CopySha { sha } if !api.demo() && crate::api::is_full_sha(&sha) => {
+            Action::CopySha { sha } if crate::api::is_full_sha(&sha) => {
                 find_commit(&sha)?;
                 host::copy_to_clipboard(&sha).map_err(|e| e.to_string())?;
                 return Ok(Value::Null);
@@ -210,7 +271,6 @@ impl Editor {
             }
             Action::Compare { left, right } => r.compare(api, &left, &right)?,
             Action::Files { locate } => {
-                // The host locates only on mount. Explicit file clicks need a fresh mount.
                 if let Some(key) = locate {
                     if !r.files.keys.contains(&key) {
                         return Err("Unknown comparison".into());
@@ -239,7 +299,7 @@ impl Editor {
                         .collect(),
                 ));
             }
-            Action::Drafts if !api.demo() => {
+            Action::Drafts => {
                 let drafts = api.drafts(&r.mr)?;
                 return Ok(Value::Array(
                     drafts
@@ -248,7 +308,7 @@ impl Editor {
                         .collect(),
                 ));
             }
-            Action::EditComment { key, draft, edit } if !api.demo() => {
+            Action::EditComment { key, draft, edit } => {
                 api.edit_comment(&r.mr, &key, draft, &edit)?;
                 self.revision += 1;
                 return Ok(json!({"saved":true}));
@@ -261,13 +321,13 @@ impl Editor {
                 let opened = crate::conflict::resolve(api, &r.mr, &r.pair)?;
                 return Ok(json!({"opened":opened}));
             }
-            Action::Archive { file } if !api.demo() => {
+            Action::Archive { file } => {
                 host::open_url(&file.url(&r.mr, &r.pair)?).map_err(|e| e.to_string())?;
                 return Ok(Value::Null);
             }
             Action::Description => return Ok(json!(r.mr.description)),
-            Action::KnownWorkItems if !api.demo() => return Ok(json!(api.known_items(&r.mr)?)),
-            Action::LinkedItem { item_id } if !api.demo() => {
+            Action::KnownWorkItems => return Ok(json!(api.known_items(&r.mr)?)),
+            Action::LinkedItem { item_id } => {
                 let Some((row, relation)) = api.linked_item(&r.mr, &item_id)? else {
                     return Ok(Value::Null);
                 };
@@ -275,7 +335,7 @@ impl Editor {
                 return Ok(json!({"row":row,"relation":relation}));
             }
             Action::WorkItemRelation { item_id }
-                if !api.demo() && r.mr.active() && self.choices.work_items.contains(&item_id) =>
+                if r.mr.active() && self.choices.work_items.contains(&item_id) =>
             {
                 let relation = api.relation(&r.mr, &item_id)?;
                 if relation.is_some() {
@@ -283,7 +343,7 @@ impl Editor {
                 }
                 return Ok(json!({"relation":relation}));
             }
-            Action::AttachedLabels if !api.demo() => {
+            Action::AttachedLabels => {
                 let labels = api.attached_labels(&r.mr)?;
                 if !r
                     .mr
@@ -304,7 +364,7 @@ impl Editor {
                 }
                 return Ok(json!(labels));
             }
-            Action::Picker { picker } if !api.demo() && r.mr.active() => {
+            Action::Picker { picker } if r.mr.active() => {
                 use creation::Action as Pick;
                 match picker {
                     Pick::Reviewers { .. }
@@ -317,7 +377,7 @@ impl Editor {
                     _ => return Err("Unknown picker".into()),
                 }
             }
-            Action::Change { change } if !api.demo() && !matches!(r.mode, Mode::Commit(..)) => {
+            Action::Change { change } if !matches!(r.mode, Mode::Commit(..)) => {
                 if !change.confirm(&r.mr, &r.pair)? {
                     return Ok(json!({"cancelled":true}));
                 }
@@ -330,7 +390,7 @@ impl Editor {
                 content,
                 patch,
                 publication,
-            } if !api.demo() && r.pair.right.related_merge_item_type == Side::MergeSource => {
+            } if r.pair.right.related_merge_item_type == Side::MergeSource => {
                 if r.pair.right.patch_set_biz_id != patch {
                     return Err(tr("Comment version changed", "评论对应的版本已变更").into());
                 }
@@ -364,14 +424,27 @@ impl Editor {
 }
 
 pub(crate) fn handle(event: TabEvent) -> Result<(), openidea_plugin::Error> {
-    if let Some(key) = event.tab_closed() {
-        EDITORS.with(|tabs| tabs.borrow_mut().remove(&key));
+    if let Some(tab) = event.tab_visibility() {
+        if let Some(editor) = EDITORS.with(|tabs| tabs.borrow().get(&tab.key).cloned().flatten()) {
+            editor.borrow().set_visible(tab.visible);
+        }
+    } else if let Some(key) = event.tab_closed()
+        && let Some(editor) = EDITORS.with(|tabs| tabs.borrow_mut().remove(&key).flatten())
+    {
+        editor.borrow().set_visible(false);
     }
     if let Some(message) = event.tab_message() {
         let req: Request = serde_json::from_str(&message.text)
             .map_err(|e| openidea_plugin::Error::Failed(e.to_string()))?;
         let id = req.id;
-        let editor = EDITORS.with(|tabs| tabs.borrow().get(&message.key).cloned());
+        let editor = EDITORS.with(|tabs| {
+            let mut tabs = tabs.borrow_mut();
+            if matches!(req.action, Action::Load) {
+                tabs.entry(message.key.clone()).or_default().clone()
+            } else {
+                tabs.get(&message.key).cloned().flatten()
+            }
+        });
         let result = editor
             .ok_or_else(|| {
                 tr(
@@ -385,129 +458,7 @@ pub(crate) fn handle(event: TabEvent) -> Result<(), openidea_plugin::Error> {
             Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
         };
-        host::post_tab_message(TAB, &message.key, &reply.to_string())?;
+        super::send_reply(TAB, &message.key, id, reply)?;
     }
     Ok(())
-}
-
-pub(super) struct Mount {
-    editor: Weak<RefCell<Editor>>,
-    revision: u32,
-}
-pub(super) fn mount(key: &str, revision: u32) -> Result<Mount, Error> {
-    let editor = EDITORS
-        .with(|tabs| tabs.borrow().get(key).cloned())
-        .ok_or(Error::Stale)?;
-    if editor.borrow().revision != revision || revision == 0 {
-        return Err(Error::Stale);
-    }
-    Ok(Mount {
-        editor: Rc::downgrade(&editor),
-        revision,
-    })
-}
-
-impl Mount {
-    fn with_review<T>(
-        &self,
-        f: impl FnOnce(&mut ReviewState, &Api) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let editor = self.editor.upgrade().ok_or(Error::Stale)?;
-        let mut editor = editor.borrow_mut();
-        if self.revision != editor.revision {
-            return Err(Error::Stale);
-        }
-        let Editor { review, api, .. } = &mut *editor;
-        f(review.as_mut().ok_or(Error::Stale)?, api)
-    }
-
-    pub(super) fn render(&self) -> Result<Review, Error> {
-        self.with_review(|r, api| {
-            let mut review = Review {
-                rows: vec![],
-                toolbar: vec![],
-                status: None,
-                grouping: Grouping::Directory,
-            };
-            r.render(
-                &mut review,
-                if api.demo() {
-                    tr("Sample", "示例")
-                } else {
-                    "Codeup"
-                },
-                api,
-            );
-            Ok(review)
-        })
-    }
-    pub(super) fn diff(&self, key: &str) -> Result<ResultOf<(FileDiff, String)>, Error> {
-        self.with_review(|r, api| {
-            if r.index(key).is_none() {
-                return Err(Error::Stale);
-            }
-            Ok(r.diff(api, key))
-        })
-    }
-    pub(super) fn handle(&self, event: Event) -> Result<(), Error> {
-        let mut wrote = false;
-        self.with_review(|r, api| match event {
-            Event::Tree(ViewEvent::Select(k)) => {
-                if matches!(r.mode, Mode::Comments(_)) {
-                    r.selected_thread = Some(k);
-                    host::refresh_view(TAB);
-                }
-                Ok(())
-            }
-            Event::Tree(ViewEvent::Activate(k)) => {
-                let (diff, name) = r.diff(api, &k).map_err(Error::Failed)?;
-                open_diff(
-                    &Target {
-                        row_key: k.clone(),
-                        comparison_key: k,
-                    },
-                    &diff,
-                    Some(&name),
-                )
-            }
-            Event::Tree(ViewEvent::Message(text)) => {
-                let comment = serde_json::from_str(&text)
-                    .map_err(|_| Error::Failed("Invalid line comment target".into()))?;
-                wrote = r.line_comment(api, comment).map_err(Error::Failed)?;
-                Ok(())
-            }
-            Event::Tree(ViewEvent::Button(id))
-                if !api.demo() && matches!(id.as_str(), "reply" | "resolve" | "reopen") =>
-            {
-                wrote = r.discuss(api, &id).map_err(Error::Failed)?;
-                Ok(())
-            }
-            Event::Tree(ViewEvent::Button(id)) if id == "transcript" => {
-                r.open_transcript(api).map_err(Error::Failed)
-            }
-            Event::Tree(ViewEvent::Button(_)) => Err(Error::Stale),
-            event => r.navigate(event).map_err(Error::Failed),
-        })?;
-        if wrote && let Some(editor) = self.editor.upgrade() {
-            let editor = editor.borrow();
-            editor.sync_lists();
-            let review = editor.review.as_ref().ok_or(Error::Stale)?;
-            let key = editor.api.request_key(&editor.request);
-            let event = json!({
-                "event": "discussionChanged", "revision": self.revision,
-                "comments": review.mr.total_comment_count, "unresolved": review.mr.un_resolved_comment_count
-            });
-            if host::post_tab_message(TAB, &key, &event.to_string()).is_err() {
-                host::notify(
-                    NotificationLevel::Warning,
-                    "Codeup",
-                    tr(
-                        "Discussion saved. Refresh the request.",
-                        "讨论已保存，请刷新合并请求。",
-                    ),
-                );
-            }
-        }
-        Ok(())
-    }
 }

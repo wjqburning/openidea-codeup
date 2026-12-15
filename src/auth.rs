@@ -351,7 +351,7 @@ mod tests {
         let session: Session = serde_json::from_str(&data).unwrap();
         assert_eq!(session.client_id, "public-id");
         assert!(session.refresh_at.unwrap() > now().unwrap());
-        crate::api::Api::connect(false, None, "7").unwrap();
+        crate::api::Api::connect(None, "7").unwrap();
     }
 
     fn response(status: u16, value: serde_json::Value) -> HttpResponse {
@@ -372,7 +372,7 @@ mod tests {
     }
 
     fn connect() -> ResultOf<()> {
-        crate::api::Api::connect(false, None, "7").map(|_| ())
+        crate::api::Api::connect(None, "7").map(|_| ())
     }
 
     #[test]

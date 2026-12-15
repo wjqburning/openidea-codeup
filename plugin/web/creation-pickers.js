@@ -56,15 +56,15 @@ document.body.insertAdjacentHTML("beforeend", `  <dialog id="label-editor" aria-
   </dialog>
   <template id="multi-picker">
     <button type="button" class="add-choice" aria-expanded="false" aria-haspopup="dialog">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+      ${expui.get("plus")}
     </button>
     <div class="field-popup" role="dialog" hidden>
       <div class="popup-title">
         <strong data-text="addMembers"></strong>
-        <button class="icon-button" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M3 13 13 3"/></svg></button>
+        <button class="icon-button" type="button">${expui.get("close")}</button>
       </div>
       <div class="search-box">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 4 4"/></svg>
+        ${expui.get("search")}
         <input type="search" autocomplete="off">
       </div>
       <p class="choice-caption muted"></p>
@@ -72,12 +72,7 @@ document.body.insertAdjacentHTML("beforeend", `  <dialog id="label-editor" aria-
       <div class="popup-actions"></div>
     </div>
   </template>
-  <template id="bug-icon">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.5" width="8" height="11" rx="4"/><path d="m5 1 2 2m4-2-2 2M2 6h2m-2 3h2m-2 3h2m8-6h2m-2 3h2m-2 3h2M7 7h2m-2 3h2"/></svg>
-  </template>
-  <template id="file-icon">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6L13 5.5v9H3ZM9 1.5v4h4M6 9h4M6 11.5h3"/></svg>
-  </template>
+
 `);
 document.querySelector(".work-item-field").innerHTML = `
   <input id="work-item" type="search" autocomplete="off" maxlength="512" aria-controls="work-item-picker" aria-expanded="false">
@@ -414,7 +409,7 @@ function multiPicker(kind, selected, apply, send = request, attached) {
   const manage = button("", () => { managing = !managing; reload(); }, "text-action");
   if (members) actions.append(all);
   else {
-    if (!sample) actions.append(create, manage);
+    actions.append(create, manage);
     actions.append(button(t("cancel"), dismiss, "cancel-selection"));
   }
   actions.append(confirm);
@@ -498,7 +493,7 @@ function prepareResources(send, selectWorkItem, onInput) {
     }, "option resource-option");
     pick.title = [row.serialNumber, row.subject, row.assignedTo?.name, row.space?.name].filter(Boolean).join(" · ");
     const subject = node("span", "ellipsis", row.subject);
-    const icon = $(row.categoryId === "Bug" ? "bug-icon" : "file-icon").content.cloneNode(true);
+    const icon = iconNode(row.categoryId === "Bug" ? "debug" : "file");
     pick.append(icon, subject);
     if (row.categoryId === "Bug") pick.classList.add("bug");
     const owner = node("span", "owner");

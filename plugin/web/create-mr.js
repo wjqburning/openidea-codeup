@@ -1,13 +1,12 @@
 "use strict";
 
 const strings = {
-  ...pickerStrings, ...editorStrings,
+  ...pickerStrings, ...mrStrings,
   heading: ["New merge request", "新建合并请求"],
   conflicts: ["Merge conflicts detected. You can still create the merge request.", "代码存在冲突，仍可创建合并请求。"],
   unchecked: ["Conflicts not checked", "未检测冲突"],
   missingTip: ["Select branches with full commit IDs.", "请选择包含完整提交 ID 的分支。"],
   back: ["Close new merge request", "关闭新建合并请求"],
-  sample: ["Sample repository", "示例代码库"],
   source: ["Source branch", "来源"],
   target: ["Target branch", "目标"],
   branches: ["Branches", "分支"],
@@ -16,22 +15,18 @@ const strings = {
   branchSearch: ["Search branches", "搜索分支"],
   noHead: ["No commit details", "无提交信息"],
   defaultBranch: ["Default branch", "默认分支"],
-  info: ["Basic information", "基础信息"],
   commits: ["Commits", "提交列表"],
   files: ["Changed files", "文件改动"],
-  web: ["Open in Codeup ↗", "在云效打开 ↗"],
   title: ["Title", "标题"],
   titleHint: ["Summarize the change", "简要概括本次改动"],
   descriptionHint: ["Summarize the change and how you tested it. Markdown is supported.", "直接输入描述或选择描述模板，支持 Markdown"],
-  reviewers: ["Reviewers", "评审人"],
   wip: ["Mark as work in progress (WIP)", "标记为开发中（WIP）"],
   viewDocs: ["View documentation", "查看文档"],
   noComparison: ["Could not check AI review limits. Retry the comparison on the Commits or Files tab.", "无法检查 AI 评审限制，请在提交列表或文件改动中重试。"],
   runAiReview: ["Run AI review after creation", "新建后立即执行 AI 评审"],
   aiReviewHint: ["Requires Yunxiao AI review to be enabled for your organization.", "需在云效组织开通 AI 评审，使用时可能消耗 AI 积分。"],
-  labels: ["Labels", "类标"],
   moreTemplates: ["More templates", "更多模板"],
-  recommended: ["Recommended by Yunxiao", "来自云效官方推荐"],
+  builtInTemplate: ["Built-in template", "内置模板"],
   recentReviewers: ["Recently added", "最近添加过"],
   recentUnavailable: ["Could not load recent reviewers", "最近评审人加载失败"],
   repositoryTemplates: ["Repository templates", "代码库模板"],
@@ -45,7 +40,6 @@ const strings = {
   labelFailure: ["Labels could not be attached", "类标关联失败"],
   wipUnconfirmed: ["Codeup did not confirm the WIP status.", "云效返回的状态未确认是「开发中」。"],
   loading: ["Loading…", "加载中…"],
-  retry: ["Retry", "重试"],
   chooseBoth: ["Choose a source and target branch to preview the changes.", "选择源分支和目标分支后查看变更。"],
   sameBranch: ["Source and target must be different.", "源分支和目标分支必须不同。"],
   none: ["No changes in this comparison.", "这两个分支之间没有改动。"],
@@ -53,7 +47,6 @@ const strings = {
   descriptionLength: ["Use a description of at most 10,000 characters.", "描述最多 10,000 个字符。"],
   created: ["Created merge request", "已创建合并请求"],
   unconfirmed: ["Creation could not be confirmed. Check Created by me before trying again.", "未能确认是否已创建。请先检查「我发起的」，再决定是否重试。"],
-  timeout: ["OpenIDEA did not return a response.", "OpenIDEA 未返回响应。"],
   broken: ["Could not open this form. Close the tab and reopen it from Codeup.", "表单加载失败。请关闭标签页，再从 Codeup 打开。"],
 };
 
@@ -86,7 +79,6 @@ function picker(container, labelId, placeholder, searchLabel, load, display, onC
     return option;
   });
   root.addEventListener("toggle", () => {
-    fitReviewMenus();
     if (root.open) {
       search.focus();
       pages.search("");
@@ -132,7 +124,6 @@ let comparisonVersion = 0;
 let conflictTimer;
 let comparisonCommits;
 let commitScroll = 0;
-let fitReviewMenus;
 let sending = false;
 let locked = false;
 let titleEdited = false;
@@ -247,13 +238,10 @@ function setBranch(side, branch, pick) {
   clearTimeout(conflictTimer);
   $("branches").removeAttribute("aria-busy");
   showCheck("");
-  if (!sample && canCompare) {
+  if (canCompare) {
     conflictTimer = setTimeout(checkConflicts, 250);
   }
   if (active === "commit") changeTab("commits");
-  if ($("files").querySelector(".native-review")) {
-    void openidea.tab.review(null).catch(error => showCheck(error.message));
-  }
   loaded.clear();
   comparisonCommits = undefined;
   commitScroll = 0;
@@ -273,7 +261,6 @@ function changeTab(next, focus = false) {
   if (active === "commits") commitScroll = document.querySelector(".scroll").scrollTop;
   if (active === "commit") {
     $("commit").replaceChildren();
-    void openidea.tab.review(null).catch(error => info(error.message, true));
   }
   active = next;
   $("commit").hidden = next !== "commit";
@@ -292,19 +279,19 @@ function changeTab(next, focus = false) {
 async function previewCommit(refs, commit) {
   const panel = $("commit");
   const nav = node("div", "commit-nav");
-  const slot = node("div", "native-review");
-  const back = button("← " + t("commitBack"), () => changeTab("commits", true), "text-action");
+  const slot = node("div", "review-pane");
+  const back = button(t("commitBack"), () => changeTab("commits", true), "text-action");
+  back.prepend(iconNode("arrow-left"));
   nav.append(back, node("code", "", commit.id.slice(0, 8)));
-  if (!sample) nav.append(button(t("web"), async () => {
+  const web = button(t("web"), async () => {
     try {
       await request("openCommit", { ...refs, sha: commit.id });
     } catch (error) {
       if (nav.isConnected) info(error.message, true);
     }
-  }, "text-action"));
-  // Only one native surface can be attached to the tab at a time.
-  loaded.delete("files");
-  $("files").replaceChildren();
+  }, "text-action");
+  web.append(iconNode("external-link"));
+  nav.append(web);
   changeTab("commit");
   panel.replaceChildren(nav, slot);
   slot.setAttribute("aria-busy", "true");
@@ -312,8 +299,7 @@ async function previewCommit(refs, commit) {
   try {
     const result = await request("previewCommit", { ...refs, sha: commit.id });
     if (!nav.isConnected) return;
-    fitReviewMenus();
-    await openidea.tab.review(slot, result.revision);
+    await showReview(slot, result.revision);
   } catch (error) {
     if (!nav.isConnected) return;
     slot.replaceWith(node("p", "message error", error.message));
@@ -332,7 +318,7 @@ async function renderComparison(list, offset = 0) {
   }
   if (!offset) loaded.add(list);
   const feedback = offset ? comparisonCommits.more : panel;
-  const slot = list === "files" ? node("div", "native-review") : null;
+  const slot = list === "files" ? node("div", "review-pane") : null;
   if (slot) panel.append(slot);
   const owner = slot || feedback;
   owner.setAttribute("aria-busy", "true");
@@ -349,8 +335,7 @@ async function renderComparison(list, offset = 0) {
     }
     if (slot) {
       if (result.files) {
-        fitReviewMenus();
-        await openidea.tab.review(slot, result.revision);
+        await showReview(slot, result.revision);
       } else {
         slot.replaceWith(node("p", "message muted", t("none")));
       }
@@ -386,12 +371,13 @@ async function renderComparison(list, offset = 0) {
 function renderChips(container, items, label, focus, color, onRemove) {
   $(container).replaceChildren(...[...items.entries()].map(([id, item]) => {
     const name = label(item);
-    const remove = button(name + " ×", () => {
+    const remove = button(name, () => {
       items.delete(id);
       renderChips(container, items, label, focus, color, onRemove);
       onRemove?.();
       focus().focus();
     }, "chip");
+    remove.append(iconNode("close"));
     remove.setAttribute("aria-label", language ? "移除 " + name : "Remove " + name);
     const tint = color?.(item);
     if (/^#[0-9a-f]{6}$/i.test(tint || "")) remove.style.borderInlineStart = "3px solid " + tint;
@@ -463,7 +449,7 @@ function prepareDescription() {
   showMarkdownPreview = markdownControls(editor, $("markdown-preview"), request, t("emptyDescription"));
   const templateMenu = $("templates");
   const more = $("more-templates");
-  for (const { name, text, icon } of codeupTemplates) {
+  for (const { name, text, icon } of builtInTemplates) {
     const insert = () => {
       templateMenu.open = more.open = false;
       appendDescription(text);
@@ -471,10 +457,11 @@ function prepareDescription() {
     $("built-in-templates").append(button(name[language], insert));
     if (icon) {
       const shortcut = button("", insert, "template-card");
-      const symbol = node("span", "template-icon", icon);
+      const symbol = node("span", "template-icon");
+      symbol.append(iconNode(icon));
       symbol.setAttribute("aria-hidden", "true");
       const label = node("span", "", name[language]);
-      label.append(node("small", "muted", t("recommended")));
+      label.append(node("small", "muted", t("builtInTemplate")));
       shortcut.append(symbol, label);
       more.before(shortcut);
     } else {
@@ -652,7 +639,7 @@ function preparePickers() {
 
 async function start() {
   for (const id of ["back", "cancel"]) $(id).addEventListener("click", () => void openidea.tab.close());
-  const scope = await initTab();
+  await initTab();
   document.title = t("heading");
   $("back").title = t("back");
   $("back").setAttribute("aria-label", t("back"));
@@ -662,8 +649,6 @@ async function start() {
   $("description").placeholder = t("descriptionHint");
   $("work-item").placeholder = t("workItemHint");
   prepareDescription();
-  $("repository").hidden = !scope.sample;
-  $("repository").textContent = t("sample");
   $("branches").setAttribute("aria-label", t("branches"));
   document.querySelector(".tabs").setAttribute("aria-label", t("details"));
   function loadBranches(page, query) {
@@ -684,7 +669,6 @@ async function start() {
       t("branchSearch"), loadBranches, (row) => [row.name, row.defaultBranch ? t("defaultBranch") : ""],
       (row) => setBranch(side, row, branchPickers[side]));
   }
-  fitReviewMenus = prepareReviewMenus([...document.querySelectorAll("#branches .picker-menu")], [$("files"), $("commit")]);
   void loadBranches(1, "").then(({ rows }) => {
     const defaultBranch = rows.find((row) => row.defaultBranch && row.name !== branches.source?.name);
     if (defaultBranch && !branches.target) setBranch("target", defaultBranch, branchPickers.target);

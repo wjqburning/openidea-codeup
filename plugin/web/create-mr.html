@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>New merge request</title>
   <link rel="stylesheet" href="create-mr.css">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="expui.js"></script>
+  <script defer src="icons.js"></script>
   <script defer src="mr-common.js"></script>
+  <script defer src="review.js"></script>
   <script defer src="comparison-preview.js"></script>
   <script defer src="creation-pickers.js"></script>
   <script defer src="description-templates.js"></script>
@@ -16,16 +20,13 @@
     <div class="scroll">
       <main class="workspace">
         <header class="heading">
-          <button type="button" id="back" class="icon-button">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M7 3 2 8l5 5"/></svg>
-          </button>
+          <button type="button" id="back" class="icon-button" data-ide-icon="arrow-left"></button>
           <h1 data-text="heading">New merge request</h1>
           <div id="conflict-status" role="status" hidden>
-            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7"/><path d="M8 4.5v4M8 11.3v.1"/></svg>
+            <i data-ide-icon="warning"></i>
             <span id="check-message"></span>
             <button id="retry-check" type="button" data-text="retry" hidden></button>
           </div>
-          <p id="repository" class="muted" hidden></p>
         </header>
         <section id="branches" aria-label="Branches">
           <svg class="merge-direction" viewBox="0 0 40 56" aria-hidden="true">
@@ -81,9 +82,9 @@
                   <div class="description-toolbar">
                     <div class="description-controls"></div>
                     <div class="description-actions">
-                      <button type="button" id="commit-notes" data-commit-notes disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6l4 4v9H3ZM9 1.5v4h4M8 12V7m-2 2 2-2 2 2"/></svg><span data-text="commitNotes"></span></button>
+                      <button type="button" id="commit-notes" data-commit-notes disabled><i data-ide-icon="commit"></i><span data-text="commitNotes"></span></button>
                       <details id="templates" class="picker">
-                        <summary><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2h11v12h-11ZM5.5 2v12M8 6h3M8 9h3"/></svg><span data-text="templates"></span></summary>
+                        <summary><i data-ide-icon="snippet"></i><span data-text="templates"></span></summary>
                         <div class="picker-menu" id="template-options">
                           <div id="built-in-templates"></div>
                           <div id="repository-section" hidden>
@@ -97,7 +98,7 @@
                   <textarea id="description" name="description" rows="5"></textarea>
                   <div id="template-shortcuts">
                     <details id="more-templates" class="picker">
-                      <summary class="template-card"><span class="template-icon" aria-hidden="true">⋯</span><span data-text="moreTemplates"></span></summary>
+                      <summary class="template-card"><span class="template-icon" aria-hidden="true" data-ide-icon="more-horizontal"></span><span data-text="moreTemplates"></span></summary>
                       <div class="picker-menu" id="more-template-options"></div>
                     </details>
                   </div>
@@ -147,11 +148,8 @@
   <template id="picker-template">
     <details class="picker">
       <summary>
-        <svg class="branch-icon" viewBox="0 0 16 16" aria-hidden="true">
-          <circle cx="4" cy="3" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="4" cy="13" r="2"/>
-          <path d="M4 5v6M12 7c0 4-8 1-8 4"/>
-        </svg>
-        <span class="picker-value"></span><span class="chevron" aria-hidden="true"></span>
+        <i data-ide-icon="branch"></i>
+        <span class="picker-value"></span><i data-ide-icon="toolbar-expand"></i>
       </summary>
       <div class="picker-menu">
         <input type="search" autocomplete="off">

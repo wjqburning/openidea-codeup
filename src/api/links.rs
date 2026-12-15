@@ -43,7 +43,7 @@ impl Api {
             return Ok(None);
         };
         let mr: Mr = if by_id {
-            if self.demo() || !valid_id(value) {
+            if !valid_id(value) {
                 return Err(invalid_reference());
             }
             self.get(&format!("changeRequests/{}", enc(value)))?
@@ -80,7 +80,7 @@ impl Api {
     }
 
     pub(crate) fn known_items(&self, mr: &Mr) -> ResultOf<Vec<String>> {
-        if self.demo() || mr.target_project_id != self.repo {
+        if mr.target_project_id != self.repo {
             return Err(crate::actions::stale());
         }
         let Some(value) = host::storage::get(&self.item_key(mr)).map_err(|e| e.to_string())? else {
@@ -94,7 +94,7 @@ impl Api {
     }
 
     pub(crate) fn remember_items(&self, mr: &Mr, add: &[String], remove: Option<&str>) {
-        if self.demo() || (add.is_empty() && remove.is_none()) {
+        if add.is_empty() && remove.is_none() {
             return;
         }
         // A local storage failure must not turn a confirmed write into a retry.
@@ -148,7 +148,7 @@ impl Api {
             category: String,
             relation_record_id: String,
         }
-        if self.demo() || self.repo != mr.target_project_id || !valid_id(item) {
+        if self.repo != mr.target_project_id || !valid_id(item) {
             return Err(crate::actions::stale());
         }
         let path = self.relations_path(item);

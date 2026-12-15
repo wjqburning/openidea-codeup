@@ -8,11 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-preview = []
-
 [dependencies]
-openidea-plugin = { git = "https://github.com/wjqburning/openidea.git", rev = "c964d8f02925be89006d96059fc60c63dcec4aff" }
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea.git", rev = "f18c9e997d31e658cfba4287756e738eab88f0a6" }
+gix-imara-diff = { version = "=0.3.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

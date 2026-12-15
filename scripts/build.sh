@@ -1,21 +1,20 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-out=plugin
-case "${1-}" in
-  "") set -- ;;
-  --preview)
-    out=target/preview/plugin
-    mkdir -p "$out"
-    cp -R plugin/locales plugin/web "$out/"
-    # Isolated sample package, with no network, project or secret capabilities.
-    awk '/^\[capabilities\]/{print; print "required = [\"storage\"]"; skip=1}
-         /^\[\[contributes.commands\]\]/{skip=0} !skip' plugin/plugin.toml |
-      sed 's/wjqburning.codeup"/wjqburning.codeup-preview"/; s/name = "Codeup"/name = "Codeup Preview"/' > "$out/plugin.toml"
-    set -- --features preview ;;
-  *) echo "usage: scripts/build.sh [--preview]" >&2; exit 2;;
-esac
-cargo build --locked --release --target wasm32-wasip2 "$@"
-mkdir -p "$out/dist"
-cp target/wasm32-wasip2/release/openidea_codeup.wasm "$out/dist/plugin.wasm"
-if command -v openidea-plugin >/dev/null; then openidea-plugin check "$out"; fi
+if [ "$#" -ne 0 ]; then
+  echo "usage: scripts/build.sh" >&2
+  exit 2
+fi
+# Rust embeds dependency source paths in panic locations even in stripped Wasm.
+# Encode flags separately so Cargo home paths containing spaces stay intact.
+separator=$(printf '\037')
+flags=${CARGO_ENCODED_RUSTFLAGS-$(printf '%s' "${RUSTFLAGS-}" | tr -s ' ' '\037')}
+remap="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$separator}$remap" \
+  cargo build --locked --release --target wasm32-wasip2
+# The packer reads notices from the package root, not the repository root.
+test -s plugin/NOTICE
+cp LICENSE plugin/LICENSE
+mkdir -p plugin/dist
+cp target/wasm32-wasip2/release/openidea_codeup.wasm plugin/dist/plugin.wasm
+if command -v openidea-plugin >/dev/null; then openidea-plugin check plugin; fi

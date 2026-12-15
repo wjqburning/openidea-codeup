@@ -1,4 +1,4 @@
-//! Synthetic wire responses for tests and the explicitly labelled local preview build.
+//! Synthetic wire responses for automated tests.
 use crate::ResultOf;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};

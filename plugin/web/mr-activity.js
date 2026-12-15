@@ -29,10 +29,11 @@ function renderTimeline() {
   const actions = filter === "all" || filter === "actions";
   const latest = new Map();
   if (actions) {
-    function event(date, author, message, symbol, comment) {
+    function event(date, author, message, icon, comment) {
       if (!date || !Number.isFinite(Date.parse(date))) return;
       const row = node("div", "event");
-      const marker = node("span", "event-icon", symbol);
+      const marker = node("span", "event-icon");
+      marker.append(iconNode(icon));
       marker.setAttribute("aria-hidden", "true");
       row.append(marker);
       if (author) row.append(node("span", "", author));
@@ -53,17 +54,17 @@ function renderTimeline() {
       row.append(node("time", "muted", dateText(date)));
       entries.push({ row, date });
     }
-    event(m.createdAt, m.author, "createdRequest", "+");
+    event(m.createdAt, m.author, "createdRequest", "toolwindow-pull-requests");
     for (const reviewer of m.reviewers) {
       if (reviewer.reviewed === false) continue;
-      if (reviewer.status === "PASS") event(reviewer.reviewedAt, reviewer.name, "approvedRequest", "✓");
-      if (reviewer.status === "NOT_PASS") event(reviewer.reviewedAt, reviewer.name, "rejectedRequest", "×");
+      if (reviewer.status === "PASS") event(reviewer.reviewedAt, reviewer.name, "approvedRequest", "github-review-accepted");
+      if (reviewer.status === "NOT_PASS") event(reviewer.reviewedAt, reviewer.name, "rejectedRequest", "github-review-rejected");
     }
     function commentActions(c) {
-      event(c.editedAt, c.editedBy, "editedComment", "✎", c.key ? c : null);
+      event(c.editedAt, c.editedBy, "editedComment", "edit", c.key ? c : null);
       if (typeof c.resolved === "boolean") {
         event(c.resolutionAt, c.resolutionBy, c.resolved ? "resolvedDiscussion" : "reopenedDiscussion",
-          c.resolved ? "✓" : "↶", c.key ? c : null);
+          c.resolved ? "check" : "undo", c.key ? c : null);
       }
       for (const reply of c.replies || []) commentActions(reply);
     }
@@ -76,9 +77,7 @@ function renderTimeline() {
     const row = node("div", "event");
     const marker = node("span", "event-icon");
     marker.setAttribute("aria-hidden", "true");
-    marker.innerHTML = patch.source
-      ? '<svg viewBox="0 0 16 16"><path d="M1 8h4m6 0h4"/><circle cx="8" cy="8" r="3"/></svg>'
-      : '<svg viewBox="0 0 16 16"><path d="M4 4v8m0-4h4q4 0 4-4"/><circle cx="4" cy="3" r="1.5"/><circle cx="12" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/></svg>';
+    marker.append(iconNode(patch.source ? "commit" : "branch"));
     row.append(marker);
     const name = (patch.source ? t("version") : t("base")) + patch.version;
     const opposite = latest.get(!patch.source);
@@ -116,7 +115,7 @@ function commentRow(c, draft = false, reply = false) {
   if (c.editedAt) heading.append(node("small", "muted", t("edited")));
   if (c.resolved && !reply) heading.append(node("small", "resolved", t("resolved")));
   if (c.date) heading.append(node("time", "muted", dateText(c.date)));
-  if (!sample && c.key) {
+  if (c.key) {
     const add = action => heading.append(button(t(action), () => changeComment(c, draft, action), "link"));
     if (c.mine) {
       add("editComment");

@@ -14,6 +14,7 @@
   --border: var(--openidea-border, #e9eaee);
   --strong: var(--openidea-fg-strong, CanvasText);
   --muted: var(--openidea-fg-muted, #6c707e);
+  --icon-surface: var(--openidea-bg-hover, #ebecf0);
   --accent: var(--openidea-accent, #3871e1);
   --link: var(--openidea-link, var(--accent));
   --focus: var(--openidea-focus-ring, var(--accent));
@@ -37,7 +38,11 @@
   font: var(--openidea-font-size, 13px)/1.4 var(--openidea-font-ui, system-ui, sans-serif);
 }
 :root:lang(zh) { --label-width: 6rem; }
-:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --muted: var(--openidea-fg-muted, #b4b8c2);
+  --icon-surface: var(--openidea-bg-hover, #393b40);
+}
 :root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
@@ -86,6 +91,31 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+svg.ide-icon {
+  vertical-align: middle;
+  stroke: none;
+  stroke-width: 1;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  pointer-events: none;
+}
+:root:not([data-theme="dark"]) .dark-art, :root[data-theme="dark"] .light-art { display: none; }
+[data-icon="toolbar-expand"], .template-icon, .chip [data-icon="close"] { color: var(--muted); }
+[aria-haspopup][aria-expanded="true"] > :is([data-icon="toolbar-expand"], [data-icon="chevron-down"]),
+#discussion-filter[aria-expanded="true"] > [data-icon="chevron-down"],
+.picker[open] > summary > [data-icon="toolbar-expand"] { transform: rotate(180deg); }
+:is([aria-selected="false"], [aria-pressed="false"]) > [data-icon="check"] { visibility: hidden; }
+[data-icon="check"] { color: var(--link); }
+:is(.link, .text-action, #ai, .chip) > .ide-icon:last-child { margin-inline-start: 4px; }
+:is(.link, .text-action) > [data-icon="arrow-left"] { margin-inline-end: 4px; }
+/* Use the tree's empty disclosure slot for leaf change markers. */
+.change-icon { flex: none; display: inline-flex; align-items: center; color: var(--muted); }
+.change-icon > svg + svg {
+  order: -1; width: 12px; height: 12px; margin-inline: -18px 6px;
+  color: var(--openidea-change-modified, var(--link));
+}
+.change-icon[data-change="added"] > svg + svg { color: var(--openidea-change-added, var(--openidea-success, #299653)); }
+.change-icon[data-change="deleted"] > svg + svg { color: var(--openidea-change-deleted, var(--danger)); }
 .muted { color: var(--muted); }
 .required, .error { color: var(--danger); }
 
@@ -100,7 +130,6 @@ svg {
   padding: 16px var(--gutter);
 }
 .heading h1 { color: var(--strong); font-size: 1.32rem; font-weight: 600; }
-#repository { margin-inline-start: auto; font-size: .92rem; }
 #back { margin-inline-start: -7px; }
 #conflict-status {
   display: inline-flex;
@@ -118,8 +147,6 @@ svg {
 }
 #conflict-status svg { display: none; }
 #conflict-status[data-state="conflicts"] svg { display: block; }
-#conflict-status circle { fill: var(--warning); stroke: none; }
-#conflict-status path { stroke: var(--on-accent); stroke-width: 1.8; }
 #retry-check { border: 0; background: transparent; color: var(--link); padding: 0 4px; white-space: nowrap; }
 #retry-check:enabled:hover { text-decoration: underline; cursor: pointer; }
 .icon-button, .add-choice {
@@ -175,8 +202,8 @@ svg {
   gap: 16px;
 }
 .branch-label, .field > label, .field-label { color: var(--muted); }
-.branch-icon { display: none; color: var(--muted); }
-#branches .branch-icon { display: block; }
+.picker > summary > [data-icon="branch"] { display: none; color: var(--muted); }
+#branches [data-icon="branch"] { display: block; }
 :root:lang(zh) .branch-row { --label-width: 4em; }
 #branches .picker-menu { width: max(100%, 300px); }
 .branch-head {
@@ -519,14 +546,6 @@ input#title { padding-inline: 7px; border: 0; box-shadow: none; }
 }
 .picker > summary::-webkit-details-marker { display: none; }
 .picker-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chevron {
-  height: 7px;
-  flex: 0 0 7px;
-  border: solid var(--muted);
-  border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-2px) rotate(45deg);
-  margin-inline: 4px;
-}
 .picker-menu {
   z-index: 2;
   position: absolute;
@@ -663,7 +682,7 @@ page-end { display: block; height: 64px; margin-top: -64px; pointer-events: none
 .preview-pagination { display: flow-root; }
 .preview-pagination button { margin: 4px 8px; }
 
-/* Keep the native surface between the tabs and footer even in a narrow split. */
+/* Keep the review pane between the tabs and footer even in a narrow split. */
 main:has(:is(#files, #commit):not([hidden])) {
   display: grid;
   height: 100%;
@@ -676,7 +695,7 @@ main:has(:is(#files, #commit):not([hidden])) {
 }
 #commit .commit-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-block: 6px; }
 #files, #commit { display: flex; flex-direction: column; }
-#creation .native-review { flex: 1; min-height: 0; margin-inline: calc(-1 * var(--gutter)); }
+#creation .review-pane { flex: 1; min-height: 0; margin-inline: calc(-1 * var(--gutter)); }
 main:has(:is(#files, #commit):not([hidden])) #branches .picker-results { max-height: min(240px, 30vh); }
 
 @media (max-width: 900px) {

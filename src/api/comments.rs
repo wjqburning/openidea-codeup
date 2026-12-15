@@ -1,5 +1,5 @@
 //! Discussion writes are scoped to the selected MR, never to a URL supplied by the tab.
-use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, send, tr};
+use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, tr};
 use crate::actions::stale;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,7 +56,8 @@ fn text(value: &str) -> ResultOf<&str> {
 
 impl Api {
     fn discussion_rows(&self, m: &Mr, state: &str, unresolved: bool) -> ResultOf<Vec<Comment>> {
-        let _task = self.task(tr("Load Codeup discussions", "加载云效讨论"));
+        let _task =
+            openidea_plugin::host::begin_task(tr("Load Codeup discussions", "加载云效讨论"), false);
         let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
         let mut rows = Vec::new();
         // Without a comment type Codeup can return only the global discussion.
@@ -75,7 +76,7 @@ impl Api {
     }
 
     pub(crate) fn drafts(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let mut result = Vec::new();
@@ -124,7 +125,7 @@ impl Api {
         draft: bool,
         edit: &CommentEdit,
     ) -> ResultOf<()> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let rows = if draft {
@@ -179,12 +180,15 @@ impl Api {
     }
 
     fn write(&self, m: &Mr, method: &str, endpoint: &str, body: Value) -> ResultOf<()> {
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
-        let _task = self.task(tr("Update Codeup discussion", "更新云效讨论"));
+        let _task = openidea_plugin::host::begin_task(
+            tr("Update Codeup discussion", "更新云效讨论"),
+            false,
+        );
         let url = format!("{}/{}/{endpoint}", self.root(), Self::mr(m));
-        let response = send(&url, Some((method, &body.to_string())), self.connection)?;
+        let response = self.send_write(&url, method, &body.to_string())?;
         if response.status == 204 {
             return Ok(());
         }
@@ -217,7 +221,7 @@ impl Api {
         publication: Publication,
     ) -> ResultOf<()> {
         let content = text(content)?;
-        if self.demo() || self.repo != m.target_project_id {
+        if self.repo != m.target_project_id {
             return Err(stale());
         }
         let mut body = serde_json::json!({

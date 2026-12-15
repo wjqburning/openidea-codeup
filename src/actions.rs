@@ -98,7 +98,6 @@ fn existing_reviewers(m: &Mr) -> ResultOf<HashSet<String>> {
 }
 
 impl Change {
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn confirm(&self, m: &Mr, pair: &Pair) -> ResultOf<bool> {
         let action = match self {
             Self::Review {
@@ -133,10 +132,11 @@ impl Change {
         pair: &Pair,
         choices: &Session,
     ) -> ResultOf<()> {
-        if api.demo() || api.repo != shown.target_project_id {
+        if api.repo != shown.target_project_id {
             return Err(api::repository_required());
         }
-        let _task = api.task(tr("Update merge request", "更新合并请求"));
+        let _task =
+            openidea_plugin::host::begin_task(tr("Update merge request", "更新合并请求"), false);
         let live = api.detail(shown)?;
         if live.state() != shown.state()
             || live.source_project_id != shown.source_project_id
