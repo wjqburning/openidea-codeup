@@ -128,11 +128,7 @@ impl ReviewState {
     }
     fn render(&self, r: &mut Review, scope: &str, api: &Api) {
         let files = self.current_files();
-        r.grouping = if files.flat {
-            Grouping::Flat
-        } else {
-            Grouping::Directory
-        };
+        r.grouping = grouping(files);
         if !api.demo() {
             if matches!(self.mode, Mode::Files) && self.pair.range().review_bases.is_some() {
                 r.toolbar.push(button(
@@ -226,7 +222,7 @@ impl ReviewState {
                     let (g, _) = d.find(&k).ok_or("Outdated comment")?;
                     d.collapsed.remove(&format!("discussion:{g}"));
                 }
-                Event::SetGrouping(g) => self.files.flat = g == Grouping::Flat,
+                Event::SetGrouping(g) => self.files.flat = g == "flat",
                 _ => return Err("Invalid discussion event".into()),
             }
             return Ok(());
@@ -388,7 +384,7 @@ fn file_event(files: &mut Files, event: Event) -> ResultOf<()> {
         Event::Tree(ViewEvent::Collapse(k)) => {
             files.collapsed.insert(k);
         }
-        Event::SetGrouping(g) => files.flat = g == Grouping::Flat,
+        Event::SetGrouping(g) => files.flat = g == "flat",
         Event::ExpandAll => files.collapsed.clear(),
         Event::CollapseAll => files.collapse_all(),
         Event::Locate(k) => files.locate(&k)?,
@@ -427,11 +423,7 @@ impl GuestReviewView for Mounted {
                     rows: vec![],
                     toolbar: vec![],
                     status: Some(draft.status.clone()),
-                    grouping: if draft.files.flat {
-                        Grouping::Flat
-                    } else {
-                        Grouping::Directory
-                    },
+                    grouping: grouping(&draft.files),
                 };
                 render_files(&mut review, &draft.files);
                 Ok(review)
@@ -440,6 +432,9 @@ impl GuestReviewView for Mounted {
     }
 
     fn handle(&self, event: Event, ctx: &Invocation) -> Result<(), Error> {
+        if matches!(event, Event::Other(_)) {
+            return Ok(());
+        }
         match &self.0 {
             ReviewKind::Inbox(pane) => pane.handle(event, ctx),
             ReviewKind::Detail(mount) => mount.handle(event),
@@ -489,17 +484,23 @@ impl GuestReviewView for Mounted {
 
 openidea_plugin::change_review::export!(Codeup with_types_in openidea_plugin::change_review);
 
-fn change_status(c: &Change) -> ChangeStatus {
-    if c.new_file {
-        ChangeStatus::Added
-    } else if c.deleted_file {
-        ChangeStatus::Deleted
-    } else if c.renamed_file {
-        ChangeStatus::Renamed
-    } else {
-        ChangeStatus::Modified
-    }
+fn grouping(files: &Files) -> String {
+    if files.flat { "flat" } else { "directory" }.into()
 }
+
+fn change_status(c: &Change) -> String {
+    if c.new_file {
+        "added"
+    } else if c.deleted_file {
+        "deleted"
+    } else if c.renamed_file {
+        "renamed"
+    } else {
+        "modified"
+    }
+    .into()
+}
+
 fn render_discussion(r: &mut Review, d: &Discussion, files: &Files, scope: &str) {
     let title = if d.unresolved {
         tr("Unresolved comments", "未解决的评论")

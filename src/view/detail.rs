@@ -427,7 +427,7 @@ impl Mount {
                 rows: vec![],
                 toolbar: vec![],
                 status: None,
-                grouping: Grouping::Directory,
+                grouping: "directory".into(),
             };
             r.render(
                 &mut review,

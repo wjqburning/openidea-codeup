@@ -38,7 +38,7 @@ source files under `plugin/` and rebuild the preview to pick up changes.
 
 ## Manual checks
 
-1. Link the offline build and open **!41**. Select a file in **Overview**. Verify that **Files** opens in the same MR tab with the chosen file selected.
+1. Link the offline build and choose **All merge requests** → **Open** → **!41**. Select a file in **Overview**. Verify that **Files** opens in the same MR tab with the chosen file selected.
 2. Compare two source versions, view a single commit and return to the previous comparison. Inspect the failing required check.
 3. Open the creation tab, select two sample branches, toggle WIP and preview a Markdown draft.
 4. For connected testing, use a dedicated Codeup repository. Verify that an unrelated project with no Codeup remote and no override shows an unlinked notice. Reserve conflict testing for a disposable clean checkout.

@@ -92,7 +92,7 @@ impl Inbox {
             rows: vec![],
             toolbar: vec![],
             status: None,
-            grouping: Grouping::Directory,
+            grouping: "directory".into(),
         };
         let scope = if self.api.demo() {
             tr("Sample", "示例")
@@ -328,7 +328,7 @@ fn unlinked_project() -> Review {
         )],
         toolbar: vec![refresh()],
         status: None,
-        grouping: Grouping::Directory,
+        grouping: "directory".into(),
     }
 }
 
@@ -360,7 +360,7 @@ impl InboxPane {
                     button("login", tr("Sign in to Yunxiao", "登录云效"), None),
                 ],
                 status: None,
-                grouping: Grouping::Directory,
+                grouping: "directory".into(),
             },
         }
     }

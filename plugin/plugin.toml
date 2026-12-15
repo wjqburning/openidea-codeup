@@ -3,7 +3,7 @@ name = "Codeup"
 version = "0.1.40"
 license = "Apache-2.0"
 description = "Review Alibaba Cloud Codeup merge requests with native diffs and discussion actions."
-engines.openidea = "^1.23"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:*"]
 

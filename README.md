@@ -6,7 +6,8 @@
 > **Development preview. This plugin is not ready for release or the marketplace.**
 > OpenIDEA v0.1.59 lacks host APIs needed for the merge request list and embedded native Diff.
 > Use the [OpenIDEA fork · `codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration)
-> for development. [PR #9620](https://github.com/l0ng-ai/openidea/pull/9620) alone covers only part of the integration.
+> for development. The plugin uses the [upstream review SDK](https://github.com/l0ng-ai/openidea/pull/9620).
+> [Embedding reviews in web tabs](https://github.com/l0ng-ai/openidea/issues/10234) still requires the fork.
 
 Create and review Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA.
 Keep your filters in the side panel while you compare versions, read discussions

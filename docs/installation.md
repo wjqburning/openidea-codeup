@@ -65,7 +65,8 @@ The script runs `openidea-plugin check` when the CLI is on `PATH`. Look for
 Linked for development**, review the permissions for **Codeup Preview** and
 enable it. Run **Codeup: Merge Requests** from the Tools menu or Find Action.
 
-The status line should include **Sample**. In **!41**, compare source versions
+The status line should include **Sample**. Choose **All merge requests** and
+**Open** to find **!41**. Compare source versions
 1 and 3, inspect a single commit, read a file discussion and expand the failing
 required check. Try **New merge request** with the sample branches.
 

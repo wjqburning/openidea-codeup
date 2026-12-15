@@ -7,19 +7,19 @@ Both plugin variants use the same view declarations, including the offline sampl
 | --- | --- |
 | [wjqburning/openidea · `codex/codeup-integration`](https://github.com/wjqburning/openidea/tree/codex/codeup-integration) | Build the desktop host and `openidea-plugin` CLI from this fork. |
 | [OpenIDEA v0.1.59](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.59) | Lacks the combined review and web tab extensions. No supported stock release has been established. |
-| [Upstream PR #9620](https://github.com/l0ng-ai/openidea/pull/9620) | Provides the foundation for native change reviews. The plugin also needs changes outside this PR. |
-| Rust SDK from the integration branch | Use the same revision as [Cargo.toml](../Cargo.toml) for the SDK, CLI and host. The web tab record gained an `icon-data` field within API 1.23. Older components must be rebuilt. |
+| [Upstream PR #9620](https://github.com/l0ng-ai/openidea/pull/9620) | Merged into upstream `main`. Provides the native read-only review tree and Diff for tool windows. |
+| [Upstream Rust SDK](https://github.com/l0ng-ai/openidea/tree/9ad221ca833efb373cd1d42d81fc1a87c4479b7c/sdk/rust/openidea-plugin) | [Cargo.toml](../Cargo.toml) pins the merged 1.24 API. Rebuild both plugin variants and the integration host and CLI together when upgrading from the 1.23 prototype. |
 
 ## What the fork adds
 
-The [plugin manifest](../plugin/plugin.toml) declares `engines.openidea = "^1.23"`.
+The [plugin manifest](../plugin/plugin.toml) declares `engines.openidea = "^1.24"`.
 The API version alone cannot tell you whether a particular host understands these declarations.
 
 | Surface | Host support used by Codeup |
 | --- | --- |
-| MR inbox | Native review views, `reviewScopes`, `tabTitle` and `reviewInEditor` group three scopes and open requests in editor tabs. |
+| MR inbox | `reviewScopes`, `tabTitle` and `reviewInEditor` group three scopes and open requests in editor tabs. |
 | Status and filters | Grouped actions, anchored pickers, search, multi-selection and paging use the host's review toolbar and event handling. |
-| Creation and detail tabs | `review = true` on web tabs and `openidea.tab.review` embed the native tree and Diff. The initial comparison key lets an overview click reveal a specific file. |
+| Creation and detail tabs | `review = true` on web tabs and `openidea.tab.review` embed the native tree and Diff. The initial comparison key lets an overview click reveal a specific file. Tracked in [#10234](https://github.com/l0ng-ai/openidea/issues/10234). |
 | Line comments | The native Diff forwards the selected line to the plugin. The plugin displays discussions separately. Full inline threads are tracked in [#3423](https://github.com/l0ng-ai/openidea/issues/3423). |
 
 ## Upstream UI support
