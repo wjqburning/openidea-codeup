@@ -1,11 +1,10 @@
 # Using Codeup in OpenIDEA
 
 > Development preview. Start with the [matching OpenIDEA build](installation.md).
-> This guide describes the connected plugin. The offline sample has no account or Git access.
 
 ## Connect to Codeup
 
-The live package targets the Yunxiao central service. Open Codeup and choose
+Open a project with a Codeup Git remote. Open the Codeup tool window and choose
 **Sign in to Yunxiao**. Review the account and permissions in your browser.
 The plugin uses authorization code with PKCE, registers a public client for
 the one-time loopback address and requests `base:read` and `codeup:read_write`.
@@ -19,7 +18,12 @@ server returns HTTP 401 first, it renews and retries once. It never retries
 a timed-out write. A revoked or expired refresh grant requires signing in
 again. Clear both browser credentials in plugin settings to sign out.
 
-For a scoped personal token, use Settings → Plugins → Codeup and grant read
+Before sending a change, the plugin checks the current sign-in method and
+fetches the account ID. If either has changed since the tab opened, refresh
+the inbox and reopen the MR or creation form. A failed account check stops
+the change before submission.
+
+For a scoped personal token, use **Settings → Plugins → Installed → Codeup → Secrets** and grant read
 access to your profile, repositories, files, merge requests, comments and
 checks. Grant the relevant write permissions for comments, reviews, edits,
 merges and label changes. Linking a work item also requires Projex access. Browser sign-in takes priority. Clear the browser credential there
@@ -45,14 +49,18 @@ still has a 10-second limit. A timeout never triggers an automatic write retry.
 
 The first visit starts on **Created by me** with **Open** selected. Use the menu
 in the top left to switch to **Needs my review** or **All merge requests**.
-OpenIDEA remembers the last scope for the project. The plugin uses local
+Codeup remembers the last scope for the project. The plugin uses local
 storage to remember the last status per account, organization, repository
 and scope. **Needs my review** always shows open requests.
+
+The inbox highlights the visible MR when you switch or close editor tabs.
+Filtering out that request hides the highlight until the row returns.
+When multiple MR tabs are visible in split panes, the most recently shown one is highlighted.
 
 During a session each scope keeps its own filters and title search.
 Refresh, create and search appear in the
 tool window header or below the menu in narrow panes. Reset is available
-from the header menu when applicable. Select a status to switch directly
+in the toolbar when applicable. Select a status to switch directly
 between open, merged, closed and all requests.
 
 The row below the statuses
@@ -73,8 +81,7 @@ must match the current repository. This keeps the list filters in place.
 **Created by me** fixes the author. **Needs my review** shows only open
 requests assigned to you that you have not reviewed. Only open requests
 have a type filter. Choose **All** to clear just the type filter, or
-select **Draft (WIP)** or **In review**. Click outside to apply or press
-Escape to cancel. Selecting both types or neither also shows **All**.
+select **Draft (WIP)** or **In review**. Confirm to apply, or press Escape to cancel. Selecting both types or neither also shows **All**.
 Choosing another state clears the types.
 
 Counts above 99 appear as **99+**. Filters evaluated locally show the
@@ -90,7 +97,7 @@ and MR IDs in filtered results. Unconfirmed states are shown as unknown.
 
 From the list toolbar, choose **New merge request** to open a form in the
 editor area. Choose remote branches, inspect their latest commits, and switch
-between the form, dated commit rows, and OpenIDEA's native changes tree
+between the form, dated commit rows, and the embedded changes tree
 with inline Diff. Select a file to preview it or double-click to open it
 in the editor. Counts above 99 show **99+**. Hover over
 the badge for the full count. Click the short SHA to reveal the full value
@@ -109,15 +116,15 @@ prevents creation. A clean local check cannot guarantee server mergeability.
 
 The commit list and paged pickers load more as you scroll. If a request
 fails, choose **Retry** to continue from the same place. The tree uses
-the paths returned by the branch comparison. The native Diff loads the
+the paths returned by the branch comparison. The plugin loads the
 selected file on demand and verifies both sides against Codeup's object
 IDs. Changing branches replaces the preview. Enter a title and optionally
 add a Markdown description, reviewers, repository labels, and work items
 from the same Yunxiao organization.
 
-- The description cards and **More templates** append Codeup’s five
-  [recommended templates](https://help.aliyun.com/zh/yunxiao/user-guide/review-description-and-consolidation-template).
-  The plugin bundles the Chinese Markdown from Codeup, regardless of IDE language.
+- The description cards and **More templates** append one of five built-in
+  templates for standard changes, detailed reviews, bugs, features or improvements.
+  The plugin keeps their Markdown in Chinese regardless of the IDE language.
   **Description templates** also lists repository templates from the default branch.
   Both menus offer commit notes from the branch comparison. Local Markdown preview
   hides the templates’ instructional comments without removing them from the draft.
@@ -162,7 +169,7 @@ The list and filters remain in the tool window. Selecting the same request
 focuses its existing tab. The back arrow closes the tab.
 **Overview** shows the branches, merge conditions, file tree, description,
 versions, discussion and reviewers. Select a file here to switch to **Files**
-in the same request tab. The integration host expands the path and previews the selected file.
+in the same request tab. The plugin expands the path and previews the selected file.
 Choose a version in the activity list to compare it with the latest patch
 on the other side.
 **Base** on the default comparison represents the latest target patch
@@ -196,8 +203,9 @@ or delete your own comments and replies in the activity feed. The version beside
 - **Commits** lists the changes from the latest target to the latest source.
   Select a commit to inspect it against its first parent. Back returns to the commit list. **Files** keeps the
   previous patch comparison. Commits without a parent show an explanation.
-- **Files** embeds OpenIDEA's native file tree and read-only Diff inside the
-  request tab. This requires the [integration host](compatibility.md).
+- **Files** shows a read-only unified or side-by-side Diff. Use the arrows
+  for previous and next changes. Double-click a file or use **Open in IDE Diff**
+  to inspect the same snapshots in an OpenIDEA editor.
   Switching to Overview and back keeps the current file and scroll position.
   Choosing a file in Overview explicitly navigates to it instead.
 
@@ -209,8 +217,7 @@ or delete your own comments and replies in the activity feed. The version beside
   to preview the matching file Diff. The original line number stays on the row.
   Global discussions, ambiguous paths and comments known to belong to other
   patches stay visible without a Diff link. Use **Read full discussion** to include replies.
-- Click the plus beside a Diff line or use **Add Review Comment** in its
-  context menu. Choose to publish or save a draft, then enter a comment on that
+- Click a line number on the left or right in the embedded Diff. Choose to publish or save a draft, then enter a comment on that
   line of the selected patch. The action is available in target-to-source reviews.
 - In **All comments** or **Unresolved comments**, select a thread to reply or
   resolve it. You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.
@@ -264,8 +271,8 @@ clean checkout, including the index and untracked files.
   for the full list, including links added elsewhere.
   Description generation and AI review also open the request in Codeup,
   where you can start the corresponding action.
-- After a plugin reload, close and reopen any request tab that asks you
-  to reopen the request. A reload clears the plugin's in-memory sessions.
+- After a plugin reload, select the request in the inbox again if prompted.
+  This reconnects the existing tab and loads its details.
 
 ## Inspect automated checks
 

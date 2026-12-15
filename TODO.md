@@ -6,8 +6,8 @@ the [Codeup OAPI merge request index](https://help.aliyun.com/zh/yunxiao/develop
 Items marked **Reference** or **Legacy** are tracked for coverage and are outside
 the implementation checklist.
 
-Write requests have been tested against mock responses. Live verification has
-covered opening and cancelling the comment and reply dialogs.
+See [host compatibility](docs/compatibility.md) for the live checks completed
+on a disposable MR. Mock responses cover additional write paths.
 
 ## Current scope
 
@@ -30,10 +30,10 @@ in place.
   Offer recent reviewers, Markdown preview, repository templates, and scoped
   project work item search. After submission, open the returned MR and refresh
   **Created by me**.
-- [ ] **Verify review writes on a test MR.** Verify the result of inline comments,
-  replies, thread resolutions, and both review outcomes in the plugin and Codeup.
-- [ ] **Verify MR changes on disposable requests.** Check editing, reviewer
-  changes, labels, work item links, closing, reopening and merging.
+- [ ] **Verify review votes on a test MR.** Check both review outcomes in the
+  plugin and Codeup.
+- [ ] **Verify MR changes on disposable requests.** Check reviewer changes,
+  labels, work item links, reopening and merging.
   Cover permission errors and stale review versions.
 
 ## Complete the developer workflow

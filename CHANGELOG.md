@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-The development manifest currently identifies the plugin as `0.1.39`.
-This is a source preview that still requires the [OpenIDEA integration branch](docs/compatibility.md).
+This branch targets [official OpenIDEA v0.1.60](docs/compatibility.md).
 
+- Refresh the existing editor tab title when a merge request is renamed.
+- Preserve the original comment text when resolving or reopening a discussion so Codeup accepts the update.
+- Replace copied description text with five original Markdown templates and include the license and third-party notices in the package.
+- Keep the inbox waiting through browser authorization and check the active account before sending changes.
+- Use one Codeup package for development and testing in the IDE. Synthetic responses are limited to automated tests.
 - Detect the current project's Codeup remote and refresh the MR inbox with repository-specific filters.
 - Create merge requests and review them in separate editor tabs with version comparisons, discussions and automated checks.
-- Embed OpenIDEA's file tree and Diff and offer opt-in Git conflict checks and local resolution.
-- Document the development host, offline setup, permissions, release blockers and [sample screens](docs/screenshots/README.md).
+- Embed the file tree and Diff in the plugin and offer opt-in Git conflict checks and local resolution.
+- Document the development host, account setup, permissions, release blockers and [sample screens](docs/screenshots/README.md).
