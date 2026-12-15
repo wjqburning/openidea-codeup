@@ -202,6 +202,8 @@ or delete your own comments and replies in the activity feed. The version beside
   A target-to-source review uses the MR change tree. Comparing two source
   versions uses their commit IDs directly.
 - **Commits** lists the changes from the latest target to the latest source.
+  Its count comes from that comparison, even after merge. The arrows in the
+  header show how far the branches are currently ahead or behind.
   Select a commit to inspect it against its first parent. Back returns to the commit list. **Files** keeps the
   previous patch comparison. Commits without a parent show an explanation.
 - **Files** shows a read-only unified or side-by-side Diff. Use the arrows

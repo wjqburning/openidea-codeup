@@ -39,7 +39,7 @@ let pendingNavigation;
 const commentDrafts = new Map();
 let showPreview;
 let page;
-let commits;
+let commitRequest;
 let threadFilter = "unresolved";
 let discussions = [];
 const ask = (action, args) => request(action, { ...args, revision });
@@ -215,7 +215,6 @@ function render(result) {
   if (m.conflicts !== "HAS_CONFLICT" && m.requirements != null) conditions.append(node("span", "", t(m.requirements ? "passed" : "unmet")));
   conditions.hidden = !conditions.childElementCount || ["MERGED","CLOSED"].includes(m.state);
   count("file-count", m.count);
-  count("commit-count", commits?.length ?? m.ahead);
   updateDiscussionTools();
   $("reviewers").replaceChildren(...m.reviewers.map(p => person(p.name,
     t(p.status === "PASS" ? "pass" : p.status === "NOT_PASS" ? "reject" : "pending"))));
@@ -326,13 +325,27 @@ function renderChecks(report) {
   }
 }
 
+// Branch divergence changes after a merge. The badge and list use the same patch history.
+function loadCommits() {
+  if (!commitRequest) {
+    const pending = ask("commits");
+    commitRequest = pending;
+    pending.then(rows => {
+      if (pending === commitRequest) count("commit-count", rows.length);
+    }, error => {
+      if (pending !== commitRequest) return;
+      commitRequest = undefined;
+      console.warn("Could not load MR commits", error.message);
+    });
+  }
+  return commitRequest;
+}
+
 async function show(name, args) {
   const reviewing = ["files", "comments", "unresolved", "commit"].includes(name);
   const selected = name === "commit" ? "commits" : reviewing ? "files" : name;
-  if (name === "commits" && !commits) {
-    commits = await ask("commits");
-    count("commit-count", commits.length);
-    $("commits").replaceChildren();
+  if (name === "commits" && !$("commits").childElementCount) {
+    const commits = await loadCommits();
     const list = new CommitListPreview($("commits"), ask, commit => navigate("commit", commit));
     list.append(commits);
     if (!commits.length) $("commits").append(node("p","muted", t("noCommits")));
@@ -370,11 +383,14 @@ async function show(name, args) {
 async function reloadPage() {
   const data = await ask("load");
   savedNeedsRefresh = false;
-  commits = undefined;
+  commitRequest = undefined;
+  $("commits").replaceChildren();
+  count("commit-count", null);
   render(data);
   await show(page === "commit" ? "commits" : page || "overview");
   void displayLabels();
   void displayItems();
+  void loadCommits();
 }
 
 function load() {

@@ -101,7 +101,13 @@ async function open(name, locale = "en", versions) {
           case "files": return reply({ revision });
           case "commit":
           case "stepThread": return reply({ revision: ++revision });
-          case "commits": return reply([commit]);
+          case "commits":
+            if (window.holdCommits) {
+              window.finishCommits = () => reply([commit]);
+              return;
+            }
+            if (window.failCommits) return window.receive(JSON.stringify({ id: r.id, error: "History unavailable" }));
+            return reply(window.historyRows ?? [commit]);
           case "commitDetails": return reply({ message: "More information" });
           case "checks": window.finishChecks = () => reply({ tasks: [] }); return;
           case "activity":
@@ -376,6 +382,48 @@ async function versionMenus() {
   assert.equal(await p.getAttribute("[data-page=files]", "aria-selected"), "true");
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "compare").map(r => [r.left, r.right])),
     [["base", "two"], ["one", "two"], ["one", "three"], ["two", "three"], ["base", "three"], ["base", "one"], ["base", "two"]]);
+  await p.close();
+}
+
+async function mergedCommitCount() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#commit-count");
+  const count = p.locator("#commit-count");
+  const tab = p.locator("[data-page=commits]");
+  const requests = () => p.evaluate(() => sent.filter(r => r.action === "commits").length);
+  await p.evaluate(() => {
+    window.updates = { state: "MERGED", active: false, ahead: 0, behind: 1 };
+    window.holdCommits = true;
+    return load();
+  });
+  assert(await count.isHidden());
+  await p.evaluate(() => {
+    window.holdCommits = false;
+    window.historyRows = [{ id: "a".repeat(40) }, { id: "b".repeat(40) }];
+    return load();
+  });
+  await count.filter({ hasText: /^2$/ }).waitFor();
+  await p.evaluate(() => finishCommits());
+  assert.equal(await count.textContent(), "2");
+  const before = await requests();
+  await tab.click();
+  await p.waitForSelector("#commits .commit-row");
+  assert.equal(await p.locator("#commits .commit-row").count(), 2);
+  assert.equal(await requests(), before);
+  await p.click("[data-page=overview]");
+  await p.evaluate(() => {
+    window.failCommits = true;
+    return load();
+  });
+  assert(await count.isHidden());
+  assert(await p.isVisible("#overview"));
+  await p.evaluate(() => {
+    window.failCommits = false;
+    window.historyRows = [];
+  });
+  await tab.click();
+  await p.getByText("No commits", { exact: true }).waitFor();
+  assert.equal(await count.textContent(), "0");
   await p.close();
 }
 
@@ -805,6 +853,7 @@ try {
   await descriptionTemplates();
   await creation();
   await versionMenus();
+  await mergedCommitCount();
   await detail();
   await collaboration();
   await requestOverview();
