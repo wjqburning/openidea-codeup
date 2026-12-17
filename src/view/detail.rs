@@ -1,8 +1,10 @@
 //! One session per keyed editor. Review commands are bound to its current revision.
+mod diff;
 use super::{
     inbox::{InboxResult, InboxState},
     *,
 };
+pub(crate) use diff::diff_action;
 use openidea_plugin::views::{TabBadge, ViewEvent as TabEvent, WebTab, WebTabPatch};
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Weak};
@@ -14,6 +16,7 @@ struct Editor {
     tab_title: String,
     badge_count: Option<u64>,
     tab_key: String,
+    diff_session: u64,
     choices: creation::Session,
     review: Option<ReviewState>,
     commits: Option<Vec<Commit>>,
@@ -41,6 +44,7 @@ fn tab_title(mr: &Mr) -> String {
 pub(super) fn open(api: &Api, mr: Mr, inbox: &InboxState, session: &str) -> ResultOf<()> {
     let key = format!("{session}:{}", api.request_key(&mr));
     let title = tab_title(&mr);
+    let diff_session = getrandom::u64().map_err(|e| e.to_string())?;
     let mut tab = WebTab::new(TAB, &key, &title);
     tab.params = Some(json!({"locale":host::locale(),"sample":api.demo()}).to_string());
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
@@ -57,6 +61,7 @@ pub(super) fn open(api: &Api, mr: Mr, inbox: &InboxState, session: &str) -> Resu
                 tab_title: String::new(),
                 badge_count: None,
                 tab_key: key.clone(),
+                diff_session,
                 review: None,
                 commits: None,
                 revision: 0,
@@ -288,6 +293,11 @@ impl Editor {
                     Target::Detail(self.tab_key.clone(), self.revision),
                 );
             }
+            Action::Review {
+                command: ReviewCommand::Open { ref key },
+            } if r.open_review(api, self.diff_session, self.revision, key)? => {
+                return Ok(Value::Null);
+            }
             Action::Review { command } => {
                 let (data, wrote) = r.run(api, command)?;
                 if wrote {
@@ -497,6 +507,18 @@ pub(super) fn with_review<T>(
 ) -> Option<T> {
     with_editor(key, revision, |editor| {
         Some(f(editor.review.as_mut()?, &editor.api))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn open_review(key: &str, revision: u32, row: &str) -> Option<ResultOf<bool>> {
+    with_editor(key, revision, |editor| {
+        Some(
+            editor
+                .review
+                .as_mut()?
+                .open_review(&editor.api, editor.diff_session, revision, row),
+        )
     })
 }
 

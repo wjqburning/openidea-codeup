@@ -1,11 +1,13 @@
 # Host compatibility and release status
 
-**0.3.0 development preview.** Both packages use the [official 1.24 SDK](https://github.com/l0ng-ai/openidea/tree/9ad221ca833efb373cd1d42d81fc1a87c4479b7c/sdk/rust/openidea-plugin).
-Use a matching [upstream build](installation.md). A compatible published desktop release has not been verified.
+**0.3.0 development preview.** Both packages use the [official API 1.24 SDK](https://github.com/l0ng-ai/openidea/tree/e463c388ca6a6eed6570ead0de3844c19f73cb4c/sdk/rust/openidea-plugin).
+Use the [matching upstream build](installation.md). A compatible published desktop release has not been verified.
 
 ## Review surfaces
 
-- [#9620](https://github.com/l0ng-ai/openidea/pull/9620) provides the native review panel. It shares the Codeup tool window with the web inbox. Select **Native review** in either editor tab for file icons, grouping, expansion, preview, opening a read-only Diff and locating its source.
+- [#9620](https://github.com/l0ng-ai/openidea/pull/9620) provides the native review panel. It shares the Codeup tool window with the web inbox. Select **Native review** in either editor tab for file icons, grouping, expansion, preview, opening a Diff and locating its source.
+- [#10618](https://github.com/l0ng-ai/openidea/pull/10618) adds native Diff discussions. Only the latest target-to-source comparison of an open, connected MR offers publishing. The offline sample shows existing discussions without write controls.
+- [#10773](https://github.com/l0ng-ai/openidea/pull/10773) lets **Go to comment line** open a read-only Diff at the original side and line. The review Diff uses a separate API with no initial line argument.
 - Both web tabs use standard tab messages. The inline tree and Diff use the same revision, comparison keys and file contents as the tool window. The plugin computes line ranges with `gix-imara-diff` and handles line comments in the tab.
 - The official interface does not embed a native view inside a web tab ([#10234](https://github.com/l0ng-ai/openidea/issues/10234)). The historical [integration branch](https://github.com/wjqburning/openidea/tree/codex/codeup-integration) demonstrated that layout. Neither build requires that fork.
 
@@ -18,7 +20,7 @@ from the manifest. Both changes are upstream.
 
 Browser session renewal requires the host implementation of
 [form-encoded secret placeholders](https://github.com/l0ng-ai/openidea/pull/9676).
-The pinned SDK's mock expands and form-encodes secrets before passing the
+The SDK's mock expands and form-encodes secrets before passing the
 request to the test handler. It redacts echoed secrets in the response.
 
 ## Before release

@@ -230,7 +230,15 @@ impl GuestReviewView for Mounted {
                 return self.active()?.discussion(DiscussionEvent::Button(id));
             }
             Event::Tree(ViewEvent::Activate(key)) => {
-                let (diff, path) = self.active()?.diff(&key)?.map_err(Error::Failed)?;
+                let target = self.active()?;
+                if let super::Target::Detail(tab, rev) = &target
+                    && detail::open_review(tab, *rev, &key)
+                        .ok_or(Error::Stale)?
+                        .map_err(Error::Failed)?
+                {
+                    return Ok(());
+                }
+                let (diff, path) = target.diff(&key)?.map_err(Error::Failed)?;
                 return open_diff(
                     &Target {
                         row_key: key.clone(),

@@ -2,19 +2,19 @@
 
 For OpenIDEA v0.1.60 (API 1.23), follow the [signed 0.2.0 Beta installation instructions](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
 
-For the unreleased 0.3.0 plugin, use the official OpenIDEA source with plugin API 1.24 for both builds.
-The commands below use the same upstream revision as the plugin SDK.
+Both 0.3.0 builds use the official OpenIDEA SDK pinned in [Cargo.toml](../Cargo.toml).
+Use the same upstream revision for the CLI and desktop app. Earlier API 1.24
+builds can lack the review and line navigation calls.
 See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
 
 Follow OpenIDEA's [platform prerequisites](https://github.com/l0ng-ai/openidea/blob/main/docs/en/contribute/setup.mdx)
-for Rust, Node, pnpm and Tauri. In a new parent directory, use the following
-commands in a POSIX shell.
+for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX shell.
 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
-git -C openidea switch --detach 9ad221ca833efb373cd1d42d81fc1a87c4479b7c
+git -C openidea switch --detach e463c388ca6a6eed6570ead0de3844c19f73cb4c
 git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
@@ -95,4 +95,4 @@ remotes, projects or credentials.
 
 - Rebuild the same variant, then use **Reload** in the plugin's settings. Reopen MR tabs if prompted.
 - To remove the link, run `openidea-plugin unlink plugin` or `openidea-plugin unlink target/preview/plugin` in the same terminal and reopen plugin settings.
-- If the plugin is missing, check `openidea-plugin links`, the host identifier and the plugins directory. If validation rejects `review`, verify that the CLI and host both support API 1.24.
+- If the plugin is missing, check `openidea-plugin links`, the host identifier and the plugins directory. If validation rejects `review` or a Diff import, check both the CLI and the running host against the revision above.

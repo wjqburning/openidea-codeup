@@ -1,6 +1,7 @@
 //! Tool windows own the inbox. Each editor tab owns its comparison and preview.
 mod comparison;
 mod detail;
+pub(crate) use detail::diff_action;
 pub(crate) mod inbox;
 #[cfg(target_arch = "wasm32")]
 mod native;
@@ -202,6 +203,13 @@ impl ReviewState {
             }
         }
         if let Mode::Comments(d) = &self.mode {
+            if self.selected_position().is_some() {
+                r.toolbar.push(button(
+                    "open-line",
+                    tr("Go to comment line", "跳转到评论行"),
+                    None,
+                ));
+            }
             r.toolbar.push(button(
                 "transcript",
                 tr("Read full discussion", "查看完整评论和回复"),
@@ -442,6 +450,9 @@ impl ReviewState {
             }
             Line { target } if !api.demo() => wrote = self.line_comment(api, target)?,
             Button { id, .. } if id == "transcript" => self.open_transcript(api)?,
+            Button { id, key } if id == "open-line" && key == self.selected_thread => {
+                self.open_comment_line(api)?;
+            }
             Button { id, key }
                 if !api.demo()
                     && key.is_some()
@@ -580,15 +591,8 @@ fn render_discussion(r: &mut Review, d: &Discussion, files: &Files) {
 pub(crate) struct LineComment {
     row_key: String,
     comparison_key: String,
-    side: CommentSide,
+    side: openidea_plugin::ReviewSide,
     line: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum CommentSide {
-    Left,
-    Right,
 }
 
 impl ReviewState {
@@ -611,26 +615,12 @@ impl ReviewState {
             )
             .into());
         }
-        let line = event.line.checked_add(1).ok_or("Invalid line")?;
-        let comparison = self.comparison(api, &event.row_key)?;
-        let (path, snapshot) = match event.side {
-            CommentSide::Left => (&comparison.change.old_path, &comparison.text.left),
-            CommentSide::Right => (&comparison.change.new_path, &comparison.text.right),
-        };
-        let path = path
-            .as_deref()
-            .ok_or("Missing review file path")?
-            .to_owned();
-        if !snapshot
-            .as_ref()
-            .is_some_and(|text| text.lines().nth(event.line as usize).is_some())
-        {
-            return Err(tr(
-                "Select a line in the reviewed file",
-                "请选择评审文件中的一行",
-            )
-            .into());
-        }
+        let index = self
+            .index(&event.row_key)
+            .ok_or_else(crate::actions::stale)?;
+        self.comparison_at(api, index)?;
+        let anchor = self.line_anchor(index, event.side, event.line)?;
+        let (path, line, ..) = anchor.file.ok_or("Missing review file path")?;
         let publish = tr("Publish line comment", "发布行内评论");
         let draft = tr("Save line comment as draft", "将行内评论保存为草稿");
         let options = [
@@ -645,27 +635,9 @@ impl ReviewState {
             Some("draft") => (Publication::Draft, draft),
             _ => return Ok(false),
         };
-        let prompt = format!("{} · !{} · {path}:{line}", title, self.mr.local_id);
+        let prompt = format!("{title} · !{} · {path}:{line}", self.mr.local_id);
         if let Some(content) = host::input_multiline(&prompt, None).map_err(|e| e.to_string())? {
-            let patch = match event.side {
-                CommentSide::Left => &self.pair.left,
-                CommentSide::Right => &self.pair.right,
-            };
-            api.post_comment(
-                &self.mr,
-                CommentAnchor {
-                    patch: &patch.patch_set_biz_id,
-                    file: Some((
-                        &path,
-                        line,
-                        &self.pair.left.patch_set_biz_id,
-                        &self.pair.right.patch_set_biz_id,
-                    )),
-                    parent: None,
-                },
-                &content,
-                publication,
-            )?;
+            api.post_comment(&self.mr, anchor, &content, publication)?;
             if publication == Publication::Draft {
                 host::notify(
                     NotificationLevel::Info,
@@ -702,6 +674,21 @@ impl ReviewState {
         Some(comment)
     }
 
+    fn refresh_counts(&mut self, api: &Api) {
+        // A reply may change the server's discussion totals independently of its parent.
+        match api.detail(&self.mr) {
+            Ok(mr) => {
+                self.mr.total_comment_count = mr.total_comment_count;
+                self.mr.un_resolved_comment_count = mr.un_resolved_comment_count;
+            }
+            Err(error) => {
+                self.mr.total_comment_count = None;
+                self.mr.un_resolved_comment_count = None;
+                host::notify(NotificationLevel::Warning, "Codeup", &error);
+            }
+        }
+    }
+
     fn discuss(&mut self, api: &Api, action: &str) -> ResultOf<bool> {
         let Some(comment) = self.selected_comment() else {
             return Err(tr("Select a discussion first", "请先选择一条讨论").into());
@@ -736,18 +723,7 @@ impl ReviewState {
             }
             _ => return Err(crate::actions::stale()),
         };
-        // A reply may change the server's discussion totals independently of its parent.
-        match api.detail(&self.mr) {
-            Ok(mr) => {
-                self.mr.total_comment_count = mr.total_comment_count;
-                self.mr.un_resolved_comment_count = mr.un_resolved_comment_count;
-            }
-            Err(error) => {
-                self.mr.total_comment_count = None;
-                self.mr.un_resolved_comment_count = None;
-                host::notify(NotificationLevel::Warning, "Codeup", &error);
-            }
-        }
+        self.refresh_counts(api);
         self.selected_thread = None;
         let Mode::Comments(d) = &mut self.mode else {
             unreachable!()

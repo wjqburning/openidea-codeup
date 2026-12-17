@@ -26,6 +26,15 @@ use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 pub struct Codeup;
 
 impl Plugin for Codeup {
+    fn handle_events(&mut self, events: &[openidea_plugin::Event], _: &Invocation) {
+        for action in events
+            .iter()
+            .filter_map(openidea_plugin::Event::diff_review_action)
+        {
+            view::diff_action(action);
+        }
+    }
+
     fn run_command(
         &mut self,
         id: &str,

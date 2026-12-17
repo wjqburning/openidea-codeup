@@ -6,6 +6,8 @@
 - Keep the filterable inbox, creation and detail tabs from 0.2.0 on the main branch.
 - Open the same comparison in OpenIDEA's native review tool window using API 1.24.
   The inline viewer still supports side-by-side diffs and line comments.
+- Read and reply to threads, publish line comments and resolve or reopen discussions in native review Diffs.
+- Jump from a matched comment to its line in a read-only IDE Diff.
 - Isolate reviews by window and invalidate stale comparisons on revision changes or tab closure.
 - Provide a separate offline sample build for trying the workflow without a Codeup account.
 

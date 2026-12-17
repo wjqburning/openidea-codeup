@@ -52,6 +52,14 @@ async function open(name, locale = "en", versions) {
               return;
             }
             if (event) window.collapsed = ["collapseAll", "collapse"].includes(event.kind);
+            if (window.discussion) {
+              const thread = "thread:sample";
+              return reply({
+                discussion: true, selected: thread, side: "right", line: 2, transcript: "Check the total",
+                rows: [{ key: thread, label: "L2  Check the total", parent: null, path: "src/a.rs" }],
+                toolbar: [{ id: "open-line", label: "Go to comment line" }],
+              });
+            }
             const rows = [{ key: "src", label: "src", parent: null, expandable:true, expanded:!window.collapsed },
               ...["a.rs","b.rs"].map(key => ({key, parent:"src", path:"src/" + key, label:key, status:"modified", detail:"+2 −1"}))];
             return reply({rows, toolbar:[{id:"add-line-comment"}], status:"2 files"});
@@ -98,7 +106,8 @@ async function open(name, locale = "en", versions) {
             if (window.rejectComparison) return window.receive(JSON.stringify({ id: r.id, error: "Comparison failed" }));
             Object.assign(overview, { left: r.left, right: r.right, latest: r.left === "base" && r.right === (versions ? "three" : "two") });
             return reply({ revision: ++revision, overview });
-          case "files": return reply({ revision });
+          case "comments": window.discussion = true; return reply({ revision: ++revision });
+          case "files": window.discussion = false; return reply({ revision });
           case "commit":
           case "stepThread": return reply({ revision: ++revision });
           case "commits":
@@ -686,6 +695,21 @@ async function requestOverview() {
   await p.close();
 }
 
+async function commentLine() {
+  const p = await open("mr-detail");
+  await p.click("[data-page=files]");
+  await p.click("#discussion-filter");
+  await p.click("[data-page=comments]");
+  await p.waitForSelector(".rv-source");
+  await p.getByRole("button", { name: "Go to comment line" }).click();
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command),
+    { kind: "button", id: "open-line", key: "thread:sample" });
+  await p.click('[aria-label="Open in IDE Diff"]');
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command), { kind: "open", key: "thread:sample" });
+  await p.screenshot({path:"target/comment-line.png"});
+  await p.close();
+}
+
 async function embeddedReview() {
   const p = await open("mr-detail", "zh-CN");
   await p.waitForSelector("#left");
@@ -885,6 +909,7 @@ async function inbox() {
 try {
   await inbox();
   await embeddedReview();
+  await commentLine();
   await dropdownHeights();
   await descriptionTemplates();
   await creation();

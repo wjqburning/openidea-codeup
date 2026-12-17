@@ -225,9 +225,14 @@ or delete your own comments and replies in the activity feed. The version beside
 
 In **Files** on a draft or an existing MR, choose **Native review** to show the
 current comparison in the Codeup tool window. Group files by directory or switch
-to a flat list, preview a change and open its read-only Diff. The back arrow
-returns to the inbox. Use the inline viewer in the editor tab to add a line
-comment on the left or right side.
+to a flat list, preview a change and open its Diff. The back arrow returns to the inbox.
+
+For a connected, open MR on its latest target and source versions, select one
+line on either side to publish a comment. You can also reply, resolve or reopen
+a discussion. These actions write to Codeup immediately. To save a draft, use the
+inline viewer in the MR tab. The offline sample, draft MRs, older comparisons
+and individual commits stay read-only in the native Diff. Reopen the Diff after
+refreshing or closing the originating MR tab.
 
 After changing versions or branches, choose **Native review** again to review the
 new comparison. Closing the source tab clears its native review.
@@ -243,6 +248,8 @@ hidden when the count is zero or unavailable.
   or **Unresolved** and use the arrows to step through one thread at a time.
   Choose the filter again to restore the full list. Open a thread
   to preview the matching file Diff. The original line number stays on the row.
+  Choose **Go to comment line** to open a read-only IDE Diff at the matching
+  line on its original side. Use **Open in IDE Diff** to work with native discussion threads.
   Global discussions, ambiguous paths and comments known to belong to other
   patches stay visible without a Diff link. Use **Read full discussion** to include replies.
 - Click a line number on the left or right in the embedded Diff. Choose to publish or save a draft, then enter a comment on that

@@ -3,6 +3,8 @@ use crate::Codeup;
 use openidea_plugin::views::{TabBadge, ViewEvent, Views};
 use serde_json::{Value, json};
 
+mod diff_review;
+
 #[test]
 fn file_status_uses_the_same_wire_names_in_overview_and_review() {
     for (flag, status) in [
@@ -203,7 +205,14 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
             .iter()
             .find(|r| r["key"].as_str().unwrap().starts_with("thread:"))
             .unwrap();
-        review(json!({"kind":"select","key":row["key"]}));
+        let selected = review(json!({"kind":"select","key":row["key"]}));
+        assert!(
+            !selected["toolbar"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["id"] == "open-line")
+        );
         review(json!({"kind":"button","id":button,"key":row["key"]}));
         assert_eq!(
             host.web_tab_badge_texts().get(first).map(String::as_str),
@@ -452,8 +461,12 @@ fn web_inbox_to_revision_bound_review() {
     assert!(host.opened_diffs().is_empty());
     let open = json!({"kind":"open","key":key});
     assert!(run(1, open.clone()).get("error").is_none());
-    assert_eq!(host.opened_diffs().len(), 1);
-    let native = &host.opened_diffs()[0].0;
+    assert!(host.opened_diffs().is_empty());
+    let opened = host.opened_review_diffs();
+    assert_eq!(opened.len(), 1);
+    let (native, _, path, review) = &opened[0];
+    assert_eq!(path.as_str(), file["path"].as_str().unwrap());
+    assert!(review.can_comment);
     let name = file["path"].as_str().unwrap().rsplit('/').next().unwrap();
     assert_eq!(native.title, Some(format!("!41 · {name}")));
     assert_eq!(json!(native.left), preview["data"]["left"]);
@@ -462,7 +475,7 @@ fn web_inbox_to_revision_bound_review() {
     assert_eq!(json!(native.right_label), preview["data"]["rightLabel"]);
     assert!(run(0, open)["error"].is_string());
     assert!(run(1, json!({"kind":"preview","key":"unknown"}))["error"].is_string());
-    assert_eq!(host.opened_diffs().len(), 1);
+    assert_eq!(host.opened_review_diffs().len(), 1);
     let invalid = json!({"kind":"line","target":{"rowKey":key,"comparisonKey":key,"line":u32::MAX,"side":"right"}});
     assert!(run(1, invalid)["error"].is_string());
     let discussions = ask(json!({"id":8,"action":"comments","revision":1,"unresolved":false}));
@@ -480,6 +493,39 @@ fn web_inbox_to_revision_bound_review() {
     assert_eq!(selected["data"]["selected"], thread["key"]);
     assert!(!selected["data"]["transcript"].as_str().unwrap().is_empty());
     assert!(run(2, json!({"kind":"button","id":"resolve","key":"wrong"}))["error"].is_string());
+    let inline = tree["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == "src/cart/price.ts")
+        .unwrap();
+    let jump = json!({"kind":"button","id":"open-line","key":inline["key"]});
+    let selected = run(2, json!({"kind":"select","key":inline["key"]}));
+    assert!(
+        selected["data"]["toolbar"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == "open-line")
+    );
+    assert!(run(1, jump.clone())["error"].is_string());
+    assert!(run(2, json!({"kind":"button","id":"open-line","key":"wrong"}))["error"].is_string());
+    assert!(host.opened_diffs().is_empty());
+    assert!(run(2, jump).get("error").is_none());
+    assert_eq!(
+        host.opened_diff_positions(),
+        [(0, 1, openidea_plugin::ReviewSide::Right)]
+    );
+    assert_eq!(
+        host.opened_diffs()[0].1.as_deref(),
+        Some("src/cart/price.ts")
+    );
+    assert!(
+        run(2, json!({"kind":"open","key":inline["key"]}))
+            .get("error")
+            .is_none()
+    );
+    assert_eq!(host.opened_review_diffs().len(), 2);
     host.set_setting("repository", r#""""#);
     let refreshes = host.refreshed_views().len();
     let unlinked = inbox(json!({"id":7,"action":"button","key":"refresh"}));

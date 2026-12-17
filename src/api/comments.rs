@@ -55,12 +55,20 @@ fn text(value: &str) -> ResultOf<&str> {
 }
 
 impl Api {
-    fn discussion_rows(&self, m: &Mr, state: &str, unresolved: bool) -> ResultOf<Vec<Comment>> {
+    const DISCUSSIONS: &[&str] = &["INLINE_COMMENT", "GLOBAL_COMMENT"];
+
+    fn discussion_rows(
+        &self,
+        m: &Mr,
+        state: &str,
+        unresolved: bool,
+        kinds: &[&str],
+    ) -> ResultOf<Vec<Comment>> {
         let _task = self.task(tr("Load Codeup discussions", "加载云效讨论"));
         let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
         let mut rows = Vec::new();
         // Without a comment type Codeup can return only the global discussion.
-        for kind in ["INLINE_COMMENT", "GLOBAL_COMMENT"] {
+        for kind in kinds {
             for resolved in [false, true] {
                 if unresolved && resolved {
                     break;
@@ -80,7 +88,7 @@ impl Api {
         }
         let mut result = Vec::new();
         let mut seen = HashSet::new();
-        for mut row in self.discussion_rows(m, "DRAFT", true)? {
+        for mut row in self.discussion_rows(m, "DRAFT", true, Self::DISCUSSIONS)? {
             if row.is_deleted || !row.owned_by(&self.uid) || row.state.as_deref() != Some("DRAFT") {
                 continue;
             }
@@ -166,6 +174,19 @@ impl Api {
         }
     }
     pub fn comments(&self, m: &Mr, unresolved: bool) -> ResultOf<Vec<Comment>> {
+        self.published_comments(m, unresolved, Self::DISCUSSIONS)
+    }
+
+    pub(crate) fn inline_comments(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
+        self.published_comments(m, false, &["INLINE_COMMENT"])
+    }
+
+    fn published_comments(
+        &self,
+        m: &Mr,
+        unresolved: bool,
+        kinds: &[&str],
+    ) -> ResultOf<Vec<Comment>> {
         fn published(c: &mut Comment) -> bool {
             if c.is_deleted || c.state.as_deref() == Some("DRAFT") {
                 return false;
@@ -175,7 +196,7 @@ impl Api {
             }
             true
         }
-        let mut rows = self.discussion_rows(m, "OPENED", unresolved)?;
+        let mut rows = self.discussion_rows(m, "OPENED", unresolved, kinds)?;
         rows.retain_mut(published);
         Ok(rows)
     }

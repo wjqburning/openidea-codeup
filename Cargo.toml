@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 preview = []
 
 [dependencies]
-openidea-plugin = { git = "https://github.com/l0ng-ai/openidea.git", rev = "9ad221ca833efb373cd1d42d81fc1a87c4479b7c" }
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea.git", rev = "e463c388ca6a6eed6570ead0de3844c19f73cb4c" }
 gix-imara-diff = { version = "=0.3.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

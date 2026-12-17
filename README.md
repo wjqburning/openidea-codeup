@@ -5,7 +5,7 @@
 > [!WARNING]
 > **0.3.0 is in development and has not been released.**
 > On OpenIDEA v0.1.60 (API 1.23), use the signed [0.2.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.2.0) and its [installation guide](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
-> Build [upstream OpenIDEA](docs/installation.md) with plugin API 1.24.
+> Build the [pinned upstream OpenIDEA revision](docs/installation.md) with native Diff discussions ([#10618](https://github.com/l0ng-ai/openidea/pull/10618)) and line navigation ([#10773](https://github.com/l0ng-ai/openidea/pull/10773)).
 > [#9620](https://github.com/l0ng-ai/openidea/pull/9620) provides the native review tool window.
 > The editor tabs use a shared inline viewer while [#10234](https://github.com/l0ng-ai/openidea/issues/10234) tracks native embedding.
 

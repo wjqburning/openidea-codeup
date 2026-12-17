@@ -362,7 +362,7 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
         let version = if tail.contains("/41/") { 3 } else { 2 };
         return match (query["comment_type"].as_str(), query["resolved"].as_bool()) {
             (Some("INLINE_COMMENT"), Some(false)) => Ok(
-                json!([{"author":{"name":"Lin"},"filePath":"src/cart/price.ts","line_number":2,"related_patchset":{"patchSetBizId":format!("s{version}"),"versionNo":version},"comment_time":"2026-10-03T12:00:00Z","content":"金额为零时也保留两位小数吗？","resolved":false}]),
+                json!([{"author":{"name":"Lin"},"filePath":"src/cart/price.ts","comment_biz_id":"price-question","from_patchset_biz_id":"t1","to_patchset_biz_id":format!("s{version}"),"line_number":2,"related_patchset":{"patchSetBizId":format!("s{version}"),"versionNo":version},"comment_time":"2026-10-03T12:00:00Z","content":"金额为零时也保留两位小数吗？","resolved":false}]),
             ),
             (Some("GLOBAL_COMMENT"), Some(true)) => Ok(
                 json!([{"author":{"name":"Sam"},"comment_time":"2026-10-03T13:00:00Z","last_resolved_status_change_time":"2026-10-03T13:15:00Z","last_resolved_status_change_user":{"name":"Sam"},"content":"已补充回归测试。","resolved":true}]),

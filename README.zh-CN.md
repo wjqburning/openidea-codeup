@@ -3,9 +3,9 @@
 [English](README.md) · [界面截图](docs/screenshots/README.md) · [使用指南](docs/user-guide.md)
 
 > [!WARNING]
-> **主分支为开发中的 0.3.0，尚未发布。**
+> **0.3.0 正在开发中，尚未发布。**
 > 使用 OpenIDEA v0.1.60（API 1.23）时，请按[安装说明](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta)安装已签名的 [0.2.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.2.0)。
-> 请使用包含 [#9620](https://github.com/l0ng-ai/openidea/pull/9620) 的官方 OpenIDEA 源码构建宿主和 CLI，插件 API 需为 1.24。
+> 请按[安装说明](docs/installation.md)使用指定的 OpenIDEA 官方源码构建宿主和 CLI，该版本包含原生行评（[#10618](https://github.com/l0ng-ai/openidea/pull/10618)）和行定位（[#10773](https://github.com/l0ng-ai/openidea/pull/10773)）。
 > 在「文件改动」中点击「原生评审」，即可在 Codeup 工具窗口查看原生文件树和 Diff，点返回箭头恢复列表。
 > 页内对比和行评由插件提供。Web Tab 内嵌原生评审的进展见 [#10234](https://github.com/l0ng-ai/openidea/issues/10234)。
 

@@ -68,6 +68,25 @@ pub(crate) fn stale() -> String {
     )
     .into()
 }
+pub(crate) fn current_request(api: &Api, shown: &Mr) -> ResultOf<Mr> {
+    let live = api.detail(shown)?;
+    if live.state() != shown.state()
+        || live.source_project_id != shown.source_project_id
+        || live.source_branch != shown.source_branch
+        || live.target_branch != shown.target_branch
+    {
+        return Err(stale());
+    }
+    Ok(live)
+}
+
+pub(crate) fn require_latest(api: &Api, live: &Mr, pair: &Pair) -> ResultOf<()> {
+    if !same_pair(pair, &Pair::latest(&api.patches(live)?)?) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 pub(crate) fn same_pair(a: &Pair, b: &Pair) -> bool {
     [&a.left, &a.right]
         .into_iter()
@@ -137,18 +156,9 @@ impl Change {
         }
         let _task =
             openidea_plugin::host::begin_task(tr("Update merge request", "更新合并请求"), false);
-        let live = api.detail(shown)?;
-        if live.state() != shown.state()
-            || live.source_project_id != shown.source_project_id
-            || live.source_branch != shown.source_branch
-            || live.target_branch != shown.target_branch
-        {
-            return Err(stale());
-        }
-        if matches!(self, Self::Review { .. } | Self::Merge { .. })
-            && !same_pair(pair, &Pair::latest(&api.patches(&live)?)?)
-        {
-            return Err(stale());
+        let live = current_request(api, shown)?;
+        if matches!(self, Self::Review { .. } | Self::Merge { .. }) {
+            require_latest(api, &live, pair)?;
         }
         let allowed = match self {
             Self::Review {

@@ -159,7 +159,7 @@ class ReviewPane {
       const data = await this.send(kind, args);
       if (ticket !== this.selection || !this.tree.isConnected) return;
       this.message.replaceChildren();
-      if (kind === "button" && args.id !== "transcript") {
+      if (kind === "button" && ["reply", "resolve", "reopen"].includes(args.id)) {
         this.render(data);
         const next = data.selected || data.rows.find(row => this.isThread(row) || row.path)?.key;
         await this.select(next);

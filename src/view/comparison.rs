@@ -73,6 +73,10 @@ impl creation::DraftReview {
 impl ReviewState {
     pub(super) fn comparison(&mut self, api: &Api, key: &str) -> ResultOf<Comparison<'_>> {
         let i = self.index(key).ok_or("Outdated comparison")?;
+        self.comparison_at(api, i)
+    }
+
+    pub(super) fn comparison_at(&mut self, api: &Api, i: usize) -> ResultOf<Comparison<'_>> {
         let files = self.current_files();
         let file = &files.changes[i];
         let file_key = &files.keys[i];
