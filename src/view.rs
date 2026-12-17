@@ -28,6 +28,8 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Default, Serialize)]
 struct Review {
     rows: Vec<Row>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    search: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     toolbar: Vec<Button>,

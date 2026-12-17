@@ -60,7 +60,7 @@ fn saved_status_is_scoped_to_the_account_organization_and_repository() {
     use super::inbox::RequestList;
     let (_host, mut api) = wire();
     let mut list = RequestList::restore(&api, Filter::All).unwrap();
-    let closed = list.choose("openidea.choice.off.closed").unwrap().unwrap();
+    let closed = list.choose("openidea.choice.off.closed").unwrap();
     list.apply(&api, closed.clone()).unwrap();
     let initial = (api.org.clone(), api.uid.clone(), api.repo);
     for (org, uid, repo) in [
@@ -106,7 +106,7 @@ fn inbox_restores_only_successful_status_changes_for_the_same_scope() {
     let (host, api) = wire();
     let mut mine = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(mine.query, ListQuery::opened(Filter::Mine));
-    let merged = mine.choose("openidea.choice.off.merged").unwrap().unwrap();
+    let merged = mine.choose("openidea.choice.off.merged").unwrap();
     mine.apply(&api, merged.clone()).unwrap();
     let mut reopened = RequestList::restore(&api, Filter::Mine).unwrap();
     assert_eq!(reopened.query, merged);
@@ -116,7 +116,7 @@ fn inbox_restores_only_successful_status_changes_for_the_same_scope() {
             ListQuery::opened(scope)
         );
     }
-    let reset = reopened.choose("reset").unwrap().unwrap();
+    let reset = reopened.choose("reset").unwrap();
     reopened.apply(&api, reset).unwrap();
     assert_eq!(
         RequestList::restore(&api, Filter::Mine).unwrap().query,
@@ -2184,7 +2184,7 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
     assert_eq!(list.rows.len(), 1);
     let q = select_filter(&list, &api, "label", &["bug"]).unwrap();
     assert_eq!(q.labels.len(), 1);
-    let q = list.choose("openidea.choice.off.closed").unwrap().unwrap();
+    let q = list.choose("openidea.choice.off.closed").unwrap();
     let list = RequestList::fetch(&api, q).unwrap();
     assert!(!list.fields().iter().any(|f| f.0 == "kinds"));
 }
@@ -2243,7 +2243,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         "openidea.filter.label",
     ];
     assert_eq!(ids(&list), defaults);
-    assert!(list.choose("openidea.choice.on.opened").unwrap().is_none());
+    assert!(list.choose("openidea.choice.on.opened").is_none());
     assert!(select_filter(&list, &api, "kinds", &[]).is_none());
     for (field, keys) in [
         ("author", vec!["lin"]),
@@ -2254,8 +2254,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         ("search", vec![" 金额 "]),
     ] {
         let changed = if field == "search" {
-            host.answer_next_prompt(Some(&keys));
-            list.choose("search").unwrap()
+            list.search(keys[0])
         } else {
             select_filter(&list, &api, field, &keys)
         };
@@ -2312,7 +2311,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert_eq!(picker.initial(&api).unwrap()["selected"][0]["id"], "main");
     drop(picker);
     assert_eq!(list.query.target.as_deref(), Some("main"));
-    let q = list.choose("openidea.choice.off.merged").unwrap().unwrap();
+    let q = list.choose("openidea.choice.off.merged").unwrap();
     assert!(q.kinds.is_empty());
     assert_eq!(q.labels, list.query.labels);
     let mut changed = list.rows[0].clone();
@@ -2321,17 +2320,17 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert!(list.rows.is_empty());
     assert_eq!(list.counts[ListState::Opened as usize], Some(0));
     assert_eq!(
-        list.choose("reset").unwrap().unwrap(),
+        list.choose("reset").unwrap(),
         ListQuery::opened(Filter::All)
     );
     let mine = RequestList::fetch(&api, ListQuery::opened(Filter::Mine)).unwrap();
     assert!(crate::filters::Picker::start(&mine, "author").is_err());
     assert!(!mine.fields().iter().any(|v| v.0 == "author"));
-    let q = mine.choose("openidea.choice.off.merged").unwrap().unwrap();
+    let q = mine.choose("openidea.choice.off.merged").unwrap();
     let mine = RequestList::fetch(&api, q).unwrap();
     assert_eq!(mine.rows[0].local_id, 39);
     assert_eq!(
-        mine.choose("reset").unwrap().unwrap(),
+        mine.choose("reset").unwrap(),
         ListQuery::opened(Filter::Mine)
     );
     let pending = RequestList::fetch(&api, ListQuery::opened(Filter::Pending)).unwrap();
@@ -2344,12 +2343,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     );
     assert_eq!(ids(&pending)[0], "openidea.choice.on.opened");
     assert!(!pending.controls()[0].2);
-    assert!(
-        pending
-            .choose("openidea.choice.off.merged")
-            .unwrap()
-            .is_none()
-    );
+    assert!(pending.choose("openidea.choice.off.merged").is_none());
     assert!(crate::filters::Picker::start(&pending, "reviewer").is_err());
     assert!(pending.fields().iter().any(|v| v.0 == "label"));
     assert!(!pending.fields().iter().any(|v| v.0 == "reviewer"));

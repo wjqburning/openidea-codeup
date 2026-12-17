@@ -3,6 +3,7 @@ const strings = {
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
   all: ["All", "全部"], ok: ["OK", "确定"], cancel: ["Cancel", "取消"],
   more: ["Load more", "加载更多"], search: ["Search", "搜索"], empty: ["No matches", "无匹配结果"],
+  searchHint: ["Title, MR link, !number or id:business-id", "输入标题、MR 链接、!编号或 id:业务ID"],
   newLabel: ["New", "新建"], manage: ["Manage", "管理"],
 };
 // Each mounted inbox gets its own editor keys, including duplicate project windows.
@@ -61,7 +62,7 @@ async function act(action, key) {
     if (data.locale) setLocale(data.locale);
     if (data.scopes) scopes = data.scopes;
     render(data.review);
-    if (action === "apply" || action === "scope" || (action === "button" && !["openidea.loadMore", "retry-page", "new-mr"].includes(key))) $("requests").scrollTop = 0;
+    if (action === "search" || action === "apply" || action === "scope" || (action === "button" && !["openidea.loadMore", "retry-page", "new-mr"].includes(key))) $("requests").scrollTop = 0;
   } catch (error) {
     $("error").textContent = error.message;
   } finally {
@@ -98,7 +99,11 @@ function render(data) {
   }
   for (const { id, enabled, label, icon } of data.toolbar) {
     const field = id.startsWith("openidea.filter.") && id.split(".").at(-1);
-    const run = () => field ? filter(el, field) : act("button", id);
+    const run = () => {
+      if (field) return filter(el, field);
+      if (id === "search") return search(el, data.search);
+      return act("button", id);
+    };
     const el = expui.has(icon) ? iconButton(label, icon, run) : button(label, run);
     if (field) el.append(iconNode("chevron-down"));
     el.title = label;
@@ -133,6 +138,26 @@ $("scope").onclick = () => {
   popup.append(list);
   list.querySelector("[aria-pressed=true]").focus();
 };
+
+function search(el, value = "") {
+  if (!show(el, false)) return;
+  const form = node("form", "inbox-buttons");
+  const input = node("input");
+  input.type = "search";
+  input.placeholder = t("searchHint");
+  input.setAttribute("aria-label", t("search"));
+  input.value = value;
+  const submit = node("button", "primary", t("search"));
+  submit.type = "submit";
+  form.onsubmit = event => {
+    event.preventDefault();
+    void act("search", input.value);
+  };
+  form.append(input, button(t("cancel"), () => { hide(); el.focus(); }), submit);
+  popup.append(form);
+  input.focus();
+  input.select();
+}
 
 async function filter(el, field) {
   if (!show(el, field === "kinds")) return;

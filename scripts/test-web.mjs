@@ -768,6 +768,10 @@ async function inbox() {
       window.pane ??= pane;
       if (pane?.length !== 4 || JSON.stringify(window.pane) !== JSON.stringify(pane)) throw new Error("Missing or inconsistent inbox key");
       window.sent.push({action,key});
+      if(action==="search") {
+        if (key==="timeout") return;
+        review.search = key;
+      }
       if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
       const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
         action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,locale:"zh-CN"};
@@ -778,12 +782,37 @@ async function inbox() {
   assert.match(await p.innerText("#scope"),/我发起的/);
   await p.evaluate(() => receive(JSON.stringify({event:"reviewMounted",key:"mount-1"})));
   assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"bind",key:"mount-1"});
+  await p.clock.install();
   for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","搜索"],["reset","重置"]]) {
     const control = p.getByRole("button", {name:label, exact:true});
     const icon = control.locator("svg[aria-hidden=true]");
     assert.equal(await icon.isVisible(), true);
     assert.equal((await icon.boundingBox()).width, 16);
+    const before = await p.evaluate(() => sent.length);
     await control.click();
+    if (id === "search") {
+      const input = p.getByRole("searchbox", {name:"搜索"});
+      assert(await input.isVisible());
+      await p.screenshot({path:"target/inbox-search.png"});
+      await input.fill("Review");
+      await p.clock.fastForward(90_000);
+      assert.equal(await p.evaluate(() => sent.length), before);
+      assert.equal(await p.innerText("#error"), "");
+      await input.press("Enter");
+      assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"search",key:"Review"});
+      await control.click();
+      assert.equal(await input.inputValue(), "Review");
+      await input.press("Escape");
+      assert(await input.isHidden());
+      assert.equal(await p.evaluate(() => sent.length), before + 1);
+      await control.click();
+      await input.fill("timeout");
+      await p.click("#options .primary");
+      await p.clock.fastForward(66_000);
+      assert.match(await p.innerText("#error"), /请求超时/);
+      assert.equal(await p.evaluate(() => pending.size), 0);
+      continue;
+    }
     assert.deepEqual(await p.evaluate(()=>sent.at(-1)), {action:"button",key:id});
   }
   assert(await p.locator("#requests [data-icon=toolwindow-pull-requests]").isVisible());
@@ -834,7 +863,6 @@ async function inbox() {
     }
   }), 0);
 
-  await p.clock.install();
   await p.evaluate(() => {
     receive(JSON.stringify({event:"updated", review:{rows:[], toolbar:[
       {id:"login", label:"登录云效", enabled:true},

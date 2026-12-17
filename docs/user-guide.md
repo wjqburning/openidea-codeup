@@ -75,6 +75,10 @@ are combined by user ID. Checked entries survive changes to the search.
 The label picker also offers **New** and **Manage** for live repositories.
 **Reset** returns to open requests in the same scope and clears the title search.
 
+Open **Search** and press Enter or click **Search** to submit. Time spent
+typing does not count against the request timeout. Escape cancels the search.
+Submit an empty field to clear the title filter.
+
 To open a request directly, enter `!42`, `#42`, a Codeup URL ending in
 `/change/42`, or `id:` followed by the MR business ID in Search. The target
 must match the current repository. This keeps the list filters in place.

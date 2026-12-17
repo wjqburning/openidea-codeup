@@ -365,6 +365,28 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
 }
 
 #[test]
+fn submitted_search_preserves_filters_across_direct_navigation_and_clears() {
+    let host = web_inbox_host();
+    let inbox = |message| inbox_command(&host, message);
+    inbox(json!({"id":1,"action":"load"}));
+    inbox(json!({"id":2,"action":"scope","key":"all"}));
+    let search = |text| inbox(json!({"id":3,"action":"search","key":text}));
+    let result = search(" 金额 ");
+    assert_eq!(result["review"]["search"], "金额");
+    assert_eq!(result["review"]["rows"][0]["key"], "mr:7:42");
+    let requests = host.requests().len();
+    search("金额");
+    assert_eq!(host.requests().len(), requests);
+    let opened = search("!41");
+    assert_eq!(opened["review"]["search"], "金额");
+    assert_eq!(opened["review"]["selected"], "mr:7:41");
+    assert_eq!(host.web_tabs().len(), 1);
+    let cleared = search("  ");
+    assert!(cleared["review"].get("search").is_none());
+    assert_eq!(cleared["review"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn web_inbox_to_revision_bound_review() {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);

@@ -137,6 +137,7 @@ impl Inbox {
     fn render(&self) -> Review {
         let mut r = Review {
             selected: self.visible_requests.last().cloned(),
+            search: self.list.query.search.clone(),
             ..Review::default()
         };
         if let Some(e) = &self.error {
@@ -272,12 +273,7 @@ impl Inbox {
                 self.list.load_more(&self.api)
             }
             action if self.created_to_open.is_none() => {
-                if let Some(query) = self.list.choose(action)? {
-                    if action == "search"
-                        && let Some(mr) = self.api.request_reference(&query.search)?
-                    {
-                        return self.open_detail(mr, state);
-                    }
+                if let Some(query) = self.list.choose(action) {
                     self.list.apply(&self.api, query)?;
                 }
                 Ok(())
@@ -372,6 +368,7 @@ enum Action {
     Release,
     Scope(String),
     Button(String),
+    Search(String),
     Select(String),
     Filter(String),
     Lookup {
@@ -523,6 +520,28 @@ impl InboxPane {
                         self.open_creation(inbox)?;
                     } else if let Err(e) = inbox.handle_button(&id, &self.state) {
                         inbox.error = Some(e);
+                    }
+                }
+            }
+            Action::Search(text) => {
+                let mut slot = self.state.borrow_mut();
+                let Ok(Some(inbox)) = &mut *slot else {
+                    return Err(Error::Stale);
+                };
+                if inbox.created_to_open.is_some() {
+                    return Err(Error::Stale);
+                }
+                inbox.picker = None;
+                inbox.error = None;
+                if let Some(query) = inbox.list.search(&text) {
+                    if let Some(mr) = inbox
+                        .api
+                        .request_reference(&query.search)
+                        .map_err(Error::Failed)?
+                    {
+                        inbox.open_detail(mr, &self.state).map_err(Error::Failed)?;
+                    } else {
+                        inbox.list.apply(&inbox.api, query).map_err(Error::Failed)?;
                     }
                 }
             }

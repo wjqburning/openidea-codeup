@@ -119,38 +119,33 @@ impl RequestList {
         buttons
     }
 
-    pub fn choose(&self, action: &str) -> ResultOf<Option<ListQuery>> {
+    pub fn choose(&self, action: &str) -> Option<ListQuery> {
         let mut q = self.query.clone();
         if let Some(state) = ListState::OPTIONS
             .into_iter()
             .find(|s| self.state_id(*s) == action)
         {
             if q.scope == Filter::Pending || q.state == state {
-                return Ok(None);
+                return None;
             }
             q.state = state;
             if state != ListState::Opened {
                 q.kinds.clear();
             }
-            return Ok(Some(q));
+            return Some(q);
         }
         if action == "reset" {
             q = ListQuery::opened(q.scope);
-        } else if action == "search" {
-            let Some(value) = host::input(
-                tr(
-                    "Title, MR link, !number or id:business-id",
-                    "输入标题、MR 链接、!编号或 id:业务ID",
-                ),
-                Some(&q.search),
-            )
-            .map_err(|e| e.to_string())?
-            else {
-                return Ok(None);
-            };
-            q.search = value.trim().into();
         }
-        Ok((q != self.query).then_some(q))
+        (q != self.query).then_some(q)
+    }
+
+    pub fn search(&self, text: &str) -> Option<ListQuery> {
+        let search = text.trim();
+        (search != self.query.search).then(|| ListQuery {
+            search: search.to_owned(),
+            ..self.query.clone()
+        })
     }
 }
 
