@@ -242,6 +242,81 @@ fn unlink_requires_the_same_work_item_repository_and_mr() {
 }
 
 #[test]
+fn rich_comments_use_jsonml_for_display_and_original_content_for_writes() {
+    let (host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let raw = json!({
+        "htmlValue":"<article><img src='https://example.com/private'></article>",
+        "jsonMLValue":["root",{},["p",{},["span",{"data-type":"text"},
+            ["span",{"data-type":"leaf"},"第一段 **literal** "],["span",{},"<script>"]]],
+            ["p",{},["span",{},"Second"],["br",{}],"line"],["p",{},["span",{},""]]]
+    })
+    .to_string();
+    let original = raw.clone();
+    with_current_user(&host, move |req| {
+        let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+        if req.url.ends_with("/comments/list") {
+            return Ok(response(
+                if body["resolved"] == false && body["comment_type"] == "GLOBAL_COMMENT" {
+                    json!([{"author":{"userId":"me","name":"Alex"},"comment_biz_id":"one",
+                    "resolved":false,"content":original,"child_comments_list":[
+                    {"author":{"name":"Lin"},"content":original}]}])
+                } else {
+                    json!([])
+                },
+            ));
+        }
+        assert_eq!(req.method, "PUT");
+        assert_eq!(body, json!({"content":original,"resolved":true}));
+        Ok(response(json!({"result":true})))
+    });
+    let comment = api.comments(&mr, false).unwrap().remove(0);
+    let key = comment.key().unwrap();
+    let row = crate::detail::comment_row(&comment, &api.uid);
+    let expected = "第一段 **literal** <script>\nSecond\nline";
+    assert_eq!(row["rich"], true);
+    assert_eq!(row["content"], expected);
+    assert!(row["html"].is_null());
+    assert_eq!(row["replies"][0]["content"], expected);
+    assert!(!row.to_string().contains("private"));
+    assert_eq!(comment.plain_text(), expected);
+    assert!(crate::report::comments(std::slice::from_ref(&comment)).contains(expected));
+    assert_eq!(comment.content, raw);
+    assert_eq!(
+        api.edit_comment(
+            &mr,
+            &key,
+            false,
+            &CommentEdit::Edit {
+                content: expected.to_owned()
+            }
+        )
+        .unwrap_err(),
+        "No changes"
+    );
+    api.edit_comment(&mr, &key, false, &CommentEdit::Resolve { resolved: true })
+        .unwrap();
+    assert_eq!(
+        host.requests().iter().filter(|r| r.method == "PUT").count(),
+        1
+    );
+}
+
+#[test]
+fn ordinary_json_is_not_a_rich_comment() {
+    for text in [
+        r#"{"htmlValue":"hello"}"#,
+        r#"{"jsonMLValue":["root",{},"hello"]}"#,
+        r#"{"htmlValue":"hello","jsonMLValue":["root",{},42]}"#,
+    ] {
+        let c: Comment =
+            serde_json::from_value(json!({"author":{"name":"Alex"},"content":text})).unwrap();
+        assert_eq!(c.rich_text(), None);
+        assert_eq!(crate::detail::comment_row(&c, "")["content"], text);
+    }
+}
+
+#[test]
 fn comments_render_markdown_and_keep_source_and_action_metadata() {
     let _host = MockHost::install();
     let text = "**Question** <script>bad()</script> [link](https://example.com)";

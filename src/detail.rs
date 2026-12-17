@@ -77,9 +77,15 @@ pub fn comment_row(c: &Comment, uid: &str) -> Value {
         .filter(|reply| !reply.is_deleted)
         .map(|reply| comment_row(reply, uid))
         .collect();
+    let rich = c.rich_text();
+    let html = if rich.is_none() {
+        crate::markdown::render(&c.content).ok()
+    } else {
+        None
+    };
     json!({
         "key":c.key(),"mine":c.owned_by(uid),"patch":c.patch.as_ref().map(|p|p.version_no),"date":c.comment_time,"resolved":c.resolved,"author":c.author.name,
-        "content":c.content,"html":crate::markdown::render(&c.content).ok(),
+        "content":rich.as_deref().unwrap_or(&c.content),"rich":rich.is_some(),"html":html,
         "editedAt":c.last_edit_time,"editedBy":c.last_edit_user.as_ref().map(|u|&u.name),
         "resolutionAt":c.last_resolved_status_change_time,
         "resolutionBy":c.last_resolved_status_change_user.as_ref().map(|u|&u.name),

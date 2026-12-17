@@ -154,7 +154,9 @@ impl Api {
         match edit {
             CommentEdit::Edit { content } => {
                 let content = text(content)?;
-                if content == comment.content {
+                if content == comment.content
+                    || comment.rich_text().is_some_and(|s| s.trim() == content)
+                {
                     return Err(tr("No changes", "评论内容没有变化").into());
                 }
                 self.write(m, "PUT", &endpoint, json!({"content":content}))

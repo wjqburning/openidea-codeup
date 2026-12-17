@@ -3,6 +3,7 @@
 const actionStrings = {
   myDrafts: ["My draft comments", "我的评论草稿"], saveDraft: ["Save draft", "保存草稿"],
   noDrafts: ["No draft comments", "暂无评论草稿"], includeDrafts: ["Publish selected drafts with this review", "随评审发布勾选的草稿"],
+  richEdit: ["Saving replaces the original rich formatting with Markdown.", "保存后将使用 Markdown 替换原有富文本格式。"],
   editComment: ["Edit comment", "编辑评论"], deleteComment: ["Delete comment", "删除评论"],
   resolveThread: ["Resolve discussion", "解决讨论"], reopenThread: ["Reopen discussion", "重新打开讨论"],
   unlinkItem: ["Unlink work item", "解除工作项关联"], manageItem: ["Link or unlink work item", "关联或解除关联工作项"],
@@ -267,7 +268,10 @@ function changeComment(c, draft, action) {
     field.required = true;
     field.maxLength = 65535;
   }
-  operation(t(action), [contextLine(), editing ? markdownField(field, t("emptyComment")) : field], editing ? t("save") : t(action), () => {
+  const fields = [contextLine()];
+  if (editing && c.rich) fields.push(node("p", "muted", t("richEdit")));
+  fields.push(editing ? markdownField(field, t("emptyComment")) : field);
+  operation(t(action), fields, editing ? t("save") : t(action), () => {
     const edit = editing ? { operation: "edit", content: field.value }
       : action === "deleteComment" ? { operation: "delete" }
       : { operation: "resolve", resolved: action === "resolveThread" };

@@ -579,13 +579,14 @@ async function collaboration() {
   await p.click("#dismiss");
   await p.evaluate(() => {
     window.myActivity = [{ author: "Sam", key: "root", content: "Question", resolved: true,
-      replies: [{ author: "Alex", key: "reply", mine: true, content: "Answer" }] }];
+      replies: [{ author: "Alex", key: "reply", mine: true, rich: true, content: "Answer" }] }];
   });
   await p.click("#refresh");
   await p.waitForSelector("#timeline .comment");
   assert.equal(await p.locator("#timeline .comment > .person button").count(), 3);
   const action = label => p.locator("#timeline").getByRole("button", { name: label }).click();
   await action("Edit comment");
+  assert.match(await p.innerText("#operation"), /replaces the original rich formatting/);
   assert.equal(await p.inputValue("#operation textarea"), "Answer");
   await p.fill("#operation textarea", "Updated");
   await p.click("#apply");

@@ -188,7 +188,12 @@ patch versions, and each comment's most recent edit and resolution change.
 Select a comment reference to return to the thread. Codeup's current records
 do not provide a complete audit history.
 
-Descriptions, comments, replies and drafts use the same Markdown renderer.
+Descriptions and Markdown comments, replies and drafts share one renderer.
+For Codeup rich-text comments, the plugin reads the text and line breaks from
+JsonML and ignores the supplied HTML. Editing and saving a changed rich-text
+comment replaces its original formatting with Markdown. Resolving or reopening
+a discussion preserves its original content. The native Diff and discussion
+list show plain text, including the labels of Markdown links.
 The description, review and comment editors share formatting and preview
 controls with the creation tab. Editing preserves the Markdown source.
 Preview escapes HTML and does not load external images or follow links.

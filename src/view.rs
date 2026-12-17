@@ -531,7 +531,7 @@ fn render_discussion(r: &mut Review, d: &Discussion, files: &Files) {
                 Some(false) => tr("Open", "未解决"),
                 None => "",
             };
-            let mut text = format!("{line}{}  {state}  {}", c.author.name, c.content);
+            let mut text = format!("{line}{}  {state}  {}", c.author.name, c.plain_text());
             if path.is_some() && thread.file.is_none() {
                 let version = c
                     .patch

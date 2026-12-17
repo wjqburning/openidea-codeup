@@ -205,7 +205,7 @@ pub fn comments(items: &[Comment]) -> String {
                 item.line_number
                     .map(|n| format!(":{n}"))
                     .unwrap_or_default(),
-                item.content
+                item.plain_text()
             );
             if let Some(children) = &item.child_comments_list {
                 append(out, children, depth + 1)
