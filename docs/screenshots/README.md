@@ -2,12 +2,99 @@
 
 [English](../../README.md) · [简体中文](../../README.zh-CN.md) · [Installation](../installation.md)
 
-## Inline review · 页内评审
+## Review activity and inbox options
 
-The file tree and read-only Diff run inside the plugin on official OpenIDEA.
-This headless Chrome capture uses simulated data from the web interaction tests.
+Headless Chrome with simulated Codeup responses.
 
-![Embedded file tree and unified Diff](embedded.png)
+![Review progress, file search and mapped discussions](reading-flow.png)
+
+![Activity filters, reactions and subscriber controls](review-extras.png)
+
+![Inline Markdown editing and subscriber selection](inline-edit.png)
+
+![Composing a comment below the selected change](line-compose.png)
+
+![Inbox ordering and creation date range](inbox-dates.png)
+
+## Embedded native review · 内嵌原生评审
+
+The official [OpenIDEA development build](../installation.md) renders the tree
+and Diff for sample MR !41 on macOS. The offline plugin uses synthetic data.
+
+![Native file review in the MR tab](native-review.png)
+
+The inbox quick search example uses simulated requests in headless Chrome.
+
+![Inbox with only matching requests shown](inbox-quick-find.png)
+
+The [previous inline viewer](embedded.png) was captured with simulated data in headless Chrome.
+
+## Merged request · 已合并的合并请求
+
+The overview keeps metadata controls available after merge. This example
+uses simulated data in headless Chrome.
+
+![Title, description, reviewers, labels and work items on a merged request](merged-metadata.png)
+
+The **+** button opens the same member picker when creating or viewing a request.
+
+![Add members next to the reviewer button](add-reviewers.png)
+
+**Key activity** shows the source versions, target updates, discussion and
+review decision, followed by the current merge result. This example uses
+simulated data in headless Chrome.
+
+![Activity timeline and merge result](mr-activity.png)
+
+## Commit list · 提交列表
+
+Click a title or double-click a row to open its Diff in the MR tab. The
+example uses simulated commits in headless Chrome.
+
+![Commit rows with and without a longer message](commit-rows.png)
+
+## Large comparisons · 大型对比
+
+A simulated HTTP 413 from the changed-files endpoint leaves the description,
+activity and commit history available. Captured in headless Chrome.
+
+![Overview with an unavailable file comparison](mr-file-limit.png)
+
+## Start from Git · 从 Git 分支新建
+
+The creation form preselects the published source and a different default
+target. The headless browser test uses sample branch data.
+
+![Source selected from the Git branch menu](branch-source.png)
+
+## Wide inbox and member selection · 宽屏列表与成员筛选
+
+The count includes selections outside the current search. Captured with
+sample data in headless Chrome.
+
+![Wide inbox with a filtered member selection](inbox-wide.png)
+
+## Inbox status tabs · 列表状态栏
+
+The scope menu and actions share one row. The space on the right is reserved
+for OpenIDEA's Options and Hide controls. Status tabs fit their displayed
+totals. Captured in headless Chrome with simulated counts.
+
+![Inbox with mixed count widths](inbox-status.png)
+
+## Refreshing a review · 刷新评审
+
+A simulated refresh in headless Chrome holds the file tree, totals, labels,
+work items and draft comments in place until their requests finish.
+
+![An overview while its data refreshes](refresh.png)
+
+## Unlinked project · 未关联代码库
+
+The connected inbox offers a shortcut to the repository setting.
+This example uses a simulated project in headless Chrome.
+
+![Configure the repository from the inbox](inbox-settings.png)
 
 ## Earlier integration prototype · 早期集成原型
 
@@ -26,6 +113,11 @@ Filter requests on the left while keeping the active review open.
 Check the two branch tips, review commits and choose a description template.
 
 ![Branch selectors, title, WIP, description templates and reviewer fields](create.png)
+
+Select all loaded matches in **Edit reviewers** and confirm the new list.
+This browser test uses simulated members.
+
+![Three selected reviewers in the creation form](reviewer-batch.png)
 
 ### Overview · 概览
 

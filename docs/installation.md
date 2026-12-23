@@ -3,8 +3,7 @@
 For OpenIDEA v0.1.60 (API 1.23), follow the [signed 0.2.0 Beta installation instructions](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
 
 Both 0.3.0 builds use the official OpenIDEA SDK pinned in [Cargo.toml](../Cargo.toml).
-Use the same upstream revision for the CLI and desktop app. Earlier API 1.24
-builds can lack the review and line navigation calls.
+Use the same upstream revision for the CLI and desktop app. Both plugin manifests require API 1.26. The SDK, CLI and desktop must support embedded review and remote search.
 See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
@@ -14,7 +13,7 @@ for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX 
 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
-git -C openidea switch --detach e463c388ca6a6eed6570ead0de3844c19f73cb4c
+git -C openidea switch --detach e360b4ceabad4400f7d16cf338f425a2db0103f8
 git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
@@ -66,7 +65,7 @@ openidea-plugin links
 The script runs `openidea-plugin check` when the CLI is on `PATH`. Look for
 `wjqburning.codeup-preview` and `ok`. Open **Settings → Plugins → Installed →
 Linked for development**, review the permissions for **Codeup Preview** and
-enable it. Run **Codeup: Merge Requests** from the Tools menu or Find Action.
+enable it. Choose a scope under **Tools → Codeup: Merge Requests** or run **Codeup: Merge Requests** from Find Action.
 
 The status line should include **Sample**. Choose **All merge requests** and
 **Open** to find **!41**. Compare source versions

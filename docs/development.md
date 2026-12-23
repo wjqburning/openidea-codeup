@@ -34,17 +34,20 @@ source files under `plugin/` and rebuild the preview to pick up changes.
 
 - [Manifest](../plugin/plugin.toml) and [locales](../plugin/locales/) define commands, views, permissions and translations.
 - [Rust code](../src/) handles Codeup requests, authentication, MR state and local Git operations. [Sample data](../src/sample.rs) drives the offline build.
-- [Web assets](../plugin/web/) implement the inbox, creation and detail tabs. The inline viewer shares the Rust comparison state with the native tool window.
+- [Web assets](../plugin/web/) implement the inbox, creation and detail tabs. Each tab mounts a native review bound to its editor key and comparison revision. Discussions and line drafts share the same Rust snapshots.
 - [Web interaction tests](../scripts/test-web.mjs) cover the browser side of the bridge. Verify native navigation in the upstream host too.
 
 ## Manual checks
 
-1. Link the offline build and choose **All merge requests** → **Open** → **!41**. Select a file in **Overview**. Verify that **Files** opens in the same MR tab with the chosen file selected.
-   Choose **Native review** and verify that the tool window shows the same files. Switch grouping, preview a file, open the Diff for `src/cart/price.ts`, verify the read-only thread on the second line of the right pane, locate the file and use Back to restore the filtered list.
+1. Link the offline build and open **Tools → Codeup: Merge Requests → Codeup: All merge requests** → **Open** → **!41**. Select a file in **Overview**. Verify that **Files** opens in the same MR tab with the chosen file selected.
+   Verify that the inbox stays visible alongside the native review. Switch grouping, preview a file, open the Diff for `src/cart/price.ts`, verify the read-only thread on the second line of the right pane, and locate the file in the tree.
    In **All comments**, select the same thread and choose **Go to comment line**. Verify the read-only Diff opens on line 2 on the right. Check that a general comment has no line action.
+   Double-click a file in the embedded tree to open a separate Diff. Check that the Codeup tool window still shows the inbox and its filters.
 2. Compare two source versions, view a single commit and return to the previous comparison. Inspect the failing required check.
-3. Open the creation tab, select two sample branches, toggle WIP and preview a Markdown draft.
-4. For connected testing, use a dedicated Codeup repository. Verify that an unrelated project with no Codeup remote and no override shows an unlinked notice. Reserve conflict testing for a disposable clean checkout.
+3. Open the creation tab, search both branches, cancel a selection, then choose two sample branches. Open Files, change the source to match the target and verify the previous files disappear. Restore the source, inspect a single commit, return to Files and search for a reviewer. Toggle WIP and preview a Markdown draft.
+4. For connected testing, use a dedicated Codeup repository. Verify that an unrelated project with no Codeup remote and no override shows an unlinked notice. Choose **Configure repository** and verify the repository field receives focus. On a linked project, switch scopes from Tools, search for a target branch, cancel without changing the filter, then select a branch and clear it with **All**. Cancel a discussion load during progress, check that the next request stops and refresh to verify a complete result. Reserve conflict testing for a disposable clean checkout.
+
+5. In a disposable linked repository, start a draft in the inbox. In Git's branches popup, open the actions for a published local branch and then its remote counterpart. Choose the Codeup creation action each time. Verify the source, title, default target, file comparison and reuse of the branch draft. Return to the original form and verify its edits. Check an unpublished branch and an unrelated remote. Neither should replace a draft or switch the checkout.
 
 Record which steps used simulated responses. Keep live writes and merge operations
 out of ordinary test runs. See the [remaining test plan](../TODO.md).

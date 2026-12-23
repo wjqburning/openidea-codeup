@@ -30,50 +30,80 @@ merges and label changes. Linking a work item also requires Projex access. Brows
 and refresh the list to switch to a personal token. Never put a token in
 this repository.
 
-Open Tools → Codeup: Merge Requests. Leave **Repository** empty to detect
+Use **Tools → Codeup: Merge Requests** to create an MR or open one of the
+three inbox scopes. Use **Find Action → Codeup: Merge Requests** to reopen
+the last scope. Each action can also be assigned a shortcut in Keymap.
+
+In **Settings → Tools → Codeup**, leave **Repository** empty to detect
 the current project's HTTPS or SSH remote on codeup.aliyun.com, preferring
 `origin`. An explicit repository ID or full Codeup namespace/path overrides
 detection in every project where that setting applies. Without a matching
-remote or override, the panel shows an unlinked-project notice and a
-**Refresh** button. It never lists merge requests across the organization.
+remote or override, choose **Configure repository** in the panel to focus
+that setting, then **Refresh**. The panel never lists merge requests across
+the organization.
 
 **Refresh** reads the settings and remotes again. It keeps filters for the
 same account, organization and repository. Switching scope restores the saved
 status for that scope and starts a separate draft session for new requests.
 
 Multi-request operations such as loading the inbox and comparing revisions
-use OpenIDEA's 60-second background task budget. Each Codeup HTTP request
-still has a 10-second limit. A timeout never triggers an automatic write retry.
+use OpenIDEA's scoped tasks. Activity and discussion loading can keep a single
+progress indicator across multiple calls. Cancel to stop after the current
+request. The plugin displays results only after all categories arrive. Codeup reads have a 10-second limit and leave
+250 ms of the remaining call budget for returning the response. A timeout
+never triggers an automatic write retry.
+
+Inbox status tabs size their badges to the displayed counts. Switching
+status tabs or refreshing keeps the previous counts visible until new totals
+arrive. Changing the repository, account, scope or filters clears those counts.
+Cancelling the count leaves the list usable. The overview loads labels and linked work items
+when the information sidebar is visible.
 
 ## Find a merge request
 
-The first visit starts on **Created by me** with **Open** selected. Use the menu
-in the top left to switch to **Needs my review** or **All merge requests**.
+The first visit starts on **Created by me** with **Open** selected. Use the scope
+menu on the left of the toolbar to switch to **Needs my review** or **All merge requests**.
+Refresh, New MR and Search share this row with the IDE's Options and Hide controls.
 Codeup remembers the last scope for the project. The plugin uses local
 storage to remember the last status per account, organization, repository
 and scope. **Needs my review** always shows open requests.
 
 The inbox highlights the visible MR when you switch or close editor tabs.
 Filtering out that request hides the highlight until the row returns.
-Reopening a request restores its row if it matches the current filters.
+After a status, reviewer or label change, a request can leave or rejoin
+the filtered list. Background updates to rows keep the open filter and
+its unconfirmed selections when the query stays the same.
 When multiple MR tabs are visible in split panes, the most recently shown one is highlighted.
 
-During a session each scope keeps its own filters and title search.
-Refresh, create and search appear in the
-tool window header or below the menu in narrow panes. Reset is available
-in the toolbar when applicable. Select a status to switch directly
+Each window keeps the pages, filters, title search and scroll position for
+each scope during the session. Refresh reloads the current scope from the
+first page. Changing repositories or accounts starts a new session.
+In wide panes the status tabs share the header with the scope and actions.
+In narrow panes the tabs move below the header. Select a status to switch
 between open, merged, closed and all requests.
 
 The row below the statuses
 has author, reviewer, type, target branch
-and repository label filters. Select one target branch or choose **All**
-to clear it. Authors, reviewers and labels support multiple selections.
+and repository label filters. The target branch uses the same dropdown as
+the creation form. Search by name or scroll to load more branches. Select a
+branch to apply it immediately, choose **All** to clear the branch, or press
+Escape to keep the previous selection. Authors, reviewers and labels support multiple selections.
 Confirm to apply the checked entries, or confirm an empty selection to
 clear the filter. Member search filters loaded names and accounts
 immediately and searches the organization after a short pause. Results
-are combined by user ID. Checked entries survive changes to the search.
+are combined by user ID. **Select all matches** affects only the loaded
+matches. The selection count includes checked members outside the current
+search. Scroll for more members and labels. Press Ctrl+Enter or ⌘Enter
+in the search field to apply the selection.
 The label picker also offers **New** and **Manage** for live repositories.
-**Reset** returns to open requests in the same scope and clears the title search.
+Choose **Reset filters** in the scope menu to return to open requests in the
+same scope and clear the filters and title search.
+
+In the scope menu, select **Sort & creation dates** to order by creation or
+last update in either direction. The date range uses local calendar days,
+including the end date. It applies to creation time regardless of sort order.
+The same options apply to pagination and status counts. **Reset filters**
+returns to recently updated first and clears the date range.
 
 Open **Search** and press Enter or click **Search** to submit. Time spent
 typing does not count against the request timeout. Escape cancels the search.
@@ -86,13 +116,25 @@ must match the current repository. This keeps the list filters in place.
 **Created by me** fixes the author. **Needs my review** shows only open
 requests assigned to you that you have not reviewed. Only open requests
 have a type filter. Choose **All** to clear just the type filter, or
-select **Draft (WIP)** or **In review**. Confirm to apply, or press Escape to cancel. Selecting both types or neither also shows **All**.
+select **Draft (WIP)** or **In review**. Use the arrow keys and Space to
+toggle a type. Press Enter or click outside to apply, or Escape to cancel.
+Selecting both types or neither also shows **All**.
 Choosing another state clears the types.
 
-Counts above 99 appear as **99+**. Filters evaluated locally show the
-selected count once all pages have been checked. Label filtering may need
-individual label lookups for matching requests.
-Scroll near the end to load the next page.
+Codeup filters requests by label before pagination. Selecting multiple
+labels matches requests with any of them. The status counts use the same
+selection. If a response omits labels, the plugin checks them separately.
+Counts above 99 appear as **99+**. With a target branch, a review type or
+**Needs my review**, the selected count appears after checking all pages.
+The inbox loads additional pages to fill the pane and when you scroll near
+the end. If a page adds no visible matches, use **Load more** to continue.
+After an error, choose **Retry**.
+
+With a request focused, use ↑, ↓, Home, End, Page Up or Page Down to move.
+Type or paste to search loaded rows. Letters can match in order with gaps.
+Queries containing digits match literally. Use ↑ and ↓ to cycle through
+highlighted matches. Toggle **Show only matches** to keep matching rows visible.
+Escape clears the local search. Enter, F4 or ⌘↓ opens the focused request.
 
 Each row shows the MR state, review votes and comment counts. If a list
 response omits state, the plugin uses a merge revision or matching repository
@@ -100,14 +142,42 @@ and MR IDs in filtered results. Unconfirmed states are shown as unknown.
 
 ## Create a merge request
 
+The connected form saves edits locally after a short pause. Reopen it from
+the same account, repository and launch branch (or the inbox) to resume.
+It restores the title including WIP, description, reviewers, labels and work
+items. Branches are checked again. Reselect missing branches and opt into
+AI review again if needed. Cancel keeps the draft. If saving fails, the
+form stays open and creation pauses. Resolve the storage error and try again.
+**Discard draft and close**
+asks for confirmation. Confirmed creation clears the form. If creation was
+uncertain, check **Created by me** before submitting again.
+
+These local drafts use regular plugin storage. Avoid putting secrets in them.
+They are separate from comment drafts saved in Codeup.
+
+In the connected build, click a branch in OpenIDEA's Git branches
+popup to open its actions and choose **Codeup: New merge request**. The plugin checks that the
+selection belongs to the current repository and looks up the exact source
+branch on Codeup. For a local branch, push it under the same name first.
+For a remote branch, select the remote that points to the linked repository.
+Select a single repository when the IDE groups branches across roots.
+
+This opens a separate draft per source branch. Repeating the action returns
+to that draft and preserves edits. If the source is the default branch,
+choose a different target manually. The action does not check out, push or
+submit a branch.
+
 From the list toolbar, choose **New merge request** to open a form in the
-editor area. Choose remote branches, inspect their latest commits, and switch
+editor area. Open either branch menu and type to search Codeup. A check marks
+the current choice and a badge identifies the default branch. Scroll for more
+results. Click a branch or use the arrow keys and Enter. Press Escape or click
+outside the menu to keep the current choice. Inspect the latest commits and switch
 between the form, dated commit rows, and the embedded changes tree
 with inline Diff. Select a file to preview it or double-click to open it
 in the editor. Counts above 99 show **99+**. Hover over
 the badge for the full count. Click the short SHA to reveal the full value
 or use the copy icon with the optional clipboard permission.
-Select a commit to inspect its first-parent Diff in this tab. **Open in Codeup**
+Click a commit title or double-click its row to inspect the first-parent Diff in this tab. **Open in Codeup**
 is available separately. Returning to the list preserves expanded messages.
 Use **Confirm** to submit. Enter in the title field leaves the form open.
 
@@ -131,11 +201,19 @@ from the same Yunxiao organization.
   templates for standard changes, detailed reviews, bugs, features or improvements.
   The plugin keeps their Markdown in Chinese regardless of the IDE language.
   **Description templates** also lists repository templates from the default branch.
-  Both menus offer commit notes from the branch comparison. Local Markdown preview
+  Both menus offer commit notes from the branch comparison. The form waits
+  for the selected template or commit notes before enabling submission. Local Markdown preview
   hides the templates’ instructional comments without removing them from the draft.
-- Click **+** to see repository members or type a name to search the organization.
-  Confirm to apply checked reviewers. The shortcuts beside **+** immediately
+- Click **+** beside **Reviewers** to see suggested repository members or type a name to search the organization.
+  Choose **Add** to append the checked people. Existing reviewers stay on the request.
+  In a draft, remove reviewers using their chips. The shortcuts beside **+** immediately
   add reviewers from your recent merge requests in this repository.
+- Choose **Edit reviewers** on the creation form or an existing MR to change the
+  whole selection. An empty query lists repository members. Type to search
+  the organization. Select or deselect all loaded matches without losing
+  checked members outside the search. Use ↑, ↓, Page Up or Page Down to
+  browse results while typing and Enter to toggle the highlighted row. Confirm
+  to apply the selection or cancel to keep the previous list.
 - Confirm checked labels to apply them to the draft. **New** and **Manage**
   edit shared repository labels. Saving in the label editor takes effect
   immediately, even if you later cancel the merge request. Codeup keeps
@@ -175,6 +253,11 @@ focuses its existing tab. The back arrow closes the tab.
 **Overview** shows the branches, merge conditions, file tree, description,
 versions, discussion and reviewers. Select a file here to switch to **Files**
 in the same request tab. The plugin expands the path and previews the selected file.
+
+The overview, changed files and commit history load separately. If Codeup
+rejects a large comparison (HTTP 413), the affected section offers **Retry**
+and **Open in Codeup**. You can still read the overview and discussions.
+File counts and line totals stay hidden until the comparison succeeds.
 Choose a version in the activity list to compare it with the latest patch
 on the other side.
 **Base** on the default comparison represents the latest target patch
@@ -182,11 +265,27 @@ paired with the latest source. Hover for its version and commit ID.
 
 Drag the file tree divider or use its arrow keys to resize it. Double-click
 to reset the width. Use the two panel icons to show or hide either side.
-Filter activity by version, request and review actions, comments or unresolved
-threads. The timeline uses the MR creation date, dated reviewer decisions,
+Filter activity by event type, resolved or unresolved threads, current source
+version or current file. To filter by file, select one in **Files** and return
+to **Overview**. **Current version** includes threads mapped to that version.
+**Originally on this version** uses the original comment patch. Use the
+line link on a mapped comment to open the corresponding Diff. Long text
+can be expanded. **Show more activity** displays another 40 entries.
+Returning to the overview can reuse discussion data for 30 seconds.
+Refresh to fetch it again.
+
+Hover over a reaction to see the participants returned by Codeup. The timeline uses the MR creation date, dated reviewer decisions,
 patch versions, and each comment's most recent edit and resolution change.
-Select a comment reference to return to the thread. Codeup's current records
-do not provide a complete audit history.
+Select a comment reference to return to the thread. **Key activity** hides
+the initial target baseline and separate comment edit and resolution events.
+Threads and subsequent target updates stay visible. **All activity** remains
+the default.
+
+Merged and closed requests show their current outcome below the dated events.
+Select the short merge SHA to see the full value or use its copy button.
+The last update time belongs to the entire MR and can change after merge or
+closure. The OpenAPI records do not supply a complete history of earlier
+titles, descriptions or reviewer assignments.
 
 Descriptions and Markdown comments, replies and drafts share one renderer.
 For Codeup rich-text comments, the plugin reads the text and line breaks from
@@ -213,29 +312,53 @@ or delete your own comments and replies in the activity feed. The version beside
 - **Commits** lists the changes from the latest target to the latest source.
   Its count comes from that comparison, even after merge. The arrows in the
   header show how far the branches are currently ahead or behind.
-  Select a commit to inspect it against its first parent. Back returns to the commit list. **Files** keeps the
+  Click a commit title or double-click its row to compare it with its first parent.
+  Back returns to the commit list. **Files** keeps the
   previous patch comparison. Commits without a parent show an explanation.
-- **Files** shows a read-only unified or side-by-side Diff. Use the arrows
-  for previous and next changes. Double-click a file or use **Open in IDE Diff**
-  to inspect the same snapshots in an OpenIDEA editor.
-  Switching to Overview and back keeps the current file and scroll position.
-  Choosing a file in Overview explicitly navigates to it instead.
+- In **Files**, use the native tree to browse a comparison. Choose a file in
+  **Overview** to open **Files** with that file selected.
 
-## Use the native review tool window
+## Review files in the MR tab
 
-In **Files** on a draft or an existing MR, choose **Native review** to show the
-current comparison in the Codeup tool window. Group files by directory or switch
-to a flat list, preview a change and open its Diff. The back arrow returns to the inbox.
+Search paths in the overview tree and filter by change type, read state
+or unresolved discussions. Check a file to mark it read locally. Changing
+its contents invalidates that mark. If blob IDs are missing, the mark only
+applies to the same comparison. The plugin remembers the selected file per
+MR and the tree width, panel visibility and filters per account and repository.
 
-For a connected, open MR on its latest target and source versions, select one
-line on either side to publish a comment. You can also reply, resolve or reopen
-a discussion. These actions write to Codeup immediately. To save a draft, use the
-inline viewer in the MR tab. The offline sample, draft MRs, older comparisons
-and individual commits stay read-only in the native Diff. Reopen the Diff after
-refreshing or closing the originating MR tab.
+**Remember this review version** saves a local comparison point. Submitting
+a review also records it. When a newer source version appears, **Since review**
+compares the two versions. Use the file row to copy its path or the **More**
+menu to copy the MR link or either branch name.
 
-After changing versions or branches, choose **Native review** again to review the
-new comparison. Closing the source tab clears its native review.
+- **Alt+Up/Down** moves between files in the filtered list.
+- **Alt+Shift+Up/Down** moves between unresolved threads.
+- **Ctrl+Enter** or **Cmd+Enter** submits from the comment text area.
+
+The creation and detail tabs embed OpenIDEA's native tree and read-only Diff.
+Group files by directory or switch to a flat list. Double-click a file to open
+its Diff in a separate editor.
+
+On the latest comparison of an open MR, preview a file in **Files** and
+choose **Add line comment** on the tree toolbar. In the editor below the Diff,
+type a line number, choose
+the left or right snippet, then publish or save a draft. For direct gutter
+comments and replies, double-click the file to use the separate Diff editor.
+
+The Codeup tool window keeps the inbox and its filters visible. Both MR tabs
+reserve space for counts while comparisons load. Refreshing the same version
+keeps the current file tree and totals visible. Wait for the refreshed tree
+before selecting a file. Changing the comparison clears the previous files.
+
+For a connected, open MR on its latest target and source versions, select a
+line in the separate Diff editor to publish a comment. You can also reply,
+resolve or reopen a discussion. These actions write to Codeup immediately.
+For a private draft, choose **Line comment / draft** in **Files**. Choose
+**Back to native review** to return to the tree.
+
+The offline sample, new MR comparisons, older versions and individual commits
+stay read-only in the native Diff. Reopen the Diff after changing revisions
+or reopening the originating tab.
 
 ## Discuss a change
 
@@ -248,14 +371,27 @@ hidden when the count is zero or unavailable.
   or **Unresolved** and use the arrows to step through one thread at a time.
   Choose the filter again to restore the full list. Open a thread
   to preview the matching file Diff. The original line number stays on the row.
-  Choose **Go to comment line** to open a read-only IDE Diff at the matching
-  line on its original side. Use **Open in IDE Diff** to work with native discussion threads.
-  Global discussions, ambiguous paths and comments known to belong to other
-  patches stay visible without a Diff link. Use **Read full discussion** to include replies.
-- Click a line number on the left or right in the embedded Diff. Choose to publish or save a draft, then enter a comment on that
-  line of the selected patch. The action is available in target-to-source reviews.
+  Choose **Go to comment line** to open an IDE Diff at the matching
+  line on its original side. Double-click a mapped thread or press Enter or F4
+  to open the same location. Type to find visible threads and use ← and →
+  to navigate groups.
+  When Codeup locates an earlier thread on the selected patch, navigation uses
+  its mapped path and line. Replies retain the original anchor. Outdated
+  threads are marked in the activity feed. Global discussions, ambiguous
+  paths and unmapped older threads remain visible without a Diff link. Use **Read full discussion** to include replies.
+- In **Line comment / draft**, click a line number on the left or right.
+  Write and preview Markdown below the Diff, then publish or save a draft.
+  Returning to the same line and side in the same tab restores unsent text.
+  **Cancel** discards that text. New line comments and drafts require an open
+  request and the latest base-to-source comparison. If the comparison changes
+  before you submit, refresh and check the line again.
 - In **All comments** or **Unresolved comments**, select a thread to reply or
-  resolve it. You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.
+  resolve it. Replies, resolutions and reopens keep the same thread selected
+  while it remains visible. Resolving a thread in **Unresolved comments**
+  selects the next remaining thread, or the previous one at the end.
+  If the change succeeds but the discussion cannot reload, **Retry**
+  refreshes the discussion without repeating the change.
+  You can reopen a resolved discussion in **All comments**. The plugin uses the thread's original patch and line for replies.
 
 ## Review and merge
 
@@ -265,12 +401,17 @@ hidden when the count is zero or unavailable.
   the account's permissions.
 - **Merge** requires an open request outside WIP, no conflicts and passing
   merge requirements. Choose a merge method and confirm the branches.
-  The source branch is kept. Both review and merge recheck the latest patch
+  The remote source branch is kept by default. Choose **Delete remote source
+  branch after merge** to ask Codeup to remove it as part of the merge.
+  On a merged MR, **More actions → Delete remote source branch** removes it
+  separately. Both paths require confirmation and a matching tip in the
+  current repository. Default and protected branches are excluded. Local
+  branches are untouched. Both review and merge recheck the latest patch
   IDs and commit hashes before submitting. These checks cannot prevent changes
   between the last read and the write.
-- Edit the title or description from **Overview**. Use **More actions** to
-  toggle WIP, close or reopen the request, or download it. The download dialog
-  shows Git commands and links to patch and Diff archives.
+- Use **More actions** to toggle WIP or close an open request, reopen a closed
+  request, or download a comparison. The download dialog shows Git commands
+  and links to patch and Diff archives.
 
 ## Resolve conflicts locally
 
@@ -295,26 +436,49 @@ clean checkout, including the index and untracked files.
 
 ## Manage the request
 
-- Use the sidebar to update reviewers or attach labels. Attached labels
+You can edit the title and description in **Overview**, update reviewers,
+attach labels, and manage work item links on open, merged, and closed requests.
+Codeup and Projex check your permissions when you save. Editing these details
+does not reopen the request.
+
+- Edit the title or Markdown description in place. Choose **Save** or press
+  Command/Ctrl+Enter to submit. Press Escape to cancel.
+- Search and select reviewers and subscribers beside their edit buttons.
+  Confirm the selection to apply changes. Closing the picker discards them.
+- When Codeup returns a subscriber list, use **Subscribe**, **Unsubscribe**
+  or **Edit subscribers** in the sidebar. Refresh if someone else has changed
+  the list. Reviewer comments are separate from approval and rejection.
+  The merged outcome shows revert status and links to Codeup for supported
+  revert or cherry-pick operations when the API provides those flags.
+- Use **+** beside **Reviewers** in the sidebar to add people. Choose **Add** to save
+  the additions directly, or press Escape to cancel. Use **Edit reviewers** to remove people.
+- Confirm the selected labels once in the sidebar picker to attach them. Attached labels
   appear checked and locked. Hover over a label to see its description.
   Use **Remove in Codeup** to open the MR and remove labels there.
 - Use **+** and select a work item to check its relationship to this MR.
-  Confirm to link it or remove the existing link. Removing a link keeps the
+  Check the selected item in the picker and confirm to link or unlink it. Removing a link keeps the
   work item. The plugin remembers IDs from creation, linking and confirmed
   lookups on this device. It checks Projex before displaying the items, three
   at a time. Use **Check more links** for the next group or **View in Codeup**
   for the full list, including links added elsewhere.
   Description generation and AI review also open the request in Codeup,
   where you can start the corresponding action.
-- After a plugin reload, select the request in the inbox again if prompted.
-  This reconnects the existing tab and loads its details.
+- After OpenIDEA reclaims an idle plugin, the next interaction restores the
+  current filters and fetches the first page again. Open MR tabs reconnect
+  when revisited. Recovery checks the project, window, account, and repository.
+  If they changed, open the request from the current inbox. A write interrupted
+  by session loss needs your confirmation again.
 
 ## Inspect automated checks
 
 **Automated checks** shows the current MR requirements and
 conflict status. The selected source patch supplies the CI results, including
 required checks, duration, counts and quality thresholds when available.
-Expand a check to inspect its details.
+Expand a check to inspect its details. The list includes check runs, the
+triggering user and invalidated checks when supplied by Codeup. **Build
+details** opens an HTTPS link in the browser after confirmation.
+Completed results can be reused for two minutes. While this tab and its
+checks page are visible, running checks refresh about every 15 seconds.
 A failed optional check does not imply a blocked merge. The browser action
 opens the selected request on codeup.aliyun.com in the live build.
 
@@ -322,10 +486,18 @@ opens the selected request on codeup.aliyun.com in the live build.
 
 The signed-in account needs permission for each action. The plugin writes to
 Codeup or Projex only on explicit user action. If the result is uncertain,
-check the request in Codeup before retrying. The review pane shows read-only snapshots. Local conflict resolution can change your checkout. A mounted view caches only
-the last decoded comparison. Changing the version replaces that cache.
-Version keys include both repository IDs, MR ID, patch sets, commits, paths
-and blob IDs.
+check the request in Codeup before retrying. The review pane shows read-only
+snapshots. Local conflict resolution can change your checkout.
+
+Reopening an unchanged request within 60 seconds can reuse its details and
+versions. The plugin keeps up to eight such snapshots in memory. Refresh the
+request to fetch both again. Write preconditions use live data.
+
+The plugin also keeps up to 32 verified text blobs (4 MiB total) in memory.
+Comparisons can reuse a file across versions or renames when its full object
+ID matches. Both caches separate accounts, organizations and repositories.
+Version keys still include both repository IDs, MR ID, patch sets, commits,
+paths and blob IDs.
 
 The plugin checks file object IDs against the MR change tree or commit comparison.
 The comparison API requires the repository to resolve both commits. Large

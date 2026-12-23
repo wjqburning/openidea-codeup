@@ -54,6 +54,10 @@ in place.
   work item. The sidebar verifies known IDs and links to the full list.
 - [ ] Complete activity history. Available snapshots cover creation, current
   review votes, versions, comments and the latest edit and resolution changes.
+  The MR outcome and merge SHA come from GetChangeRequest. Its updateTime
+  does not identify when or by whom the request was merged or closed.
+  The web activity feed with historical descriptions is outside the public
+  OpenAPI integration.
 
 ## Codeup OpenAPI method inventory
 
@@ -93,10 +97,10 @@ regional variants when available.
 | --- | --- | --- | --- |
 | [`CreateChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/createchangerequest-create-merge-request) | `POST R/changeRequests` | Create an MR with source and target branches, a title, and optional description and reviewers. | Integrated for two branches in the current repository. |
 | [`UpdateChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/updatechangerequest-update-merge-request-basic-information) | `PUT M` | Update the title or description of an MR. | Integrated. |
-| [`UpdateChangeRequestRelatedPerson`](https://help.aliyun.com/zh/yunxiao/developer-reference/update-merge-request-stakeholders) | `POST M/person/{type}` | Update the MR's reviewers or subscribers. | Reviewers integrated. Subscriber management is reference only. |
+| [`UpdateChangeRequestRelatedPerson`](https://help.aliyun.com/zh/yunxiao/developer-reference/update-merge-request-stakeholders) | `POST M/person/{type}` | Update the MR's reviewers or subscribers. | Reviewer and subscriber management integrated. |
 | [`CloseChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/closechangerequest-close-merge-request) | `POST M/close` | Close an MR. | Integrated. |
 | [`ReopenChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/reopenchangerequest-reopen-merge-request) | `POST M/reopen` | Reopen a closed MR. | Integrated. |
-| [`MergeChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/mergechangerequest-merge-merge-request) | `POST M/merge` | Merge using a supported strategy. The API can request deleting the source branch afterwards. | Merge integrated. Source branch deletion is reference only. |
+| [`MergeChangeRequest`](https://help.aliyun.com/zh/yunxiao/developer-reference/mergechangerequest-merge-merge-request) | `POST M/merge` | Merge using a supported strategy. The API can request deleting the source branch afterwards. | Integrated with optional remote source branch removal. |
 
 ### Other methods in the official MR index
 
@@ -119,7 +123,8 @@ regional variants when available.
 | [`ListWorkitemExtRelationRecords`](https://help.aliyun.com/en/yunxiao/developer-reference/listworkitemextrelationrecords-query-a-list-of-external-resources-associated-with-a-work) | `GET /oapi/v1/projex/organizations/{organizationId}/workitems/{id}/extRelationRecords` | Check a selected item's relationship to the current MR. |
 | [`DeleteWorkitemExtRelationRecord`](https://help.aliyun.com/zh/yunxiao/developer-reference/deleteworkworkkitemextrelationrecord-removes-external-resources-associated-with-a-work-item) | `DELETE /oapi/v1/projex/organizations/{organizationId}/workitems/{id}/extRelationRecords/{relationRecordId}` | Unlink a selected work item after confirmation. |
 | [`ListBranches`](https://help.aliyun.com/zh/yunxiao/developer-reference/listbranches-query-the-list-of-branches) | `GET R/branches` | Integrated for the remote branch picker. |
-| [`GetBranch`](https://help.aliyun.com/zh/yunxiao/developer-reference/getbranch-query-branch-information) | `GET R/branches/{branchName}` | Reference for verifying a selected branch. |
+| [`DeleteBranch`](https://help.aliyun.com/zh/yunxiao/developer-reference/deletebranch-delete-branch) | `DELETE R/branches/{branchName}` | Remove a verified source branch from a merged MR after confirmation. |
+| [`GetBranch`](https://help.aliyun.com/zh/yunxiao/developer-reference/getbranch-query-branch-information) | `GET R/branches/{branchName}` | Integrated for exact Git branch lookup and deletion checks. |
 | [`ListMergeRequestFilesReads`](https://help.aliyun.com/zh/yunxiao/developer-reference/api-devops-2021-06-25-listmergerequestfilesreads) | See the DevOps 2021-06-25 API | Reference. This endpoint lists users who have read changed files. |
 
 The separate [DevOps 2021-06-25 MR API directory](https://help.aliyun.com/zh/yunxiao/developer-reference/api-devops-2021-06-25-dir-merge-request/)

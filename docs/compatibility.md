@@ -1,17 +1,23 @@
 # Host compatibility and release status
 
-**0.3.0 development preview.** Both packages use the [official API 1.24 SDK](https://github.com/l0ng-ai/openidea/tree/e463c388ca6a6eed6570ead0de3844c19f73cb4c/sdk/rust/openidea-plugin).
+**0.3.0 development preview.** Both packages use the [official API 1.26 SDK](https://github.com/l0ng-ai/openidea/tree/e360b4ceabad4400f7d16cf338f425a2db0103f8/sdk/rust/openidea-plugin).
 Use the [matching upstream build](installation.md). A compatible published desktop release has not been verified.
 
 ## Review surfaces
 
-- [#9620](https://github.com/l0ng-ai/openidea/pull/9620) provides the native review panel. It shares the Codeup tool window with the web inbox. Select **Native review** in either editor tab for file icons, grouping, expansion, preview, opening a Diff and locating its source.
-- [#10618](https://github.com/l0ng-ai/openidea/pull/10618) adds native Diff discussions. Only the latest target-to-source comparison of an open, connected MR offers publishing. The offline sample shows existing discussions without write controls.
-- [#10773](https://github.com/l0ng-ai/openidea/pull/10773) lets **Go to comment line** open a read-only Diff at the original side and line. The review Diff uses a separate API with no initial line argument.
-- Both web tabs use standard tab messages. The inline tree and Diff use the same revision, comparison keys and file contents as the tool window. The plugin computes line ranges with `gix-imara-diff` and handles line comments in the tab.
-- The official interface does not embed a native view inside a web tab ([#10234](https://github.com/l0ng-ai/openidea/issues/10234)). The historical [integration branch](https://github.com/wjqburning/openidea/tree/codex/codeup-integration) demonstrated that layout. Neither build requires that fork.
+- [#11842](https://github.com/l0ng-ai/openidea/pull/11842) embeds the [native review tree](https://github.com/l0ng-ai/openidea/pull/9620) and read-only Diff in the creation and detail tabs. The inbox and filters remain available.
+- [#10618](https://github.com/l0ng-ai/openidea/pull/10618) supports discussions in a separate Diff editor. Publishing requires a connected, open MR on its latest target and source versions. The offline sample shows existing threads read-only. The embedded Diff does not send gutter clicks. Its tree toolbar offers a line and side picker for the current preview.
+- The in-tab line editor previews both available sides at the requested line. Choose a side before publishing or saving a draft.
+- **Go to comment line** opens the original side and line in the IDE. The plugin keeps the discussion transcript and line drafts in the tab.
+- The inbox target branch filter and both creation fields share an anchored dropdown that searches Codeup. Author and reviewer filters share selection and paging with the reviewer controls on both MR pages. **+** adds people in a popup anchored to the button. **Edit reviewers** preselects existing reviewers.
+- [#11940](https://github.com/l0ng-ai/openidea/pull/11940) keeps discussion progress across calls. Activity and discussion navigation read one category per call and publish a complete result. Cancellation stops subsequent requests. Closing the tab, changing revisions or losing the continuation for 90 seconds releases the task. The host permits four detached tasks per plugin. Additional reads and inline Diff discussions use scoped tasks.
 
 ## Upstream UI support
+
+- The connected build uses the [Git branch context menu](https://github.com/l0ng-ai/openidea/pull/7980) to open a draft with a verified Codeup source. It uses the existing Git read permission. The storage-only sample omits this menu.
+- The [Tools submenu](https://github.com/l0ng-ai/openidea/pull/11169) exposes the creation and inbox actions. Find Action also lists each command.
+- The connected package groups its [settings under Tools](https://github.com/l0ng-ai/openidea/pull/11968) and [focuses the repository field](https://github.com/l0ng-ai/openidea/pull/11898) from an unlinked inbox.
+- [Call budgets](https://github.com/l0ng-ai/openidea/pull/10900) bound individual reads. Status totals run in a separate invocation after the list appears. Network calls remain synchronous within each invocation.
 
 The creation and detail tabs use OpenIDEA's [WebView theme variables](https://github.com/l0ng-ai/openidea/pull/9865)
 for control colours, heights, corner radii and list density. Compact Mode changes
@@ -23,10 +29,50 @@ Browser session renewal requires the host implementation of
 The SDK's mock expands and form-encodes secrets before passing the
 request to the test handler. It redacts echoed secrets in the response.
 
+## Desktop verification on API 1.26
+
+On macOS, the upstream build at `e360b4ce` ran the connected plugin with an
+isolated ID and only the five required permissions. Browser sign-in and Git
+remote discovery opened a private sandbox. An unpublished branch showed a
+push prompt. Local and remote entries for a published branch preselected the
+Codeup source. Reopening the draft preserved its Markdown. Canceling a remote
+search kept the branch, and using the default branch as the source required
+choosing a different target.
+
+A disposable MR covered creation, viewing, posting one general comment and
+closing. After fixing file navigation, the overview opened the selected file
+in the embedded Diff. Switching to line discussions and back retained the
+file. Commit review, sidebar navigation and a separate Diff editor displayed
+the sample change. Codeup confirmed the closed status and the comment.
+Both remote branch tips were unchanged. The test credentials and isolated
+installation were removed.
+
+A separate live run used the linked 0.3.0 build in OpenIDEA Local on macOS
+with a private sandbox, two temporary branches and the author as reviewer.
+Canceling and reopening the creation form restored both branches, Markdown,
+reviewer and label. The inbox matched the created request by label. The
+plugin edited the title, description and a general comment, published a line
+comment and a reply, then resolved, reopened and resolved the thread again.
+After a reply or a resolution in **All comments**, selection returned to
+the first thread. Reselecting the original thread showed the correct change.
+After the fix, a live retest in OpenIDEA Local on the merged sandbox request
+kept the same line thread selected through reopening, posting a second reply
+and resolving it again, even when the rows changed order. Automated tests
+also cover navigation when the unresolved filter removes the selected thread.
+
+A **Not pass** review published the selected line draft once. A source update
+invalidated a pending approval and the changed file's read mark. The stale
+approval was rejected without posting its message. Incremental review showed
+only the changed file. Closing and reopening preserved a description edit
+made while closed. The latest revision was approved and merged into the
+temporary target. Git verified both parents, identical source and result
+trees and an unchanged default branch. Codeup confirmed the merged state,
+the approval, no unresolved threads and a further description edit after merge.
+
 ## Before release
 
 - Verify a published upstream desktop build and its matching CLI against both manifests and both editor tabs. Record the first supported version and pin a matching SDK.
-- Exercise the [outstanding write scenarios](../TODO.md) on disposable requests, including rejected writes and stale revisions. Simulated responses alone cannot verify server behavior.
+- Exercise the [outstanding write scenarios](../TODO.md) with a restricted test account and a dedicated Projex test item.
 
 ## Installation and testing limitations
 
@@ -76,8 +122,8 @@ system keychain account and made no changes to the requests.
 [OpenIDEA v0.1.60](https://github.com/l0ng-ai/openidea/tree/v0.1.60/src/ui/expui)
 under [Apache-2.0](../LICENSE). The WebView uses the original paths with
 theme-aware colors. Sidebar and editor tab icons resolve directly in the IDE.
-The embedded trees show file-type icons for common extensions and a generic
-document for other files. They cannot read the installed IDE file icon theme.
+OpenIDEA renders the embedded review tree with its own file icons. The plugin
+renders the overview tree and the discussion and draft panels.
 
 The package includes the project [LICENSE](../LICENSE) and [NOTICE](../plugin/NOTICE)
 with credits for OpenIDEA and JetBrains and additional Rust dependency licenses.

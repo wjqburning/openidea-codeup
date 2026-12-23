@@ -7,8 +7,8 @@ The [plugin manifest](../plugin/plugin.toml) requests the capabilities below.
 | Capability | Why the plugin requests it |
 | --- | --- |
 | `project.read` | Read the open project's context to associate the request with a local checkout. This grant permits reading project files. |
-| `vcs.read` | Read Git repository information and detect a Codeup remote on open and refresh. |
-| `storage` | Remember the public OAuth client ID and renewal time, list status and the IDs of known work items per account, organization, repository and MR. |
+| `vcs.read` | Read Git repository information, identify the Codeup remote and get the branch selected in the Git menu. |
+| `storage` | Remember the public OAuth client ID and renewal time, list status, local creation forms (including text and selections), reading progress, layout, filters and the IDs of known work items per account, organization, repository and MR. |
 | `secrets` | Store personal, access and refresh tokens using OpenIDEA Secrets. Only the host injects the saved refresh token into the Yunxiao token request. |
 | `net:openapi-rdc.aliyuncs.com` | Load repository, member, MR, file and check data. Send requested changes to Codeup and Projex. |
 
@@ -21,6 +21,12 @@ select it for a review. Unlinking a work item removes its association with
 the current MR in Projex. Saving a shared
 label updates the repository even if you later cancel MR creation.
 
+Changing subscribers updates the MR in Codeup. Deleting a remote source
+branch affects everyone using the repository. The plugin asks for confirmation
+and uses the same Codeup API grant for this operation. The optional local Git
+permission is not required. Opening an HTTPS check link after confirmation
+uses the system browser without forwarding plugin credentials.
+
 ## Optional capabilities
 
 Grant only what the workflow needs. OpenIDEA grants capabilities to the plugin
@@ -28,7 +34,7 @@ beyond the single action that triggered the prompt.
 
 | Capability | Plugin use | Scope of the grant |
 | --- | --- | --- |
-| `clipboard` | Copy a commit SHA. | Web views can read and write the clipboard. |
+| `clipboard` | Copy a commit SHA, MR link, branch name or changed file path. | Web views can read and write the clipboard. |
 | `process:git` | Check conflicts, fetch missing objects and start a confirmed local merge. | **High risk.** Running Git can execute code on your machine. The grant covers more than these specific commands. |
 | `editor.read` | Check for unsaved changes in the invoking window before switching branches. | Can also expose editor contents and selection. |
 | `ide.commands` | Refresh Git status and open the native conflict dialog. | **High risk.** Can invoke other IDE commands, including ones that run programs or change Git state. |

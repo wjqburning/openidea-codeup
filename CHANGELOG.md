@@ -2,13 +2,40 @@
 
 ## 0.3.0 (unreleased)
 
-- Show unresolved comment counts on individual MR editor tabs.
-- Keep the filterable inbox, creation and detail tabs from 0.2.0 on the main branch.
-- Open the same comparison in OpenIDEA's native review tool window using API 1.24.
-  The inline viewer still supports side-by-side diffs and line comments.
-- Read and reply to threads, publish line comments and resolve or reopen discussions in native review Diffs.
-- Jump from a matched comment to its line in a read-only IDE Diff.
-- Isolate reviews by window and invalidate stale comparisons on revision changes or tab closure.
+### Inbox and creation
+
+- Open inbox scopes or start an MR from Tools. Configure an unlinked project from the inbox.
+- Start a separate draft from a local or remote Git branch after checking the repository and published source. Resume drafts without losing edits.
+- Share searchable branch dropdowns and anchored member pickers across the inbox and both MR tabs. Select matching members in bulk and reset filters from the scope menu.
+- Sort by creation or update time and filter by creation date. Apply labels on Codeup before paging and counting results.
+- Restore loaded pages and scroll position per scope. Fill the pane automatically and pause paging if a page repeats.
+- Fit status tabs to their counts and place the scope menu alongside the IDE window controls. Show the first page before fetching the remaining totals.
+- Keep filters open and previous counts visible during refresh. Recheck list membership after changes to status, reviewers or labels.
+- Wait for branch selection and pending description inserts before submission. Limit unfiltered reviewer assignment to repository members.
+
+### Reviewing changes
+
+- Embed OpenIDEA's native review tree and Diff in creation and detail tabs using API 1.26. Keep the inbox visible when browsing files.
+- Double-click a commit to compare it with its first parent. Compare changes since the last review and remember read marks, file selection, filters and panel layout.
+- Use shortcuts to navigate files and discussions. Highlight quick search results in the inbox and review trees and copy review references.
+- Jump from mapped activity or discussions to the corresponding side and line in the IDE Diff. Follow mapped comments across versions and flag outdated threads.
+- Publish or draft line comments from the embedded file toolbar. Compose comments and replies with Markdown preview. Recheck the latest comparison before accepting new line comments or drafts.
+- Read, reply, resolve and reopen discussions in native Diffs. Keep unresolved counts on individual MR tabs.
+- Keep unsent replies tied to their original comment. Restore the selected thread after replies and status changes, or move to the next remaining unresolved thread when filtering.
+
+### Activity and collaboration
+
+- Edit titles and Markdown descriptions in place. Manage reviewers, labels and work items beside their sidebar controls, including on merged and closed requests.
+- Manage subscribers, show reactions and distinguish comments from votes. Filter activity by file, patch or resolution and expand long histories in batches.
+- Show merge and closure outcomes, revert availability and a copyable merge SHA. Keep discussions visible when hiding secondary updates.
+- Show check runs, trigger users, invalidated checks and confirmed HTTPS build links.
+- Offer remote source branch deletion with confirmation at merge or afterwards. Keep the branch by default and check that it exists before offering deletion.
+
+### Loading and recovery
+
+- Restore the inbox query and reconnect MR tabs after idle plugin reclamation without replaying writes. Isolate reviews by window and invalidate stale comparisons on revision changes or tab closure.
+- Keep the current review visible during background refreshes. Preserve navigation links on failure and show cancellable progress while loading discussions.
+- Reuse current discussions and check results, refresh running checks while visible and defer sidebar requests until needed. Limit reads to the remaining OpenIDEA call budget.
 - Provide a separate offline sample build for trying the workflow without a Codeup account.
 
 ## 0.2.0 Beta
