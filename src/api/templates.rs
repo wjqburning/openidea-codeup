@@ -1,6 +1,6 @@
 //! Discover repository templates on the default branch and pin the selected blob.
 use super::{Api, Blob, MAX_DESCRIPTION_CHARS, Repo, enc};
-use crate::{ResultOf, tr};
+use crate::{ResultOf, reads::Read, tr};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -20,7 +20,7 @@ pub(crate) struct TemplateCatalog {
     pub files: Vec<TemplateFile>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Clone)]
 pub(crate) struct TemplateFile {
     pub path: String,
     #[serde(skip)]
@@ -28,10 +28,10 @@ pub(crate) struct TemplateFile {
 }
 
 impl Api {
-    pub fn templates(&self) -> ResultOf<TemplateCatalog> {
+    pub async fn templates(&self, io: &Read) -> ResultOf<TemplateCatalog> {
         let repo = self.repo;
-        let _task = self.task(tr("Load merge request templates", "加载合并请求模板"));
-        let info: Repo = self.get(&format!("repositories/{repo}"))?;
+        let _task = io.task(tr("Load merge request templates", "加载合并请求模板"))?;
+        let info: Repo = self.read_get(io, &format!("repositories/{repo}")).await?;
         let reference = info
             .default_branch
             .filter(|name| !name.is_empty())
@@ -43,7 +43,7 @@ impl Api {
                 .to_owned()
             })?;
         let mut files = Vec::new();
-        for root in self.template_entries(&reference, "")? {
+        for root in self.template_entries(io, &reference, "").await? {
             if root.kind != "tree" {
                 continue;
             }
@@ -57,10 +57,11 @@ impl Api {
             } else {
                 "pull_request_template"
             };
-            for child in self.template_entries(&reference, &root.path)? {
+            for child in self.template_entries(io, &reference, &root.path).await? {
                 if child.kind == "tree" && child.name.eq_ignore_ascii_case(folder) {
                     files.extend(
-                        self.template_entries(&reference, &child.path)?
+                        self.template_entries(io, &reference, &child.path)
+                            .await?
                             .into_iter()
                             .filter(|file| {
                                 if gitlab {
@@ -93,13 +94,23 @@ impl Api {
         Ok(TemplateCatalog { reference, files })
     }
 
-    fn template_entries(&self, reference: &str, directory: &str) -> ResultOf<Vec<TemplateEntry>> {
+    async fn template_entries(
+        &self,
+        io: &Read,
+        reference: &str,
+        directory: &str,
+    ) -> ResultOf<Vec<TemplateEntry>> {
         let repo = self.repo;
-        let entries: Vec<TemplateEntry> = self.get(&format!(
-            "repositories/{repo}/files/tree?type=DIRECT&ref={}&path={}",
-            enc(reference),
-            enc(directory)
-        ))?;
+        let entries: Vec<TemplateEntry> = self
+            .read_get(
+                io,
+                &format!(
+                    "repositories/{repo}/files/tree?type=DIRECT&ref={}&path={}",
+                    enc(reference),
+                    enc(directory)
+                ),
+            )
+            .await?;
         Ok(entries
             .into_iter()
             .filter(|file| {
@@ -115,13 +126,23 @@ impl Api {
             .collect())
     }
 
-    pub fn template_text(&self, reference: &str, file: &TemplateFile) -> ResultOf<String> {
+    pub async fn template_text(
+        &self,
+        io: &Read,
+        reference: &str,
+        file: &TemplateFile,
+    ) -> ResultOf<String> {
         let repo = self.repo;
-        let blob: Blob = self.get(&format!(
-            "repositories/{repo}/files/{}?ref={}",
-            enc(&file.path),
-            enc(reference)
-        ))?;
+        let blob: Blob = self
+            .read_get(
+                io,
+                &format!(
+                    "repositories/{repo}/files/{}?ref={}",
+                    enc(&file.path),
+                    enc(reference)
+                ),
+            )
+            .await?;
         if blob.blob_id != file.blob_id {
             return Err(tr(
                 "The template changed. Reopen the template menu to reload it.",

@@ -13,6 +13,7 @@ fn native_review_round_trip_checks_the_file_revision_and_thread_before_writing()
     let send = |request: Value| {
         let event = ViewEvent::from_tab_message(key, request.to_string());
         Codeup.handle(tab, event, &host.invocation()).unwrap();
+        finish_reads(&host);
         let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
         assert!(reply.get("error").is_none(), "{reply}");
         reply["data"].clone()

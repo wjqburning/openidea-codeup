@@ -1,4 +1,5 @@
 //! One session per keyed editor. Review commands are bound to its current revision.
+mod checks;
 mod diff;
 mod loading;
 pub(super) mod reading;
@@ -6,9 +7,8 @@ use super::{
     inbox::{InboxResult, InboxState},
     *,
 };
+use crate::reads::{Lane, Owner};
 pub(crate) use diff::diff_action;
-pub(crate) use loading::end_task;
-use loading::{Destination, DiscussionLoad};
 use openidea_plugin::views::{TabBadge, ViewEvent as TabEvent, WebTab, WebTabPatch};
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Weak};
@@ -26,7 +26,6 @@ struct Editor {
     commits: Option<Vec<Commit>>,
     check_links: Vec<String>,
     anchors: HashMap<String, (usize, openidea_plugin::ReviewSide, u32)>,
-    loading: Option<DiscussionLoad>,
     revision: u32,
     list: Weak<RefCell<InboxResult>>,
     visible: bool,
@@ -209,9 +208,6 @@ enum Action {
         unresolved: bool,
     },
     Activity,
-    ContinueDiscussion {
-        ticket: String,
-    },
     Drafts,
     EditComment {
         key: String,
@@ -252,7 +248,6 @@ fn failed_refresh_keeps_actions_for_the_visible_revision() {
     let (host, api) = crate::tests::wire();
     let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
     let session = Editor::new(api, mr, "test".into(), 1);
-    let mut editor = session.borrow_mut();
     let load = |revision| Request {
         id: 1,
         window: None,
@@ -260,14 +255,24 @@ fn failed_refresh_keeps_actions_for_the_visible_revision() {
         revision,
         action: Action::Load,
     };
-    editor.run(load(0)).unwrap();
+    let run = |rev| {
+        crate::reads::immediate(loading::execute(
+            &session,
+            load(rev),
+            &crate::reads::Read::Inline,
+        ))
+    };
+    run(0).unwrap();
+    let mut editor = session.borrow_mut();
     let revision = editor.revision;
     editor
         .anchors
         .insert("comment".into(), (0, openidea_plugin::ReviewSide::Right, 1));
     editor.check_links.push("https://example.org/check".into());
     host.on_fetch(|_| Err(openidea_plugin::Error::Failed("offline".into())));
-    assert!(editor.run(load(revision)).is_err());
+    drop(editor);
+    assert!(run(revision).is_err());
+    let editor = session.borrow();
     assert_eq!(editor.revision, revision);
     assert!(editor.anchors.contains_key("comment"));
     assert_eq!(editor.check_links, ["https://example.org/check"]);
@@ -288,7 +293,6 @@ impl Editor {
             commits: None,
             check_links: Vec::new(),
             anchors: HashMap::new(),
-            loading: None,
             revision: 0,
             list: Weak::new(),
             visible: false,
@@ -349,7 +353,7 @@ impl Editor {
     }
 
     fn discussion_changed(&mut self) {
-        self.loading = None;
+        Owner::Tab(TAB, self.tab_key.clone()).cancel(&[Lane::Discussion]);
         let Some(r) = &self.review else {
             return;
         };
@@ -368,27 +372,14 @@ impl Editor {
         }
     }
 
-    fn run(&mut self, request: Request) -> ResultOf<Value> {
+    fn run(&mut self, request: Request, loaded: Option<ReviewState>) -> ResultOf<Value> {
         let api = &self.api;
         if matches!(request.action, Action::Web) {
             host::open_url(self.request.url()?).map_err(|e| e.to_string())?;
             return Ok(Value::Null);
         }
         if matches!(request.action, Action::Load) {
-            self.loading = None;
-            // Only the first load of a newly opened editor can reuse a snapshot.
-            // Reloads and the read after a write always contact Codeup.
-            let review = if self.review.is_none()
-                && request.revision == self.revision
-                && let Some(cached) = api.cached_review(&self.request)
-            {
-                match cached.patches {
-                    Some(versions) => ReviewState::from_snapshot(cached.mr, versions)?,
-                    None => ReviewState::load_versions(api, cached.mr)?,
-                }
-            } else {
-                ReviewState::new(api, &self.request)?
-            };
+            let review = loaded.ok_or_else(crate::actions::stale)?;
             let title = tab_title(&review.mr);
             if title != self.tab_title {
                 let patch = WebTabPatch {
@@ -405,34 +396,13 @@ impl Editor {
             self.check_links.clear();
             self.review = Some(review);
             self.commits = None;
+            Owner::Tab(TAB, self.tab_key.clone()).invalidate_metadata();
         } else if request.revision != self.revision {
             return Err(tr(
                 "Comparison changed. Refresh the request.",
                 "对比已变更，请刷新合并请求。",
             )
             .into());
-        }
-        match request.action {
-            Action::ContinueDiscussion { ref ticket } => return self.read_discussion(ticket),
-            Action::Activity => return self.start_discussion(Destination::Activity),
-            Action::Comments { unresolved } => {
-                return self.start_discussion(Destination::Threads {
-                    unresolved,
-                    step: None,
-                });
-            }
-            Action::StepThread {
-                unresolved,
-                backward,
-            } if !matches!(self.review.as_ref().map(|r| &r.mode),
-                Some(Mode::Comments(d)) if d.unresolved == unresolved) =>
-            {
-                return self.start_discussion(Destination::Threads {
-                    unresolved,
-                    step: Some(backward),
-                });
-            }
-            _ => {}
         }
         let r = self.review.as_mut().ok_or("Review is not loaded")?;
         let compare = matches!(request.action, Action::Compare { .. });
@@ -523,13 +493,11 @@ impl Editor {
                     r.selected_thread = d.step(r.selected_thread.as_deref(), backward);
                 }
             }
-            Action::Compare { left, right } => {
-                r.compare(api, &left, &right)?;
+            Action::Compare { .. } => {
                 self.anchors.clear();
                 self.check_links.clear();
             }
             Action::FileTree => {
-                r.load_tree(api)?;
                 let mut data = crate::detail::file_summary(
                     &r.mr,
                     r.files.as_ref().ok_or_else(crate::actions::stale)?,
@@ -546,7 +514,7 @@ impl Editor {
                 }
                 r.save_selection(api).unwrap_or_else(reading::warn);
                 // Stop paging background activity once the user starts reading files.
-                self.loading = None;
+                Owner::Tab(TAB, self.tab_key.clone()).cancel(&[Lane::Discussion]);
                 if !matches!(r.mode, Mode::Files) {
                     r.mode = Mode::Files;
                     self.revision += 1;
@@ -557,26 +525,7 @@ impl Editor {
                     "comparisonPrefix":diff_prefix(self.diff_session, self.revision),
                 }));
             }
-            Action::Commits => {
-                let commits = match &self.commits {
-                    Some(rows) => rows,
-                    None => {
-                        let latest = Pair::latest(&r.patches)?;
-                        let pair = if crate::actions::same_pair(&latest, &r.pair) {
-                            &r.pair
-                        } else {
-                            &latest
-                        };
-                        self.commits.insert(api.commits(&r.mr, pair)?)
-                    }
-                };
-                return Ok(Value::Array(
-                    commits.iter().map(crate::detail::commit_row).collect(),
-                ));
-            }
-            Action::Commit { sha } => {
-                r.commit(api, find_commit(&sha)?.clone())?;
-            }
+            Action::Commit { .. } => {}
             Action::Drafts => {
                 let drafts = api.drafts(&r.mr)?;
                 return Ok(Value::Array(
@@ -596,23 +545,6 @@ impl Editor {
             {
                 api.check_source_for_deletion(&r.mr, &r.pair)?;
                 return Ok(Value::Null);
-            }
-            Action::Checks => {
-                let mut report = crate::report::overview(api, &r.mr, &r.pair);
-                self.check_links.clear();
-                if let Some(tasks) = report["tasks"].as_array_mut() {
-                    for task in tasks {
-                        if let Some(link) = task["link"]
-                            .take()
-                            .as_str()
-                            .filter(|url| valid_check_link(url))
-                        {
-                            task["link"] = json!(self.check_links.len());
-                            self.check_links.push(link.to_owned());
-                        }
-                    }
-                }
-                return Ok(report);
             }
             Action::OpenCheck { index } => {
                 let url = self
@@ -642,51 +574,11 @@ impl Editor {
             }
             Action::Description => return Ok(json!(r.mr.description)),
             Action::KnownWorkItems => return Ok(json!(api.known_items(&r.mr)?)),
-            Action::LinkedItem { item_id } => {
-                let Some((row, relation)) = api.linked_item(&r.mr, &item_id)? else {
-                    return Ok(Value::Null);
-                };
-                self.choices.work_items.insert(item_id);
-                return Ok(json!({"row":row,"relation":relation}));
-            }
-            Action::WorkItemRelation { item_id }
-                if r.mr.can_edit_metadata() && self.choices.work_items.contains(&item_id) =>
-            {
-                let relation = api.relation(&r.mr, &item_id)?;
-                if relation.is_some() {
-                    api.remember_items(&r.mr, std::slice::from_ref(&item_id), None);
-                }
-                return Ok(json!({"relation":relation}));
-            }
-            Action::AttachedLabels => {
-                let labels = api.attached_labels(&r.mr)?;
-                if !r
-                    .mr
-                    .labels
-                    .iter()
-                    .flatten()
-                    .map(|l| &l.id)
-                    .eq(labels.iter().map(|l| &l.id))
-                {
-                    r.mr.labels = Some(
-                        labels
-                            .iter()
-                            .map(|l| LabelRef { id: l.id.clone() })
-                            .collect(),
-                    );
-                    let updated = r.mr.labels.clone();
-                    self.sync_summary();
-                    self.request.labels = updated;
-                }
-                return Ok(json!(labels));
-            }
             Action::Picker { picker } if r.mr.can_edit_metadata() => {
                 use creation::Action as Pick;
                 match picker {
-                    Pick::ReviewerPage { .. }
-                    | Pick::Projects { .. }
+                    Pick::Projects { .. }
                     | Pick::ProjectWorkItems { .. }
-                    | Pick::Labels { .. }
                     | Pick::SaveLabel { .. }
                     | Pick::WorkItem { .. }
                     | Pick::OpenProjex => return self.choices.handle_in(picker, None),
@@ -698,6 +590,7 @@ impl Editor {
                     return Ok(json!({"cancelled":true}));
                 }
                 change.apply(api, &r.mr, &r.pair, &self.choices)?;
+                Owner::Tab(TAB, self.tab_key.clone()).invalidate_metadata();
                 if matches!(change, crate::actions::Change::Review { .. }) {
                     r.update_reading(api, reading::Update::Checkpoint)
                         .unwrap_or_else(reading::warn);
@@ -730,7 +623,7 @@ impl Editor {
             }
             _ => return Err("Action unavailable".into()),
         }
-        self.loading = None;
+        Owner::Tab(TAB, self.tab_key.clone()).cancel(&[Lane::Discussion]);
         self.revision += 1;
         let data = if snapshot {
             let mut data =
@@ -812,7 +705,13 @@ pub(super) fn open_review(key: &str, revision: u32, row: &str) -> Option<ResultO
     })
 }
 
-fn restore(ctx: &openidea_plugin::Invocation, key: &str, req: &Request) -> ResultOf<Session> {
+async fn restore(
+    io: &crate::reads::Read,
+    pane: inbox::PaneId,
+    project: Option<crate::api::Project>,
+    key: &str,
+    req: &Request,
+) -> ResultOf<Session> {
     let stale = || {
         tr(
             "Reopen this request from the list.",
@@ -822,19 +721,23 @@ fn restore(ctx: &openidea_plugin::Invocation, key: &str, req: &Request) -> Resul
     };
     let window = req.window.ok_or_else(stale)?;
     req.revision.checked_add(1).ok_or_else(stale)?;
-    let pane = inbox::PaneId::new(ctx, window).map_err(|e| e.to_string())?;
+
     let number = key
         .rsplit_once(':')
         .and_then(|(_, n)| n.parse::<u64>().ok())
         .filter(|n| *n > 0)
         .ok_or_else(stale)?;
-    let api = Api::for_project(ctx)?.ok_or_else(stale)?;
+    let api = Api::resolve(io, project).await?.ok_or_else(stale)?;
     if key != tab_key(&pane.session(&api), api.repo, number) {
         return Err(stale());
     }
     let mr = api
-        .request_reference(&format!("!{number}"))?
+        .read_reference(io, &format!("!{number}"))
+        .await?
         .ok_or_else(stale)?;
+    if !EDITORS.with_borrow(|tabs| matches!(tabs.get(key), Some(None))) {
+        return Err(stale());
+    }
     let editor = Editor::new(
         api,
         mr,
@@ -870,6 +773,7 @@ pub(crate) fn handle(
             host::post_tab_message(TAB, &tab.key, r#"{"event":"restore"}"#)?;
         }
     } else if let Some(key) = event.tab_closed() {
+        Owner::Tab(TAB, key.clone()).cancel(&[]);
         REMOUNTS.with_borrow_mut(|pending| pending.remove(&key));
         if let Some(editor) = EDITORS.with_borrow_mut(|tabs| tabs.remove(&key).flatten()) {
             editor.borrow_mut().set_visible(false);
@@ -909,27 +813,68 @@ pub(crate) fn handle(
                 json!({"id":id,"restore":req.window.is_some(),"error":message_text}),
             );
         }
-        let mounting = load && req.revision == 0 && req.window.is_some();
-        let result = editor
-            .map_or_else(|| restore(ctx, &message.key, &req), Ok)
-            .and_then(|editor| {
-                let mut editor = editor.borrow_mut();
-                let before = editor.revision;
-                let result = editor.run(req);
-                if editor.revision != before {
-                    editor.loading = None;
-                }
-                result
-            });
-        let reply = match result {
-            Ok(mut data) => {
+        let owner = Owner::Tab(TAB, message.key.clone());
+        let invalidate = |editor: &Session, before: u32| {
+            let e = editor.borrow();
+            if e.revision != before {
+                Owner::Tab(TAB, e.tab_key.clone()).cancel(&[
+                    Lane::Detail,
+                    Lane::Tree,
+                    Lane::Checks,
+                    Lane::Discussion,
+                    Lane::Members,
+                    Lane::Labels,
+                    Lane::CommitPreview,
+                ]);
+            }
+        };
+        if let Some(lane) = loading::lane(&req.action) {
+            if load {
+                owner.cancel(&[Lane::Tree, Lane::Discussion, Lane::CommitPreview]);
+            }
+            let mounting = load && req.revision == 0 && req.window.is_some();
+            let context = if editor.is_none() {
+                req.window
+                    .ok_or_else(|| {
+                        tr(
+                            "Reopen this request from the list.",
+                            "请从列表重新打开合并请求。",
+                        )
+                        .to_owned()
+                    })
+                    .and_then(|window| {
+                        let pane = inbox::PaneId::new(ctx, window).map_err(|e| e.to_string())?;
+                        Ok(Some((pane, Api::project(ctx)?)))
+                    })
+            } else {
+                Ok(None)
+            };
+            owner.start(lane, id, |io| async move {
+                let editor = match context? {
+                    Some((pane, project)) => {
+                        restore(&io, pane, project, &message.key, &req).await?
+                    }
+                    None => editor.ok_or_else(crate::actions::stale)?,
+                };
+                let before = editor.borrow().revision;
+                let result = loading::execute(&editor, req, &io).await;
+                invalidate(&editor, before);
+                let mut data = result?;
                 if mounting
                     && let Some(state) = REMOUNTS.with_borrow_mut(|p| p.remove(&message.key))
                 {
                     data["remount"] = state;
                 }
-                json!({"id":id,"data":data})
-            }
+                Ok(data)
+            });
+            return Ok(());
+        }
+        let editor = editor.ok_or(openidea_plugin::Error::Stale)?;
+        let before = editor.borrow().revision;
+        let result = editor.borrow_mut().run(req, None);
+        invalidate(&editor, before);
+        let reply = match result {
+            Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
         };
         super::send_reply(TAB, &message.key, id, reply)?;

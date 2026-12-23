@@ -53,7 +53,12 @@ fn status_key(api: &Api, scope: Filter) -> Option<String> {
 }
 
 impl RequestList {
+    #[cfg(test)]
     pub fn restore(api: &Api, scope: Filter) -> ResultOf<Self> {
+        Self::fetch(api, Self::restored_query(api, scope))
+    }
+
+    pub fn restored_query(api: &Api, scope: Filter) -> ListQuery {
         let mut query = ListQuery::opened(scope);
         if let Some(key) = status_key(api, scope) {
             match host::storage::get(&key) {
@@ -71,7 +76,7 @@ impl RequestList {
                 ),
             }
         }
-        Self::fetch(api, query)
+        query
     }
 
     pub fn apply(&mut self, api: &Api, query: ListQuery) -> ResultOf<()> {
@@ -126,12 +131,16 @@ impl RequestList {
         }
     }
 
-    pub fn fetch(api: &Api, query: ListQuery) -> ResultOf<Self> {
+    pub async fn read(api: &Api, io: &crate::reads::Read, query: ListQuery) -> ResultOf<Self> {
         let mut list = Self::empty(query);
-        let _task = api.task(tr("Load merge requests", "加载合并请求"));
-        list.append_page(api)?;
+        list.append(api.read_list(io, &list.query, 1).await?)?;
         list.complete();
         Ok(list)
+    }
+
+    pub fn fetch(api: &Api, query: ListQuery) -> ResultOf<Self> {
+        let _task = api.task(tr("Load merge requests", "加载合并请求"));
+        crate::reads::immediate(Self::read(api, &crate::reads::Read::Inline, query))
     }
 
     fn complete(&mut self) {
@@ -149,8 +158,21 @@ impl RequestList {
 
     // One page per invocation. Keep the visible snapshot intact until all
     // previously loaded pages have been refreshed successfully.
+    #[cfg(test)]
     pub fn refresh_page(&mut self, api: &Api, current: &Self) -> ResultOf<bool> {
-        self.append_page(api)?;
+        self.finish_refresh(api.list(&self.query, self.next_page())?, current)
+    }
+
+    pub fn next_page(&self) -> usize {
+        self.page + 1
+    }
+
+    pub fn finish_refresh(
+        &mut self,
+        page: crate::api::RequestPage,
+        current: &Self,
+    ) -> ResultOf<bool> {
+        self.append(page)?;
         if self.page < current.page && self.can_load_more() {
             return Ok(false);
         }
@@ -317,39 +339,55 @@ impl RequestList {
         self.count_ticket = Some(next_ticket());
     }
 
+    #[cfg(test)]
     pub fn finish_counts(&mut self, api: &Api, ticket: u32) -> bool {
         if self.count_ticket != Some(ticket) {
             return false;
         }
-        self.count_ticket = None;
-        for (count, at) in self.counts.iter_mut().zip(self.observed) {
-            if at.is_none() {
-                *count = None;
-            }
-        }
         let task = (!api.demo())
             .then(|| host::begin_task(tr("Count merge requests", "统计合并请求"), true));
-        self.count_error = self.fill_counts(api, task.as_ref()).err();
+        while let Some(state) = self.missing_count() {
+            let total = if task.as_ref().is_some_and(|t| t.is_cancelled()) {
+                Err(tr("Count cancelled", "已取消统计").into())
+            } else {
+                api.state_total(&self.query, state)
+            };
+            self.record_total(state, total);
+            if self.count_ticket.is_none() {
+                break;
+            }
+        }
+        self.count_ticket = None;
         true
     }
 
-    fn fill_counts(&mut self, api: &Api, task: Option<&host::Task>) -> ResultOf<()> {
-        // Use the selected page total and query only the missing categories.
-        for state in [ListState::Opened, ListState::Merged, ListState::Closed] {
-            if self.counts[state as usize].is_none() {
-                if task.is_some_and(|t| t.is_cancelled()) {
-                    return Err(tr("Count cancelled", "已取消统计").into());
+    pub fn missing_count(&self) -> Option<ListState> {
+        [ListState::Opened, ListState::Merged, ListState::Closed]
+            .into_iter()
+            .find(|state| self.observed[*state as usize].is_none())
+    }
+
+    pub fn record_total(&mut self, state: ListState, total: ResultOf<Option<usize>>) {
+        self.count_error = None;
+        match total {
+            Ok(Some(n)) => {
+                self.counts[state as usize] = Some(n);
+                self.observed[state as usize] = Some(Instant::now());
+                if self.missing_count().is_some() {
+                    return;
                 }
-                let total = api.state_total(&self.query, state)?;
-                self.counts[state as usize] = total;
-                self.observed[state as usize] = total.map(|_| Instant::now());
-                if total.is_none() {
-                    return Ok(());
+                self.sum_counts();
+            }
+            result => {
+                self.count_error = result.err();
+                for (count, at) in self.counts.iter_mut().zip(self.observed) {
+                    if at.is_none() {
+                        *count = None;
+                    }
                 }
             }
         }
-        self.sum_counts();
-        Ok(())
+        self.count_ticket = None;
     }
 
     fn sum_counts(&mut self) {
@@ -364,16 +402,16 @@ impl RequestList {
         }
     }
 
+    #[cfg(test)]
     pub fn load_more(&mut self, api: &Api) -> ResultOf<()> {
         if !self.can_load_more() {
             return Ok(());
         }
         let _task = api.task(tr("Load more merge requests", "加载更多合并请求"));
-        self.append_page(api)
+        self.append(api.list(&self.query, self.next_page())?)
     }
 
-    fn append_page(&mut self, api: &Api) -> ResultOf<()> {
-        let mut page = api.list(&self.query, self.page + 1)?;
+    pub fn append(&mut self, mut page: crate::api::RequestPage) -> ResultOf<()> {
         // A new update can move the same MR across page boundaries.
         let mut seen: HashSet<_> = self.rows.iter().map(Mr::identity).collect();
         let filtered_empty = page.rows.is_empty();
@@ -411,6 +449,32 @@ mod tests {
     use super::*;
     use crate::{sample, tests::wire};
     use openidea_plugin::HttpResponse;
+
+    #[test]
+    fn background_page_uses_the_same_query_and_only_replaces_a_complete_snapshot() {
+        let (host, api) = wire();
+        let mut current = RequestList::fetch(&api, ListQuery::default()).unwrap();
+        let url = host.requests().last().unwrap().url.clone();
+        current.loaded_at -= FRESH_FOR;
+        current.rows[0].title = "cached".into();
+        let mut next = current.revalidation().unwrap();
+        let page = {
+            use crate::reads::{Read, poll};
+            let io = Read::deferred("page".into());
+            let mut read = std::pin::pin!(api.read_list(&io, &next.query, next.next_page()));
+            assert!(poll(read.as_mut()).is_pending());
+            assert_eq!(host.requests().last().unwrap().url, url);
+            assert_eq!(host.finish_fetches().len(), 1);
+            let std::task::Poll::Ready(Ok(page)) = poll(read) else {
+                panic!("page not ready")
+            };
+            page
+        };
+        assert!(next.finish_refresh(page, &current).unwrap());
+        assert_eq!(current.rows[0].title, "cached");
+        assert_ne!(next.rows[0].title, "cached");
+        assert_eq!(next.id, current.id);
+    }
 
     #[test]
     fn stale_pages_are_replaced_as_one_snapshot_and_keep_the_list_identity() {

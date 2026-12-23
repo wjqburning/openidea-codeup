@@ -3,7 +3,7 @@
 For OpenIDEA v0.1.60 (API 1.23), follow the [signed 0.2.0 Beta installation instructions](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
 
 Both 0.3.0 builds use the official OpenIDEA SDK pinned in [Cargo.toml](../Cargo.toml).
-Use the same upstream revision for the CLI and desktop app. Both plugin manifests require API 1.26. The SDK, CLI and desktop must support embedded review and remote search.
+Use the same upstream revision for the CLI and desktop app. Both plugin manifests require API 1.26. The SDK, CLI and desktop must support embedded review, remote search and asynchronous HTTP requests (`net.start`). Earlier development builds labelled 1.26 may lack the last interface.
 See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
@@ -13,7 +13,7 @@ for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX 
 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
-git -C openidea switch --detach e360b4ceabad4400f7d16cf338f425a2db0103f8
+git -C openidea switch --detach ffee54d5223f8645c00e8497ed934184de9da2f2
 git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile

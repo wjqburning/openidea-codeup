@@ -31,8 +31,8 @@ struct Tokens {
     expires_in: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Session {
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(crate) struct Session {
     client_id: String,
     refresh_at: Option<u64>,
 }
@@ -157,37 +157,63 @@ fn token_request(form: &str) -> HttpRequest {
         .header("Content-Type", "application/x-www-form-urlencoded")
 }
 
-// OpenIDEA serializes calls to a plugin instance. Every call reads the latest
-// session, including calls from a tab opened before another view renewed it.
+// Read the current credentials before each request. Only an explicit 401
+// may retry, and never after a proactive renewal on this same request.
+fn renewable_session() -> ResultOf<Option<Session>> {
+    if !host::secret_is_set("oauth_access") {
+        return Err(sign_in_again());
+    }
+    let Some(metadata) = host::storage::get(SESSION).map_err(storage_error)? else {
+        return Ok(None);
+    };
+    if !host::secret_is_set(REFRESH) {
+        return Ok(None);
+    }
+    serde_json::from_str(&metadata)
+        .map(Some)
+        .map_err(|_| sign_in_again())
+}
+
+pub(crate) fn prepare() -> ResultOf<Option<Session>> {
+    let Some(session) = renewable_session()? else {
+        return Ok(None);
+    };
+    if let Some(deadline) = session.refresh_at
+        && now()? >= deadline
+    {
+        session.refresh()?;
+        return Ok(None);
+    }
+    Ok(Some(session))
+}
+
+impl Session {
+    pub(crate) fn refresh_pending(self) -> ResultOf<()> {
+        // A different invocation may already have rotated the refresh token.
+        let current = renewable_session()?.ok_or_else(sign_in_again)?;
+        if self.client_id != current.client_id {
+            return Err(sign_in_again());
+        }
+        if self == current {
+            current.refresh()?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn send(
     mut send: impl FnMut() -> Result<HttpResponse, crate::api::SendError>,
 ) -> Result<HttpResponse, crate::api::SendError> {
     use crate::api::SendError::BeforeSend;
-    if !host::secret_is_set("oauth_access") {
-        return Err(BeforeSend(sign_in_again()));
-    }
-    let Some(metadata) = host::storage::get(SESSION).map_err(|e| BeforeSend(storage_error(e)))?
-    else {
-        return send();
-    };
-    if !host::secret_is_set(REFRESH) {
-        return send();
-    }
-    let session: Session =
-        serde_json::from_str(&metadata).map_err(|_| BeforeSend(sign_in_again()))?;
-    if let Some(deadline) = session.refresh_at
-        && now().map_err(BeforeSend)? >= deadline
+    let session = prepare().map_err(BeforeSend)?;
+    let response = send()?;
+    if response.status == 401
+        && let Some(session) = session
     {
         session.refresh().map_err(BeforeSend)?;
         return send();
     }
-    let response = send()?;
-    // Retry only an explicit HTTP 401, never a timeout or an ambiguous write.
-    if response.status != 401 {
-        return Ok(response);
-    }
-    session.refresh().map_err(BeforeSend)?;
-    send()
+    Ok(response)
 }
 
 fn random() -> ResultOf<String> {
@@ -408,6 +434,40 @@ mod tests {
             Ok(response(200, json!({})))
         });
         host::fetch(&HttpRequest::get(ISSUER).header("X-Test", REFRESH_PLACEHOLDER)).unwrap();
+    }
+
+    #[test]
+    fn late_unauthorized_reads_share_a_single_renewal_and_retry_once() {
+        use crate::model::{ListQuery, ListState};
+        let h = signed_in(None);
+        h.on_fetch(|_| Ok(response(200, json!({"id":"me","lastOrganization":"org"}))));
+        let api = crate::api::Api::connect(None, "7").unwrap();
+        h.on_fetch(|req| {
+            if req.url == TOKEN_URL {
+                return Ok(response(200,json!({"token_type":"Bearer","access_token":"new-access","refresh_token":"new-refresh","expires_in":86400})));
+            }
+            Ok(response(401,json!({})))
+        });
+        use crate::reads::{Read, poll};
+        let first = Read::deferred("first".into());
+        let second = Read::deferred("second".into());
+        let q = ListQuery::default();
+        let mut a = std::pin::pin!(api.read_state_total(&first, &q, ListState::Closed));
+        let mut b = std::pin::pin!(api.read_state_total(&second, &q, ListState::Closed));
+        assert!(poll(a.as_mut()).is_pending() && poll(b.as_mut()).is_pending());
+        assert_eq!(h.finish_fetches().len(), 2);
+        assert!(poll(a.as_mut()).is_pending() && poll(b.as_mut()).is_pending());
+        assert_eq!(h.finish_fetches().len(), 2);
+        for result in [poll(a), poll(b)] {
+            assert!(matches!(result,std::task::Poll::Ready(Err(e)) if e.contains("401")));
+        }
+        let sent = h.requests();
+        assert_eq!(sent.iter().filter(|req| req.url == TOKEN_URL).count(), 1);
+        assert!(sent.iter().rev().take(2).all(|req| {
+            req.headers
+                .contains(&("Authorization".into(), "Bearer new-access".into()))
+        }));
+        assert!(h.finish_fetches().is_empty());
     }
 
     #[test]

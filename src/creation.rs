@@ -1,5 +1,6 @@
 //! A keyed editor tab owns the draft's repository and the data offered in its pickers.
 mod local;
+mod remote;
 use crate::{
     ResultOf,
     api::{
@@ -9,6 +10,7 @@ use crate::{
     model::Mr,
     tr,
 };
+pub(crate) use remote::OptionsPage;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -318,29 +320,6 @@ impl Session {
             .ok_or_else(stale_comparison)
     }
 
-    // An empty reviewer search must not offer the entire organization for assignment.
-    fn reviewer_candidates(
-        &self,
-        page: usize,
-        query: &str,
-    ) -> ResultOf<(Vec<crate::api::Member>, bool)> {
-        let query = query.trim();
-        if !(1..=1000).contains(&page) || query.len() > 1024 || (query.is_empty() && page != 1) {
-            return Err("Invalid reviewer page".into());
-        }
-        let mut rows = if query.is_empty() {
-            self.api.repository_members()?
-        } else {
-            self.api.members(page, query)?
-        };
-        let more = !query.is_empty() && rows.len() >= PAGE && page < 1000;
-        let mut seen = HashSet::new();
-        rows.retain(|m| {
-            !m.name.is_empty() && !m.user_id.is_empty() && seen.insert(m.user_id.clone())
-        });
-        Ok((rows, more))
-    }
-
     pub(crate) fn handle_in(
         &mut self,
         action: Action,
@@ -362,53 +341,23 @@ impl Session {
                 self.commit = None;
                 Ok(Value::Null)
             }
-            Action::Branches { page, query } => {
-                let rows = self.api.branches(page, query.trim())?;
-                for branch in &rows {
-                    let sha = branch.commit.as_ref().map(|commit| commit.id.clone());
-                    if let Some(tip) = self.branches.get_mut(&branch.name) {
-                        tip.listed = sha;
-                    } else {
-                        self.branches
-                            .insert(branch.name.clone(), BranchTip::new(sha));
-                    }
-                }
-                Ok(json!({ "more": rows.len() >= PAGE, "rows": rows }))
+            pick @ (Action::Branches { .. }
+            | Action::ReviewerPage { .. }
+            | Action::Labels { .. }) => {
+                let page = crate::reads::immediate(OptionsPage::load(
+                    &self.api,
+                    &crate::reads::Read::Inline,
+                    pick,
+                ))?;
+                self.apply_options(page)
             }
-            Action::ReviewerPage { page, query } => {
-                let (members, more) = self.reviewer_candidates(page, &query)?;
-                let rows: Vec<_> = members.into_iter().map(|member| {
-                    self.reviewers.insert(member.user_id.clone());
-                    json!({"id": member.user_id, "name": member.name, "detail": member.username})
-                }).collect();
-                Ok(json!({"rows":rows,"more":more}))
-            }
-            Action::RecentReviewers => {
-                let rows = self.api.recent_reviewers()?;
-                self.reviewers
-                    .extend(rows.iter().map(|member| member.user_id.clone()));
-                Ok(json!(rows))
-            }
-            Action::ListTemplates => {
-                let catalog = self.api.templates()?;
-                let result = json!({ "reference": catalog.reference, "files": catalog.files });
-                self.templates = Some(catalog);
-                Ok(result)
-            }
-            Action::TemplateText { path } => {
-                let catalog = self.templates.as_ref().ok_or_else(template_required)?;
-                let file = catalog
-                    .files
-                    .iter()
-                    .find(|file| file.path == path)
-                    .ok_or_else(template_required)?;
-                match self.api.template_text(&catalog.reference, file) {
-                    Ok(text) => Ok(json!({ "text": text })),
-                    Err(error) => {
-                        self.templates = None;
-                        Err(error)
-                    }
-                }
+            read @ (Action::RecentReviewers
+            | Action::ListTemplates
+            | Action::TemplateText { .. }
+            | Action::PreviewCommit { .. }) => {
+                let plan = remote::FormRead::prepare(self, read)?;
+                crate::reads::immediate(plan.load(&self.api, &crate::reads::Read::Inline))?
+                    .apply(self)
             }
             Action::Markdown { text } => {
                 crate::markdown::render(&text).map(|html| json!({ "html": html }))
@@ -441,17 +390,6 @@ impl Session {
                         .map(|row| row.id.clone()),
                 );
                 Ok(json!({ "more": rows.len() >= PAGE && page < 10_000 / PAGE, "rows": rows }))
-            }
-            Action::Labels { page, query } => {
-                let rows = self.api.repository_labels(page, query.trim())?;
-                self.labels.extend(
-                    rows.iter()
-                        .filter(|label| !label.name.is_empty())
-                        .map(|label| label.id.clone()),
-                );
-                Ok(
-                    json!({ "more": rows.len() >= PAGE, "rows": rows, "colors": crate::api::LABEL_COLORS }),
-                )
             }
             Action::SaveLabel {
                 label_id: id,
@@ -585,26 +523,6 @@ impl Session {
                     .map_err(|error| error.to_string())?;
                 Ok(json!(null))
             }
-            Action::PreviewCommit {
-                source,
-                target,
-                sha,
-            } => {
-                let commit = self.comparison_commit(&source, &target, &sha)?;
-                let parent = crate::model::first_parent(&sha, &commit.parent_ids)?.to_owned();
-                if !is_full_sha(&sha) || !is_full_sha(&parent) {
-                    return Err(stale_comparison());
-                }
-                let diffs = self.api.exact_changes_in(self.api.repo, &parent, &sha)?;
-                let revision = self.next_revision()?;
-                self.commit = Some(CommitPreview {
-                    revision,
-                    parent,
-                    sha,
-                    diffs,
-                });
-                Ok(json!({ "revision": revision }))
-            }
             Action::OpenCommit {
                 source,
                 target,
@@ -643,14 +561,24 @@ impl Session {
         Ok(self.last_revision)
     }
 
+    fn store_comparison(
+        &mut self,
+        source: &str,
+        target: &str,
+        comparison: BranchComparison,
+    ) -> ResultOf<()> {
+        self.comparison_id = self.next_revision()?;
+        self.preview = None;
+        self.commit = None;
+        self.comparison = Some((source.to_owned(), target.to_owned(), comparison));
+        Ok(())
+    }
+
     fn comparison(&mut self, source: &str, target: &str) -> ResultOf<&BranchComparison> {
         self.validate_branches(source, target)?;
         if self.matching_comparison(source, target).is_none() {
             let comparison = self.api.compare_branches(source, target)?;
-            self.comparison_id = self.next_revision()?;
-            self.preview = None;
-            self.commit = None;
-            self.comparison = Some((source.into(), target.into(), comparison));
+            self.store_comparison(source, target, comparison)?;
         }
         Ok(&self.comparison.as_ref().expect("comparison just loaded").2)
     }
@@ -948,13 +876,64 @@ mod editor {
         })
     }
 
+    fn with_session<T>(key: &str, apply: impl FnOnce(&mut Session) -> ResultOf<T>) -> ResultOf<T> {
+        EDITORS.with_borrow_mut(|editors| {
+            let editor = editors.get_mut(key).ok_or_else(stale_comparison)?;
+            apply(&mut editor.session)
+        })
+    }
+
     pub(crate) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        use crate::reads::{Lane, Owner};
         if let Some(key) = event.tab_closed() {
+            Owner::Tab(TAB, key.clone()).cancel(&[]);
             EDITORS.with(|editors| editors.borrow_mut().remove(&key));
         }
         if let Some(message) = event.tab_message() {
             let request: Request = serde_json::from_str(&message.text)
                 .map_err(|_| Error::Failed("Invalid creation form message".into()))?;
+            let key = message.key.clone();
+            let owner = Owner::Tab(TAB, key.clone());
+            let api = with_session(&key, |s| Ok(s.api.clone())).map_err(|_| Error::Stale)?;
+            if let Some(lane) = remote::FormRead::lane(&request.action) {
+                owner.start(lane, request.id, |io| async move {
+                    let plan =
+                        with_session(&key, |s| remote::FormRead::prepare(s, request.action))?;
+                    let data = plan.load(&api, &io).await?;
+                    with_session(&key, |s| data.apply(s))
+                });
+                return Ok(());
+            }
+            if let Some(lane) = OptionsPage::lane(&request.action) {
+                owner.start(lane, request.id, |io| async move {
+                    let page = OptionsPage::load(&api, &io, request.action).await?;
+                    with_session(&key, |s| s.apply_options(page))
+                });
+                return Ok(());
+            }
+            if matches!(
+                request.action,
+                Action::SelectBranch { .. } | Action::Submit { .. }
+            ) {
+                owner.cancel(&[Lane::Compare, Lane::CommitPreview]);
+            }
+            if let Action::Compare { source, target, .. } | Action::CommitNotes { source, target } =
+                &request.action
+            {
+                let (source, target) = (source.clone(), target.clone());
+                owner.start(Lane::Compare, request.id, |io| async move {
+                    let cached = with_session(&key, |s| {
+                        s.validate_branches(&source, &target)?;
+                        Ok(s.matching_comparison(&source, &target).is_some())
+                    })?;
+                    if !cached {
+                        let comparison = api.read_compare_branches(&io, &source, &target).await?;
+                        with_session(&key, |s| s.store_comparison(&source, &target, comparison))?;
+                    }
+                    with_session(&key, |s| s.handle_in(request.action, None))
+                });
+                return Ok(());
+            }
             let (result, completion) = EDITORS.with(|editors| {
                 let mut editors = editors.borrow_mut();
                 let editor = editors.get_mut(&message.key).ok_or(Error::Stale)?;

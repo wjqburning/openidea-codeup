@@ -1,5 +1,5 @@
 //! Discussion writes are scoped to the selected MR, never to a URL supplied by the tab.
-use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, request, tr};
+use super::{Api, Comment, CommentAnchor, Mr, ResultOf, decode, enc, not_found, tr};
 use crate::actions::stale;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,10 +55,11 @@ fn text(value: &str) -> ResultOf<&str> {
 }
 
 impl Api {
-    const DISCUSSIONS: &[&str] = &["INLINE_COMMENT", "GLOBAL_COMMENT"];
+    const DISCUSSIONS: [&str; 2] = ["INLINE_COMMENT", "GLOBAL_COMMENT"];
 
-    fn discussion_page(
+    async fn discussion_page(
         &self,
+        io: &crate::reads::Read,
         m: &Mr,
         state: &str,
         kind: &str,
@@ -66,11 +67,7 @@ impl Api {
     ) -> ResultOf<Vec<Comment>> {
         let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
         let body = json!({"state":state,"comment_type":kind,"resolved":resolved}).to_string();
-        request(&url, Some(&body), self.connection)
-    }
-
-    pub(crate) fn published_pages(unresolved: bool) -> impl Iterator<Item = (&'static str, bool)> {
-        Self::discussion_pages(Self::DISCUSSIONS, unresolved)
+        self.read(io, &url, Some(&body)).await
     }
 
     fn discussion_pages<'a>(
@@ -86,13 +83,43 @@ impl Api {
         })
     }
 
-    pub(crate) fn published_page(
+    pub(crate) async fn read_discussion(
         &self,
+        io: &crate::reads::Read,
         m: &Mr,
-        kind: &str,
-        resolved: bool,
+        unresolved: bool,
     ) -> ResultOf<Vec<Comment>> {
-        let mut rows = self.discussion_page(m, "OPENED", kind, resolved)?;
+        use crate::reads::join;
+        let task = if self.demo() {
+            None
+        } else {
+            io.task(tr("Load Codeup discussions", "加载云效讨论"))?
+        };
+        let done = std::cell::Cell::new(0);
+        let page = async |kind, resolved| {
+            let rows = self
+                .discussion_page(io, m, "OPENED", kind, resolved)
+                .await?;
+            if let Some(task) = &task {
+                if task.is_cancelled() {
+                    return Err(tr("Discussion loading cancelled", "已取消加载讨论").into());
+                }
+                done.set(done.get() + 1);
+                task.report(done.get(), Some(if unresolved { 2 } else { 4 }), None);
+            }
+            Ok(rows)
+        };
+        let group = async |kind| {
+            if unresolved {
+                return page(kind, false).await;
+            }
+            let (mut open, resolved) = join(page(kind, false), page(kind, true)).await?;
+            open.extend(resolved);
+            Ok(open)
+        };
+        let [inline, global] = Self::DISCUSSIONS;
+        let (mut rows, rest) = join(group(inline), group(global)).await?;
+        rows.extend(rest);
         Self::retain_published(&mut rows);
         Ok(rows)
     }
@@ -114,7 +141,13 @@ impl Api {
             if task.as_ref().is_some_and(|t| t.is_cancelled()) {
                 return Err(tr("Discussion loading cancelled", "已取消加载讨论").into());
             }
-            rows.extend(self.discussion_page(m, state, kind, resolved)?);
+            rows.extend(crate::reads::immediate(self.discussion_page(
+                &crate::reads::Read::Inline,
+                m,
+                state,
+                kind,
+                resolved,
+            ))?);
             if let Some(task) = &task {
                 task.report(index as u32 + 1, Some(total), None);
             }
@@ -128,7 +161,7 @@ impl Api {
         }
         let mut result = Vec::new();
         let mut seen = HashSet::new();
-        for mut row in self.discussion_rows(m, "DRAFT", true, Self::DISCUSSIONS)? {
+        for mut row in self.discussion_rows(m, "DRAFT", true, &Self::DISCUSSIONS)? {
             if row.is_deleted || !row.owned_by(&self.uid) || row.state.as_deref() != Some("DRAFT") {
                 continue;
             }
@@ -214,7 +247,7 @@ impl Api {
         }
     }
     pub fn comments(&self, m: &Mr, unresolved: bool) -> ResultOf<Vec<Comment>> {
-        self.published_comments(m, unresolved, Self::DISCUSSIONS)
+        self.published_comments(m, unresolved, &Self::DISCUSSIONS)
     }
 
     pub(crate) fn inline_comments(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
@@ -243,6 +276,25 @@ impl Api {
             true
         }
         rows.retain_mut(published);
+        // Resolving a thread between the two reads can put it in both
+        // responses. Use the latest recorded transition for that identity.
+        let time = |value: &Option<String>| {
+            value
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        };
+        rows.sort_by_cached_key(|c| {
+            std::cmp::Reverse(
+                time(&c.last_resolved_status_change_time).max(time(&c.last_edit_time)),
+            )
+        });
+        let mut seen = HashSet::new();
+        rows.retain(|c| {
+            c.comment_biz_id
+                .as_ref()
+                .is_none_or(|id| id.is_empty() || seen.insert(id.clone()))
+        });
+        rows.sort_by_cached_key(|c| time(&c.comment_time));
     }
 
     fn write(&self, m: &Mr, method: &str, endpoint: &str, body: Value) -> ResultOf<()> {

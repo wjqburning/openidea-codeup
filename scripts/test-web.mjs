@@ -160,6 +160,11 @@ async function open(name, locale = "en", versions, source, visible = true) {
           }
           case "compare":
             if (r.list) return reply({ revision, commits: 1, files: 2, rows: r.list === "commits" ? [commit] : [] });
+            if (window.holdComparison) {
+              window.holdComparison = false;
+              window.finishComparison = () => window.receive(JSON.stringify({ id: r.id, error: "Stale comparison" }));
+              return;
+            }
             if (window.rejectComparison) return window.receive(JSON.stringify({ id: r.id, error: "Comparison failed" }));
             Object.assign(overview, { left: r.left, right: r.right, latest: r.left === "base" && r.right === (versions ? "three" : "two") });
             return reply({ revision: ++revision, overview });
@@ -201,9 +206,6 @@ async function open(name, locale = "en", versions, source, visible = true) {
           case "checks": if (window.checkReport) return reply(window.checkReport);
             window.finishChecks = () => reply({ tasks: [] }); return;
           case "activity":
-            return reply({ discussionTicket: "batch-" + r.revision });
-          case "continueDiscussion":
-            if (r.ticket !== "batch-" + r.revision) throw new Error("Stale continuation");
             if (window.holdActivity) {
               window.finishActivity = () => reply([]);
               return;
@@ -715,6 +717,16 @@ async function versionMenus() {
   assert.equal(await p.getAttribute("[data-page=files]", "aria-selected"), "true");
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "compare").map(r => [r.left, r.right])),
     [["base", "two"], ["one", "two"], ["one", "three"], ["two", "three"], ["base", "three"], ["base", "one"], ["base", "two"]]);
+  await p.evaluate(() => { window.rejectComparison = false; window.holdComparison = true; });
+  await options("right", ["版本3", "版本2", "版本1"]);
+  await right.getByRole("option", { name: /版本2/ }).click();
+  await p.waitForFunction(() => !!window.finishComparison);
+  await p.click("#right");
+  await right.getByRole("option", { name: /版本3/ }).click();
+  await p.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
+  await p.evaluate(() => finishComparison());
+  assert.equal(await p.innerText("#right"), "版本3");
+  assert(await p.isHidden("#notice"));
   await p.close();
 }
 
@@ -2161,10 +2173,11 @@ async function inbox() {
   await tabs.nth(1).click();
   await tabs.nth(2).click();
   await tabs.first().click();
-  await p.evaluate(() => releaseStatus());
   await p.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
   assert.deepEqual(await p.evaluate(() => sent.map(r => r.key)),
-    ["openidea.choice.off.merged","openidea.choice.off.opened"]);
+    ["openidea.choice.off.closed","openidea.choice.off.opened"]);
+  await p.evaluate(() => releaseStatus());
+  assert.equal(await tabs.nth(1).getAttribute("aria-selected"), "false");
   assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
   await p.evaluate(() => holdStatus());
   await tabs.nth(2).click();

@@ -1,7 +1,15 @@
 # Host compatibility and release status
 
-**0.3.0 development preview.** Both packages use the [official API 1.26 SDK](https://github.com/l0ng-ai/openidea/tree/e360b4ceabad4400f7d16cf338f425a2db0103f8/sdk/rust/openidea-plugin).
+**0.3.0 development preview.** Both packages use the [official API 1.26 SDK](https://github.com/l0ng-ai/openidea/tree/ffee54d5223f8645c00e8497ed934184de9da2f2/sdk/rust/openidea-plugin).
 Use the [matching upstream build](installation.md). A compatible published desktop release has not been verified.
+
+## Background reads
+
+[#11698](https://github.com/l0ng-ai/openidea/pull/11698) lets the host run inbox queries, paging, counts, cached page refreshes, MR details and patch history, file trees, discussions, CI, branch comparisons and branch, member and label searches. The plugin keeps at most four requests in flight. A newer query replaces the previous one for that window or tab. Results are checked against the active list or comparison before display.
+
+Account and repository lookups during restoration, MR commit history, individual commit diffs, attached labels, known work item relations and details, recent reviewers and repository templates also run in the background. Default branch discovery stays independent of interactive search. Each read job has a 60-second limit including queue time, subsequent requests and retries. The WebView waits up to 65 seconds.
+
+Interactive sign-in, credential renewal, write validation and mutations still run in the invoking call. No additional permission or network domain is required.
 
 ## Review surfaces
 
@@ -10,14 +18,14 @@ Use the [matching upstream build](installation.md). A compatible published deskt
 - The in-tab line editor previews both available sides at the requested line. Choose a side before publishing or saving a draft.
 - **Go to comment line** opens the original side and line in the IDE. The plugin keeps the discussion transcript and line drafts in the tab.
 - The inbox target branch filter and both creation fields share an anchored dropdown that searches Codeup. Author and reviewer filters share selection and paging with the reviewer controls on both MR pages. **+** adds people in a popup anchored to the button. **Edit reviewers** preselects existing reviewers.
-- [#11940](https://github.com/l0ng-ai/openidea/pull/11940) keeps discussion progress across calls. Activity and discussion navigation read one category per call and publish a complete result. Cancellation stops subsequent requests. Closing the tab, changing revisions or losing the continuation for 90 seconds releases the task. The host permits four detached tasks per plugin. Additional reads and inline Diff discussions use scoped tasks.
+- [#11940](https://github.com/l0ng-ai/openidea/pull/11940) keeps discussion progress across calls. Activity loads inline and global threads in parallel, including separate requests for open and resolved threads. Navigation to unresolved discussions skips resolved threads. The plugin publishes a complete result, releases requests on cancellation or tab closure, and discards superseded revisions. If all detached task slots are busy, reads continue without a progress task.
 
 ## Upstream UI support
 
 - The connected build uses the [Git branch context menu](https://github.com/l0ng-ai/openidea/pull/7980) to open a draft with a verified Codeup source. It uses the existing Git read permission. The storage-only sample omits this menu.
 - The [Tools submenu](https://github.com/l0ng-ai/openidea/pull/11169) exposes the creation and inbox actions. Find Action also lists each command.
 - The connected package groups its [settings under Tools](https://github.com/l0ng-ai/openidea/pull/11968) and [focuses the repository field](https://github.com/l0ng-ai/openidea/pull/11898) from an unlinked inbox.
-- [Call budgets](https://github.com/l0ng-ai/openidea/pull/10900) bound individual reads. Status totals run in a separate invocation after the list appears. Network calls remain synchronous within each invocation.
+- [Call budgets](https://github.com/l0ng-ai/openidea/pull/10900) bound synchronous reads. Each host-managed background request has its own timeout.
 
 The creation and detail tabs use OpenIDEA's [WebView theme variables](https://github.com/l0ng-ai/openidea/pull/9865)
 for control colours, heights, corner radii and list density. Compact Mode changes
@@ -30,6 +38,12 @@ The SDK's mock expands and form-encodes secrets before passing the
 request to the test handler. It redacts echoed secrets in the response.
 
 ## Desktop verification on API 1.26
+
+On macOS, OpenIDEA Local built from upstream `ffee54d5` restored a sandbox MR.
+The connected inbox filled the remaining status counts after showing the selected list.
+Switching between Merged and All kept the review open. Automated checks returned
+the merge requirements and source revision. The sandbox had no reported CI status,
+so this run did not exercise polling an active pipeline.
 
 On macOS, the upstream build at `e360b4ce` ran the connected plugin with an
 isolated ID and only the five required permissions. Browser sign-in and Git

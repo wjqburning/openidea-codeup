@@ -1,6 +1,6 @@
-//! Read one Codeup comment category per call. Only a complete snapshot is
-//! published. The tab owns the continuation and the host progress handle.
+//! Reads complete only while their owning tab and comparison are current.
 use super::*;
+use crate::reads::{Lane, Read};
 
 #[derive(Clone, Copy)]
 pub(super) enum Destination {
@@ -11,107 +11,7 @@ pub(super) enum Destination {
     },
 }
 
-pub(super) struct DiscussionLoad {
-    ticket: String,
-    task: host::Task,
-    destination: Destination,
-    pages: std::vec::IntoIter<(&'static str, bool)>,
-    total: u32,
-    comments: Vec<Comment>,
-}
-
-impl Drop for DiscussionLoad {
-    fn drop(&mut self) {
-        host::cancel_schedule(&self.ticket);
-    }
-}
-
-pub(crate) fn end_task(ticket: &str) {
-    EDITORS.with(|editors| {
-        for editor in editors.borrow().values().flatten() {
-            let mut editor = editor.borrow_mut();
-            if editor
-                .loading
-                .as_ref()
-                .is_some_and(|job| job.ticket == ticket)
-            {
-                editor.loading = None;
-                break;
-            }
-        }
-    });
-}
-
 impl Editor {
-    pub(super) fn start_discussion(&mut self, destination: Destination) -> ResultOf<Value> {
-        self.loading = None;
-        let unresolved = matches!(
-            destination,
-            Destination::Threads {
-                unresolved: true,
-                ..
-            }
-        );
-        let mr = &self.review.as_ref().ok_or("Review is not loaded")?.mr;
-        if !self.api.demo() {
-            let ticket = format!(
-                "comments-{:016x}",
-                getrandom::u64().map_err(|e| e.to_string())?
-            );
-            match host::begin_detached_task(&ticket, tr("Load Codeup discussions", "加载云效讨论"))
-            {
-                Ok(task) => {
-                    let pages: Vec<_> = Api::published_pages(unresolved).collect();
-                    self.loading = Some(DiscussionLoad {
-                        ticket: ticket.clone(),
-                        task,
-                        destination,
-                        total: pages.len() as u32,
-                        pages: pages.into_iter(),
-                        comments: vec![],
-                    });
-                    return self.read_discussion(&ticket);
-                }
-                // A host allows at most four detached jobs per plugin. Other
-                // tabs can still read discussions with a scoped task.
-                Err(openidea_plugin::Error::Invalid(message)) => {
-                    host::log(openidea_plugin::LogLevel::Warn, &message)
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        let rows = self.api.comments(mr, unresolved)?;
-        self.show_discussion(destination, rows)
-    }
-
-    pub(super) fn read_discussion(&mut self, ticket: &str) -> ResultOf<Value> {
-        let cancelled = || tr("Discussion loading cancelled", "已取消加载讨论").to_string();
-        if self.loading.as_ref().is_none_or(|job| job.ticket != ticket) {
-            return Err(cancelled());
-        }
-        // Taking ownership here releases progress on every early return.
-        let mut job = self.loading.take().ok_or_else(cancelled)?;
-        if job.task.is_cancelled() {
-            return Err(cancelled());
-        }
-        let mr = &self.review.as_ref().ok_or("Review is not loaded")?.mr;
-        let (kind, resolved) = job.pages.next().ok_or_else(cancelled)?;
-        job.comments
-            .extend(self.api.published_page(mr, kind, resolved)?);
-        if job.task.is_cancelled() {
-            return Err(cancelled());
-        }
-        job.task
-            .report(job.total - job.pages.len() as u32, Some(job.total), None);
-        if job.pages.len() > 0 {
-            // A lost bridge reply must not leave a live task pinning the plugin.
-            host::schedule(ticket, 90_000).map_err(|e| e.to_string())?;
-            self.loading = Some(job);
-            return Ok(json!({"discussionTicket":ticket}));
-        }
-        self.show_discussion(job.destination, std::mem::take(&mut job.comments))
-    }
-
     fn show_discussion(&mut self, destination: Destination, rows: Vec<Comment>) -> ResultOf<Value> {
         match destination {
             Destination::Activity => {
@@ -160,4 +60,233 @@ impl Editor {
             }
         }
     }
+}
+
+pub(super) fn lane(action: &Action) -> Option<Lane> {
+    match action {
+        Action::Load | Action::Compare { .. } => Some(Lane::Detail),
+        Action::FileTree => Some(Lane::Tree),
+        Action::Commits => Some(Lane::CommitHistory),
+        Action::Commit { .. } => Some(Lane::CommitPreview),
+        Action::AttachedLabels => Some(Lane::AttachedLabels),
+        Action::LinkedItem { item_id } => Some(Lane::LinkedItem(item_id.clone())),
+        Action::WorkItemRelation { item_id } => Some(Lane::Relation(item_id.clone())),
+        Action::Checks => Some(Lane::Checks),
+        Action::Activity | Action::Comments { .. } | Action::StepThread { .. } => {
+            Some(Lane::Discussion)
+        }
+        Action::Picker { picker } => creation::OptionsPage::lane(picker),
+        _ => None,
+    }
+}
+
+pub(super) async fn execute(session: &Session, req: Request, io: &Read) -> ResultOf<Value> {
+    let (api, revision, mr) = {
+        let e = session.borrow();
+        if !matches!(req.action, Action::Load) && e.revision != req.revision {
+            return Err(crate::actions::stale());
+        }
+        (
+            e.api.clone(),
+            e.revision,
+            e.review
+                .as_ref()
+                .map(|r| &r.mr)
+                .unwrap_or(&e.request)
+                .clone(),
+        )
+    };
+    let current = || {
+        let editor = session.borrow_mut();
+        if editor.revision != revision {
+            return Err(crate::actions::stale());
+        }
+        Ok(editor)
+    };
+    let mut loaded = None;
+    match &req.action {
+        Action::Load => {
+            let reuse = session.borrow().review.is_none() && revision == req.revision;
+            loaded = Some(ReviewState::read(&api, io, &mr, reuse).await?);
+        }
+        Action::Compare { .. } | Action::FileTree => {
+            let compare = matches!(req.action, Action::Compare { .. });
+            let pair = {
+                let editor = current()?;
+                let r = editor.review.as_ref().ok_or_else(crate::actions::stale)?;
+                if let Action::Compare { left, right } = &req.action {
+                    Some(Pair::select(&r.patches, left, right)?)
+                } else if r.files.is_none() {
+                    Some(r.pair.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(pair) = pair {
+                let changes = api.read_tree(io, &mr, &pair).await?;
+                current()?
+                    .review
+                    .as_mut()
+                    .ok_or_else(crate::actions::stale)?
+                    .install_tree(&api, pair, changes, compare)?;
+            }
+        }
+        // These reads belong to the MR across comparison changes. A refresh
+        // or metadata write invalidates them before installing its snapshot.
+        Action::Commits => {
+            if session.borrow().commits.is_none() {
+                let pair = Pair::latest(
+                    &session
+                        .borrow()
+                        .review
+                        .as_ref()
+                        .ok_or_else(crate::actions::stale)?
+                        .patches,
+                )?;
+                let _task = io.task(tr("Load merge request commits", "加载合并请求提交记录"))?;
+                let rows = api.read_commits(io, &mr, &pair).await?;
+                let mut e = session.borrow_mut();
+                let r = e.review.as_ref().ok_or_else(crate::actions::stale)?;
+                if crate::actions::same_pair(&pair, &r.pair)
+                    && let (Some(src), Some(dst)) = (
+                        pair.range().review_bases.and_then(|b| b.get()),
+                        r.pair.range().review_bases,
+                    )
+                {
+                    dst.get_or_init(|| src.clone());
+                }
+                e.commits = Some(rows);
+            }
+            return Ok(Value::Array(
+                session
+                    .borrow()
+                    .commits
+                    .iter()
+                    .flatten()
+                    .map(crate::detail::commit_row)
+                    .collect(),
+            ));
+        }
+        Action::Commit { sha } => {
+            let c = current()?
+                .commits
+                .iter()
+                .flatten()
+                .find(|c| &c.id == sha)
+                .cloned()
+                .ok_or("Unknown commit")?;
+            let changes = api.read_exact_changes(io, &mr, c.range()?).await?;
+            current()?
+                .review
+                .as_mut()
+                .ok_or_else(crate::actions::stale)?
+                .install_commit(&api, c, changes)?;
+        }
+        Action::LinkedItem { item_id } => {
+            let Some((row, relation)) = api.read_linked_item(io, &mr, item_id).await? else {
+                return Ok(Value::Null);
+            };
+            session
+                .borrow_mut()
+                .choices
+                .work_items
+                .insert(item_id.clone());
+            return Ok(json!({"row":row,"relation":relation}));
+        }
+        Action::WorkItemRelation { item_id }
+            if mr.can_edit_metadata() && session.borrow().choices.work_items.contains(item_id) =>
+        {
+            let relation = api.read_relation(io, &mr, item_id).await?;
+            if relation.is_some() {
+                api.remember_items(&mr, std::slice::from_ref(item_id), None);
+            }
+            return Ok(json!({"relation":relation}));
+        }
+        Action::AttachedLabels => {
+            let labels = api.read_attached_labels(io, &mr).await?;
+            let mut e = session.borrow_mut();
+            let r = e.review.as_mut().ok_or_else(crate::actions::stale)?;
+            if !r
+                .mr
+                .labels
+                .iter()
+                .flatten()
+                .map(|l| &l.id)
+                .eq(labels.iter().map(|l| &l.id))
+            {
+                r.mr.labels = Some(
+                    labels
+                        .iter()
+                        .map(|l| LabelRef { id: l.id.clone() })
+                        .collect(),
+                );
+                let updated = r.mr.labels.clone();
+                e.sync_summary();
+                e.request.labels = updated;
+            }
+            return Ok(json!(labels));
+        }
+        Action::Checks => {
+            let pair = current()?
+                .review
+                .as_ref()
+                .ok_or_else(crate::actions::stale)?
+                .pair
+                .clone();
+            let result = if pair.right.related_merge_item_type == Side::MergeSource {
+                Some(api.read_checks(io, &mr, &pair).await)
+            } else {
+                None
+            };
+            let report = crate::report::check_report(&mr, &pair, || result.expect("source patch"));
+            return Ok(current()?.present_checks(report));
+        }
+        Action::Picker { .. } => {
+            if !mr.can_edit_metadata() {
+                return Err(crate::actions::stale());
+            }
+            let Action::Picker { picker } = req.action else {
+                unreachable!()
+            };
+            if matches!(picker, creation::Action::Branches { .. }) {
+                return Err("Unknown picker".into());
+            }
+            let page = creation::OptionsPage::load(&api, io, picker).await?;
+            return current()?.choices.apply_options(page);
+        }
+        Action::Activity | Action::Comments { .. } | Action::StepThread { .. } => {
+            let destination = match req.action {
+                Action::Activity => Destination::Activity,
+                Action::Comments { unresolved } => Destination::Threads {
+                    unresolved,
+                    step: None,
+                },
+                Action::StepThread {
+                    unresolved,
+                    backward,
+                } => {
+                    if matches!(session.borrow().review.as_ref().map(|r|&r.mode),Some(Mode::Comments(d)) if d.unresolved==unresolved)
+                    {
+                        return current()?.run(req, None);
+                    }
+                    Destination::Threads {
+                        unresolved,
+                        step: Some(backward),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let unresolved = matches!(
+                destination,
+                Destination::Threads {
+                    unresolved: true,
+                    ..
+                }
+            );
+            let rows = api.read_discussion(io, &mr, unresolved).await?;
+            return current()?.show_discussion(destination, rows);
+        }
+        _ => return Err(crate::actions::stale()),
+    }
+    current()?.run(req, loaded)
 }

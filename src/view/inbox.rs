@@ -1,5 +1,8 @@
 //! One web inbox per window. Re-resolve the project on each refresh.
+mod background;
+mod navigation;
 use super::{Button, Review, button, detail, group, mr_key};
+use crate::reads::{Lane, Owner};
 use crate::{
     ResultOf,
     api::Api,
@@ -8,6 +11,7 @@ use crate::{
     model::{Filter, ListQuery, Mr},
     tr,
 };
+
 use openidea_plugin::{Error, Invocation, host, views::ViewEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,7 +21,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 pub(crate) type InboxResult = ResultOf<Option<Inbox>>;
 pub(crate) type InboxState = Rc<RefCell<InboxResult>>;
 #[derive(Clone, Hash, PartialEq, Eq)]
-pub(super) struct PaneId {
+pub(crate) struct PaneId {
     project: String,
     pub window: [u32; 4],
 }
@@ -67,12 +71,11 @@ impl Resume {
 }
 
 struct InboxPane {
-    id: PaneId,
     scope: Filter,
     state: InboxState,
 }
 
-pub(super) const VIEW: &str = "codeup";
+pub(crate) const VIEW: &str = "codeup";
 const SCOPES: [(&str, Filter); 3] = [
     ("mine", Filter::Mine),
     ("pending", Filter::Pending),
@@ -97,6 +100,7 @@ pub(crate) struct Inbox {
     picker: Option<crate::filters::Picker>,
     saved: Vec<SavedList>,
     refreshing: Option<RequestList>,
+
     created_to_open: Option<Mr>,
     visible_requests: Vec<String>,
     error: Option<String>,
@@ -105,43 +109,7 @@ thread_local! {
     static PANES: RefCell<HashMap<PaneId, InboxPane>> = RefCell::new(HashMap::new());
 }
 impl Inbox {
-    fn switch_scope(&mut self, scope: Filter) -> ResultOf<()> {
-        if self.list.query.scope == scope {
-            return Ok(());
-        }
-        let index = self.saved.iter().rposition(|s| s.list.query.scope == scope);
-        self.activate(index, |api| RequestList::restore(api, scope))
-    }
-
-    fn apply_query(&mut self, query: ListQuery) -> ResultOf<()> {
-        if self.list.query.state != query.state && self.list.same_filters(&query) {
-            let index = self.saved.iter().position(|s| s.list.query == query);
-            return self.activate(index, |api| RequestList::fetch(api, query));
-        }
-        self.list.apply(&self.api, query)?;
-        self.error = None;
-        self.refreshing = None;
-        self.saved
-            .retain(|s| s.list.query.scope != self.list.query.scope);
-        Ok(())
-    }
-
-    fn activate(
-        &mut self,
-        index: Option<usize>,
-        fetch: impl FnOnce(&Api) -> ResultOf<RequestList>,
-    ) -> ResultOf<()> {
-        let (list, error) = if let Some(index) = index {
-            let saved = &mut self.saved[index];
-            if saved.needs_refresh {
-                saved.list.apply(&self.api, saved.list.query.clone())?;
-                saved.error = None;
-            }
-            let saved = self.saved.remove(index);
-            (saved.list, saved.error)
-        } else {
-            (fetch(&self.api)?, None)
-        };
+    fn activate(&mut self, list: RequestList, error: Option<String>) {
         self.refreshing = list.revalidation();
         self.saved.push(SavedList {
             list: self.list.replace(&self.api, list),
@@ -149,49 +117,51 @@ impl Inbox {
             needs_refresh: false,
         });
         self.picker = None;
-        Ok(())
     }
 
-    fn revalidate(&mut self, ticket: u32) -> ResultOf<serde_json::Value> {
-        let Some(next) = self.refreshing.as_mut().filter(|list| list.id == ticket) else {
-            return Ok(serde_json::Value::Null);
-        };
-        match next.refresh_page(&self.api, &self.list) {
+    fn finish_revalidation(&mut self, result: ResultOf<bool>) -> ResultOf<serde_json::Value> {
+        match result {
             Ok(false) => return Ok(json!({"more":true})),
             Err(error) => {
                 self.refreshing = None;
                 return Err(error);
             }
-            Ok(true) => std::mem::swap(&mut self.list, next),
+            Ok(true) => self.list = self.refreshing.take().ok_or("Missing refresh")?,
         }
-        self.refreshing = None;
         self.error = None;
         Ok(json!({"review":self.render()}))
     }
 
-    fn new(api: Option<Api>, pane: &PaneId, scope: Filter, resume: Option<Resume>) -> InboxResult {
-        let Some(api) = api else { return Ok(None) };
-        let session = pane.session(&api);
-        let list = match resume {
-            Some(saved) if saved.tag == Resume::tag(&session, &saved.query) => {
+    fn initial_query(
+        api: &Api,
+        pane: &PaneId,
+        scope: Filter,
+        resume: Option<Resume>,
+    ) -> ResultOf<ListQuery> {
+        match resume {
+            Some(saved) if saved.tag == Resume::tag(&pane.session(api), &saved.query) => {
                 saved.query.options.validate()?;
-                RequestList::fetch(&api, saved.query)?
+                Ok(saved.query)
             }
-            _ => RequestList::restore(&api, scope)?,
-        };
-        Ok(Some(Self {
+            _ => Ok(RequestList::restored_query(api, scope)),
+        }
+    }
+    fn with_list(api: Api, pane: &PaneId, list: RequestList) -> Self {
+        let session = pane.session(&api);
+        Self {
             session,
             window: pane.window,
             creation_key: creation::new_key(),
             picker: None,
             saved: vec![],
             refreshing: None,
+
             list,
             api,
             created_to_open: None,
             visible_requests: Vec::new(),
             error: None,
-        }))
+        }
     }
 }
 
@@ -417,11 +387,6 @@ impl Inbox {
 
     fn handle_button(&mut self, id: &str, state: &InboxState) -> ResultOf<()> {
         self.picker = None;
-        if self.created_to_open.is_none()
-            && let Some(query) = self.list.choose(id)
-        {
-            return self.apply_query(query);
-        }
         self.error = None;
         match id {
             "leave-creation" => {
@@ -436,10 +401,6 @@ impl Inbox {
                     .url()?,
             )
             .map_err(|e| e.to_string()),
-            LOAD_MORE | "retry-page" if self.created_to_open.is_none() => {
-                self.refreshing = None;
-                self.list.load_more(&self.api)
-            }
             _ if self.created_to_open.is_none() => Ok(()),
             _ => Err("Unknown action".into()),
         }
@@ -575,23 +536,8 @@ impl Inbox {
         if self.created_to_open.is_some() {
             return Err("Filter unavailable".into());
         }
-        if let Filter(field) = command {
-            let picker = self
-                .picker
-                .insert(crate::filters::Picker::start(&self.list, &field)?);
-            return picker.initial(&self.api);
-        }
         let picker = self.picker.as_mut().ok_or("Reopen the filter")?;
         match command {
-            Lookup { query, page } => picker.page(&self.api, &query, page),
-            Apply(ids) => {
-                if let Some(q) = picker.apply(&self.list, &ids)? {
-                    self.apply_query(q)?;
-                    self.error = None;
-                }
-                self.picker = None;
-                Ok(json!({"review":self.render()}))
-            }
             SaveLabel {
                 name,
                 description,
@@ -607,30 +553,6 @@ impl Inbox {
 }
 
 impl InboxPane {
-    fn refresh(&mut self, ctx: &Invocation, resume: Option<Resume>) {
-        let mut slot = self.state.borrow_mut();
-        let next = Api::for_project(ctx);
-        match (next, slot.as_mut()) {
-            (Ok(Some(api)), Ok(Some(inbox))) if inbox.api.same_scope(&api) => {
-                inbox.picker = None;
-                api.invalidate_reviews();
-                inbox.api = api;
-                inbox.refreshing = None;
-                inbox.error = inbox.apply_query(inbox.list.query.clone()).err();
-            }
-            // Never leave the previous repository actionable after a switch or lookup failure.
-            (result, _) => {
-                *slot = result.and_then(|api| Inbox::new(api, &self.id, self.scope, resume));
-                if let Ok(Some(inbox)) = &mut *slot {
-                    self.scope = inbox.list.query.scope;
-                    for key in detail::bind(&inbox.session, &self.state) {
-                        inbox.track_visibility(key, true);
-                    }
-                }
-            }
-        }
-    }
-
     fn open_creation(
         &self,
         inbox: &Inbox,
@@ -659,12 +581,7 @@ impl InboxPane {
         .map_err(|e| Error::Failed(e.to_string()))
     }
 
-    fn load(
-        &mut self,
-        ctx: &Invocation,
-        scope_key: &str,
-        resume: Option<Resume>,
-    ) -> Result<(), Error> {
+    fn restore_scope(&mut self, scope_key: &str) -> Result<(), Error> {
         let saved = host::storage::get(scope_key)?;
         let default = if cfg!(feature = "preview") {
             Filter::All
@@ -675,145 +592,38 @@ impl InboxPane {
             .iter()
             .find(|(id, _)| Some(*id) == saved.as_deref())
             .map_or(default, |v| v.1);
-        self.refresh(ctx, resume);
         Ok(())
-    }
-
-    fn continue_after_load(&self, command: &Action, previous: Option<&str>) -> Result<bool, Error> {
-        if matches!(command, Action::Load)
-            || matches!(command, Action::Button(id) if id == "refresh")
-        {
-            return Ok(false);
-        }
-        let mut slot = self.state.borrow_mut();
-        let Ok(Some(inbox)) = &mut *slot else {
-            return Ok(false);
-        };
-        // Never apply an intent from another account, root or remote.
-        if previous.is_some_and(|tag| tag != Resume::tag(&inbox.session, &inbox.list.query)) {
-            return Ok(false);
-        }
-        // A clicked row from a later page need not be on the restored first page.
-        if let Action::Select(key) = command
-            && !inbox.list.rows.iter().any(|mr| mr_key(mr) == *key)
-            && let Some(number) = key.strip_prefix(&format!("mr:{}:", inbox.api.repo))
-            && let Some(mr) = inbox
-                .api
-                .request_reference(&format!("!{number}"))
-                .map_err(Error::Failed)?
-        {
-            inbox.open_detail(mr, &self.state).map_err(Error::Failed)?;
-            return Ok(false);
-        }
-        Ok(true)
     }
 
     fn dispatch(
         &mut self,
         command: Action,
-        ctx: &Invocation,
-        scope_key: &str,
+        remotes: &[(String, String)],
     ) -> Result<serde_json::Value, Error> {
         match command {
-            Action::Revalidate(ticket) => {
-                let mut state = self.state.borrow_mut();
-                let Ok(Some(inbox)) = &mut *state else {
-                    return Ok(serde_json::Value::Null);
-                };
-                return inbox.revalidate(ticket).map_err(Error::Failed);
-            }
-            Action::Counts(ticket) => {
-                let mut state = self.state.borrow_mut();
-                let Ok(Some(inbox)) = &mut *state else {
-                    return Ok(serde_json::Value::Null);
-                };
-                if !inbox.list.finish_counts(&inbox.api, ticket) {
-                    return Ok(serde_json::Value::Null);
-                }
-                return Ok(json!({"states":inbox.list.state_tabs(), "status":inbox.status()}));
-            }
-            Action::Load | Action::Release => unreachable!(),
-            Action::Scope(name) => {
-                let scope = SCOPES
-                    .iter()
-                    .find(|(id, _)| *id == name)
-                    .ok_or(Error::Invalid(name.clone()))?
-                    .1;
-                if let Ok(Some(inbox)) = &mut *self.state.borrow_mut() {
-                    inbox.switch_scope(scope).map_err(Error::Failed)?;
-                }
-                self.scope = scope;
-                if let Err(e) = host::storage::set(scope_key, &name) {
-                    host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
-                }
+            Action::Revalidate(_) | Action::Counts(_) | Action::Load | Action::Release => {
+                unreachable!()
             }
             Action::FromBranch { name, remote } => {
                 let slot = self.state.borrow();
                 if let Some(inbox) = slot.as_ref().map_err(|e| Error::Failed(e.clone()))? {
-                    let project = ctx.project().ok_or(Error::Stale)?;
                     let source = inbox
                         .api
-                        .selected_branch(&project.vcs_remotes()?, &name, remote)
+                        .selected_branch(remotes, &name, remote)
                         .map_err(Error::Failed)?;
                     self.open_creation(inbox, Some(source))?;
                 }
             }
-            Action::Button(id) if id == "refresh" => self.refresh(ctx, None),
             Action::Button(id) if id == "repository" && !cfg!(feature = "preview") => {
                 host::open_settings(Some("#repository"))?;
             }
             Action::Button(id) => {
                 let mut slot = self.state.borrow_mut();
-                if id == "login" && slot.is_err() {
-                    *slot = crate::auth::login().and_then(|()| {
-                        Inbox::new(Api::for_project(ctx)?, &self.id, self.scope, None)
-                    });
-                } else if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
+                if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
                     if id == "new-mr" && inbox.created_to_open.is_none() {
                         self.open_creation(inbox, None)?;
                     } else if let Err(e) = inbox.handle_button(&id, &self.state) {
                         inbox.error = Some(e);
-                    }
-                }
-            }
-            Action::Options(options) => {
-                options.validate().map_err(Error::Failed)?;
-                let mut slot = self.state.borrow_mut();
-                let Ok(Some(inbox)) = &mut *slot else {
-                    return Err(Error::Stale);
-                };
-                if inbox.created_to_open.is_some() {
-                    return Err(Error::Stale);
-                }
-                if inbox.list.query.options != options {
-                    inbox.picker = None;
-                    let query = ListQuery {
-                        options,
-                        ..inbox.list.query.clone()
-                    };
-                    inbox.apply_query(query).map_err(Error::Failed)?;
-                    inbox.error = None;
-                }
-            }
-            Action::Search(text) => {
-                let mut slot = self.state.borrow_mut();
-                let Ok(Some(inbox)) = &mut *slot else {
-                    return Err(Error::Stale);
-                };
-                if inbox.created_to_open.is_some() {
-                    return Err(Error::Stale);
-                }
-                inbox.picker = None;
-                inbox.error = None;
-                if let Some(query) = inbox.list.search(&text) {
-                    if let Some(mr) = inbox
-                        .api
-                        .request_reference(&query.search)
-                        .map_err(Error::Failed)?
-                    {
-                        inbox.open_detail(mr, &self.state).map_err(Error::Failed)?;
-                    } else {
-                        inbox.apply_query(query).map_err(Error::Failed)?;
                     }
                 }
             }
@@ -856,7 +666,13 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     } = serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?;
     let key = PaneId::new(ctx, window)?;
     let scope_key = format!("inbox.scope.{}", key.project);
-    let previous = resume.as_ref().map(|s| s.tag.clone());
+
+    let owner = Owner::Inbox(key.clone());
+    if matches!(command, Action::Release) {
+        owner.cancel(&[]);
+    }
+
+    let mut navigation = None;
     let result = PANES.with(|panes| {
         let mut panes = panes.borrow_mut();
         if matches!(command, Action::Release) {
@@ -868,18 +684,50 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             return Ok(serde_json::Value::Null);
         }
         let pane = panes.entry(key.clone()).or_insert_with(|| InboxPane {
-            id: key,
             scope: Filter::Mine,
             state: Rc::new(RefCell::new(Ok(None))),
         });
-        if cold || matches!(command, Action::Load) {
-            pane.load(ctx, &scope_key, resume)?;
-            if !pane.continue_after_load(&command, previous.as_deref())? {
-                return Ok(pane.response());
+        let refresh =
+            matches!(command, Action::Load) || matches!(&command,Action::Button(s) if s=="refresh");
+        let login =
+            matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
+        let remotes = if matches!(command, Action::FromBranch { .. }) {
+            ctx.project().ok_or(Error::Stale)?.vcs_remotes()?
+        } else {
+            Vec::new()
+        };
+        if cold || refresh || login {
+            if cold || matches!(command, Action::Load) {
+                pane.restore_scope(&scope_key)?;
             }
+            let project = if login {
+                crate::auth::login().and_then(|()| Api::project(ctx))
+            } else {
+                Api::project(ctx)
+            };
+            navigation = Some(navigation::Plan::Refresh(Box::new(navigation::Restore {
+                project,
+                resume,
+                intent: (!refresh && !login).then_some(command),
+                remotes,
+            })));
+            return Ok(serde_json::Value::Null);
         }
-        pane.dispatch(command, ctx, &scope_key)
+        if navigation::Plan::handles(&command) {
+            navigation = Some(navigation::Plan::Action(command));
+            return Ok(serde_json::Value::Null);
+        }
+        pane.dispatch(command, &remotes)
     });
+    if let Some(plan) = navigation {
+        plan.start(owner, id, scope_key);
+        return Ok(());
+    }
+
+    reply(id, result)
+}
+
+fn reply(id: u32, result: Result<serde_json::Value, Error>) -> Result<(), Error> {
     let reply = match result {
         Ok(data) => json!({"id":id,"data":data}),
         Err(error) => json!({"id":id,"error":error.to_string()}),

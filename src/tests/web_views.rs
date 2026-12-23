@@ -1,5 +1,6 @@
 use super::*;
 use crate::Codeup;
+use openidea_plugin::Plugin;
 use openidea_plugin::views::{TabBadge, ViewEvent, Views};
 use serde_json::{Value, json};
 
@@ -37,7 +38,7 @@ fn web_inbox_host() -> MockHost {
     host
 }
 
-fn inbox_command(host: &MockHost, mut message: Value) -> Value {
+fn begin_inbox(host: &MockHost, mut message: Value) {
     message["window"] = json!([1, 2, 3, 4]);
     Codeup
         .handle(
@@ -46,7 +47,29 @@ fn inbox_command(host: &MockHost, mut message: Value) -> Value {
             &host.invocation(),
         )
         .unwrap();
-    let reply: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+}
+
+fn finish_reads(host: &MockHost) {
+    for _ in 0..64 {
+        let events = host.finish_fetches();
+        if events.is_empty() {
+            return;
+        }
+        Codeup.handle_events(&events, &host.invocation());
+    }
+    panic!("reads did not finish");
+}
+
+fn inbox_command(host: &MockHost, message: Value) -> Value {
+    let before = host.view_messages().len();
+    let id = message["id"].clone();
+    begin_inbox(host, message);
+    finish_reads(host);
+    let reply = host.view_messages()[before..]
+        .iter()
+        .map(|(_, s)| serde_json::from_str::<Value>(s).unwrap())
+        .find(|reply| reply["id"] == id)
+        .unwrap();
     assert!(reply.get("error").is_none(), "{reply}");
     reply["data"].clone()
 }
@@ -102,6 +125,7 @@ fn detail_reload_updates_only_the_renamed_tab() {
             data: json!({"key":key,"text":text}).to_string(),
         };
         Codeup.handle(tab, event, &host.invocation()).unwrap();
+        finish_reads(&host);
         let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
         assert!(reply["data"]["revision"].is_number(), "{reply}");
     };
@@ -152,6 +176,7 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
     let send = |(id, key): &(String, String), request: Value| {
         let event = ViewEvent::from_tab_message(key, request.to_string());
         Codeup.handle(id, event, &host.invocation()).unwrap();
+        finish_reads(&host);
         let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
         assert!(reply.get("error").is_none(), "{reply}");
         reply["data"].clone()
@@ -208,17 +233,10 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
             body: serde_json::to_vec(&data).unwrap(),
         })
     });
-    let mut comments = send(
+    let comments = send(
         first,
         json!({"id":5,"action":"comments","revision":1,"unresolved":false}),
     );
-    for _ in 1..4 {
-        let ticket = comments["discussionTicket"].as_str().unwrap();
-        comments = send(
-            first,
-            json!({"id":5,"action":"continueDiscussion","revision":1,"ticket":ticket}),
-        );
-    }
     assert_eq!(comments["revision"], 2);
     let review = |command: Value| {
         send(
@@ -311,6 +329,7 @@ fn reopened_request_returns_once_to_the_matching_inbox_without_refresh() {
         let before = host.requests().len();
         let event = ViewEvent::from_tab_message(key, r#"{"action":"load","id":4,"revision":0}"#);
         Codeup.handle(tab, event, &host.invocation()).unwrap();
+        finish_reads(&host);
         let data: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
         assert_eq!(data["event"], "updated");
         let review = &data["review"];
@@ -364,7 +383,10 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
     };
     let first = tab(":41");
     let second = tab(":42");
-    let event = |e| Codeup.handle("mr-detail", e, &host.invocation()).unwrap();
+    let event = |e| {
+        Codeup.handle("mr-detail", e, &host.invocation()).unwrap();
+        finish_reads(&host);
+    };
     let selection = || {
         let (view, msg) = host.view_messages().pop().unwrap();
         assert_eq!(view, "codeup");
@@ -491,6 +513,7 @@ fn web_inbox_to_revision_bound_review() {
             data: json!({"key":key,"text":message.to_string()}).to_string(),
         };
         Codeup.handle(tab, event, &host.invocation()).unwrap();
+        finish_reads(&host);
         serde_json::from_str::<Value>(&host.tab_messages().last().unwrap().2).unwrap()
     };
     let loaded = ask(json!({"action":"load","revision":0,"id":5}));
@@ -547,12 +570,7 @@ fn web_inbox_to_revision_bound_review() {
     assert_eq!(host.opened_review_diffs().len(), 1);
     let invalid = json!({"kind":"line","publication":"publish","content":"Hello","target":{"rowKey":key,"comparisonKey":key,"line":u32::MAX,"side":"right"}});
     assert!(run(1, invalid)["error"].is_string());
-    let mut discussions = ask(json!({"id":8,"action":"comments","revision":1,"unresolved":false}));
-    for _ in 1..4 {
-        let ticket = discussions["data"]["discussionTicket"].as_str().unwrap();
-        discussions =
-            ask(json!({"id":8,"action":"continueDiscussion","revision":1,"ticket":ticket}));
-    }
+    let discussions = ask(json!({"id":8,"action":"comments","revision":1,"unresolved":false}));
     assert_eq!(discussions["data"]["revision"], 2, "{discussions}");
     assert!(run(1, json!({"kind":"tree"}))["error"].is_string());
     let tree = run(2, json!({"kind":"tree"}));
@@ -859,6 +877,357 @@ fn switching_before_badges_finish_only_queries_the_missing_status() {
 }
 
 #[test]
+fn list_and_picker_ignore_replaced_requests_even_after_host_completion() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let latest = || serde_json::from_str::<Value>(&host.view_messages().last().unwrap().1).unwrap();
+    begin_inbox(
+        &host,
+        json!({"id":3,"action":"button","key":"openidea.choice.off.merged"}),
+    );
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    let original = inbox_command(
+        &host,
+        json!({"id":4,"action":"button","key":"openidea.choice.off.opened"}),
+    );
+    assert_eq!(original["review"]["states"][0]["selected"], true);
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(latest()["id"], 4);
+    begin_inbox(&host, json!({"id":5,"action":"filter","key":"target"}));
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    let members = inbox_command(&host, json!({"id":6,"action":"filter","key":"reviewer"}));
+    assert!(members["rows"].is_array());
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(latest()["id"], 6);
+    begin_inbox(
+        &host,
+        json!({"id":7,"action":"lookup","key":{"query":"alice","page":1}}),
+    );
+    let old = host.finish_fetches();
+    assert_eq!(old.len(), 1);
+    begin_inbox(
+        &host,
+        json!({"id":8,"action":"lookup","key":{"query":"alex","page":1}}),
+    );
+    Codeup.handle_events(&old, &host.invocation());
+    assert_eq!(latest()["id"], 7);
+    assert!(latest()["error"].is_string());
+    finish_reads(&host);
+    assert_eq!(latest()["id"], 8);
+    assert!(latest()["data"]["rows"].is_array());
+}
+
+#[test]
+fn deadline_expires_the_whole_restore_and_ignores_late_results() {
+    let host = web_inbox_host();
+    let before = host.view_messages().len();
+    begin_inbox(&host, json!({"id":1,"action":"load"}));
+    assert!(
+        host.requests()
+            .last()
+            .unwrap()
+            .url
+            .ends_with("/platform/user")
+    );
+    let (deadline, ms) = host.timers().into_iter().next().unwrap();
+    assert!(deadline.ends_with(":deadline") && (59_000..=60_000).contains(&ms));
+    let first = host.finish_fetches();
+    assert_eq!(first.len(), 1);
+    Codeup.handle_events(&first, &host.invocation());
+    assert_eq!(host.view_messages().len(), before);
+    assert!(host.timers().contains_key(&deadline));
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    Codeup.handle_events(
+        &[openidea_plugin::Event::Timer(deadline)],
+        &host.invocation(),
+    );
+    assert!(host.timers().is_empty());
+    let reply: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(reply["id"], 1);
+    assert!(reply["error"].is_string());
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(host.view_messages().len(), before + 1);
+    assert!(inbox_command(&host, json!({"id":2,"action":"load"}))["review"]["rows"].is_array());
+}
+
+#[test]
+fn default_branch_and_search_can_complete_in_reverse_order() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":4,"action":"button","key":"new-mr"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let start = |id, query: &str| {
+        Codeup
+            .handle(
+                &tab,
+                ViewEvent::from_tab_message(
+                    &key,
+                    json!({"id":id,"action":"branches","page":1,"query":query}).to_string(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap();
+        host.finish_fetches()
+    };
+    let before = host.tab_messages().len();
+    let first = start(5, "");
+    let search = start(6, "fix");
+    assert_eq!((first.len(), search.len()), (1, 1));
+    assert_eq!(host.tab_messages().len(), before);
+    for (events, id, name) in [(search, 6, "fix/price-format"), (first, 5, "main")] {
+        Codeup.handle_events(&events, &host.invocation());
+        let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(
+            reply["data"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == name)
+        );
+    }
+    assert!(host.timers().is_empty());
+}
+
+#[test]
+fn detail_history_and_labels_are_independent_and_late_commit_cannot_replace_refresh() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":4,"action":"load","revision":0}),
+    );
+    let start = |message: Value| {
+        Codeup
+            .handle(
+                &tab,
+                ViewEvent::from_tab_message(&key, message.to_string()),
+                &host.invocation(),
+            )
+            .unwrap();
+        host.finish_fetches()
+    };
+    let latest = || serde_json::from_str::<Value>(&host.tab_messages().last().unwrap().2).unwrap();
+    let labels = start(json!({"id":5,"action":"attachedLabels","revision":1}));
+    let history = start(json!({"id":6,"action":"commits","revision":1}));
+    assert_eq!((labels.len(), history.len()), (1, 1));
+    Codeup.handle_events(&history, &host.invocation());
+    let sha = latest()["data"][0]["id"].clone();
+    assert!(sha.is_string());
+    Codeup.handle_events(&labels, &host.invocation());
+    assert!(latest()["data"].is_array());
+    let late = start(json!({"id":7,"action":"commit","revision":1,"sha":sha}));
+    assert_eq!(late.len(), 1);
+    let refreshed = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":8,"action":"load","revision":1}),
+    );
+    assert_eq!(refreshed["data"]["revision"], 2);
+    let count = host.tab_messages().len();
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(host.tab_messages().len(), count);
+    assert!(host.timers().is_empty());
+}
+
+#[test]
+fn a_queued_read_expires_without_issuing_a_request_or_leaking_a_retry() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":4,"action":"load","revision":0}),
+    );
+    let send = |id, action: &str| {
+        Codeup
+            .handle(
+                &tab,
+                ViewEvent::from_tab_message(
+                    &key,
+                    json!({"id":id,"action":action,"revision":1}).to_string(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap()
+    };
+    send(5, "activity");
+    let before = host.requests().len();
+    send(6, "fileTree");
+    let timer = host
+        .timers()
+        .into_keys()
+        .find(|id| !id.ends_with(":deadline"))
+        .unwrap();
+    Codeup.handle_events(
+        &[openidea_plugin::Event::Timer(format!("{timer}:deadline"))],
+        &host.invocation(),
+    );
+    assert!(!host.timers().contains_key(&timer));
+    let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+    assert_eq!(reply["id"], 6);
+    assert!(reply["error"].is_string());
+    finish_reads(&host);
+    Codeup.handle_events(&[openidea_plugin::Event::Timer(timer)], &host.invocation());
+    assert_eq!(host.requests().len(), before);
+    assert!(host.timers().is_empty());
+    assert!(host.tasks().iter().all(|task| task.ended));
+}
+
+#[test]
+fn only_four_reads_run_at_a_time_and_waiting_work_resumes() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":4,"action":"load","revision":0}),
+    );
+    let send = |id, action: &str| {
+        Codeup
+            .handle(
+                &tab,
+                ViewEvent::from_tab_message(
+                    &key,
+                    json!({"id":id,"action":action,"revision":1}).to_string(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap();
+    };
+    let before = host.requests().len();
+    send(5, "activity");
+    send(6, "fileTree");
+    assert_eq!(host.requests().len(), before + 4);
+    let timers = host.timers();
+    assert_eq!(timers.len(), 3);
+    assert_eq!(
+        timers.keys().filter(|id| id.ends_with(":deadline")).count(),
+        2
+    );
+    let (timer, delay) = timers
+        .into_iter()
+        .find(|(id, _)| !id.ends_with(":deadline"))
+        .unwrap();
+    assert!(delay >= 250);
+    finish_reads(&host);
+    Codeup.handle_events(&[openidea_plugin::Event::Timer(timer)], &host.invocation());
+    assert_eq!(host.requests().len(), before + 5);
+    finish_reads(&host);
+    let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+    assert_eq!(reply["id"], 6);
+    assert!(reply["data"]["count"].is_number(), "{reply}");
+    assert!(host.timers().is_empty());
+}
+
+#[test]
+fn late_count_delivery_cannot_overwrite_a_new_scope_or_continue_after_cancel() {
+    let host = web_inbox_host();
+    let first = inbox_command(&host, json!({"action":"load","id":1}));
+    let start = |id, list: &Value| {
+        begin_inbox(
+            &host,
+            json!({"action":"counts","id":id,"key":list["review"]["countTicket"]}),
+        )
+    };
+    let deliver =
+        |events: &[openidea_plugin::Event]| Codeup.handle_events(events, &host.invocation());
+    let before = host.view_messages().len();
+    start(2, &first);
+    assert_eq!(host.view_messages().len(), before);
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    let next = inbox_command(&host, json!({"action":"scope","key":"all","id":3}));
+    let messages = host.view_messages();
+    let stale: Value = serde_json::from_str(&messages[before].1).unwrap();
+    assert_eq!(stale, json!({"id":2,"data":null}));
+    start(4, &next);
+    let sent = host.requests().len();
+    deliver(&late);
+    assert_eq!(host.view_messages().len(), messages.len());
+    host.cancel_tasks();
+    deliver(&host.finish_fetches());
+    let reply: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(reply["id"], 4);
+    assert!(
+        reply["data"]["status"]
+            .as_str()
+            .unwrap()
+            .contains("Count cancelled"),
+        "{reply}"
+    );
+    assert_eq!(host.requests().len(), sent);
+    assert!(host.finish_fetches().is_empty());
+}
+
+#[test]
+fn checks_only_reply_to_the_current_tab_revision() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let tabs = host.web_tabs();
+    let (tab, key) = tabs.keys().find(|(_, k)| k.ends_with(":41")).unwrap();
+    let send = |id, action: &str, revision| {
+        let event = ViewEvent::from_tab_message(
+            key,
+            json!({"id":id,"action":action,"revision":revision}).to_string(),
+        );
+        Codeup.handle(tab, event, &host.invocation()).unwrap();
+        if action == "load" {
+            finish_reads(&host);
+        }
+    };
+    let last = || serde_json::from_str::<Value>(&host.tab_messages().last().unwrap().2).unwrap();
+    send(4, "load", 0);
+    let before = host.tab_messages().len();
+    send(5, "checks", 1);
+    assert_eq!(host.tab_messages().len(), before);
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    send(6, "load", 1);
+    assert_eq!(last()["data"]["revision"], 2);
+    let cancelled: Value = serde_json::from_str(&host.tab_messages()[before].2).unwrap();
+    assert_eq!(cancelled["id"], 5);
+    assert!(cancelled["error"].is_string());
+    host.on_fetch(|req| {
+        assert!(req.url.contains("/ciCheckList?patchSetBizId="));
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: br#"{"itemCount":0,"status":"PASS","checkList":[],"commitStatuses":[]}"#.to_vec(),
+        })
+    });
+    send(7, "checks", 2);
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(last()["id"], 6);
+    Codeup.handle_events(&host.finish_fetches(), &host.invocation());
+    let reply = last();
+    assert_eq!(reply["id"], 7);
+    assert!(
+        reply["data"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("No runs for this version")
+    );
+    assert_eq!(host.tab_messages().last().unwrap().1, *key);
+}
+
+#[test]
 fn badge_requests_cannot_cross_scope_or_window() {
     let host = web_inbox_host();
     let first = inbox_command(&host, json!({"action":"load","id":1}));
@@ -906,6 +1275,7 @@ fn badge_requests_cannot_cross_scope_or_window() {
 fn editor_message(host: &MockHost, tab: &str, key: &str, request: Value) -> Value {
     let event = ViewEvent::from_tab_message(key, request.to_string());
     Codeup.handle(tab, event, &host.invocation()).unwrap();
+    finish_reads(host);
     serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap()
 }
 
@@ -1340,6 +1710,15 @@ fn creation_review_tracks_confirmed_branch_choices_and_current_revision() {
         let picked = select(name);
         assert!(picked.get("error").is_none(), "{picked}");
     }
+    let pending=ViewEvent::from_tab_message(&key,json!({"id":20,"action":"compare","source":source,"target":"main","list":"files","offset":0}).to_string());
+    Codeup
+        .handle("create-mr", pending, &host.invocation())
+        .unwrap();
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
+    assert!(select("main").get("error").is_none());
+    Codeup.handle_events(&late, &host.invocation());
+    assert!(crate::creation::with_draft(&key, 1, |_| ()).is_none());
     let compare = ask(
         json!({"id":7,"action":"compare","source":source,"target":"main","list":"files","offset":0}),
     );
@@ -1354,7 +1733,21 @@ fn creation_review_tracks_confirmed_branch_choices_and_current_revision() {
         assert!(invalid.get("error").is_some());
     }
     assert!(ready(1));
+    let preview = json!({"id":21,"action":"previewCommit","source":source,"target":"main","sha":sample::SAMPLE_HEAD});
+    Codeup
+        .handle(
+            "create-mr",
+            ViewEvent::from_tab_message(&key, preview.to_string()),
+            &host.invocation(),
+        )
+        .unwrap();
+    let late = host.finish_fetches();
+    assert_eq!(late.len(), 1);
     assert!(select("main").get("error").is_none());
+    let count = host.tab_messages().len();
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(host.tab_messages().len(), count);
+    assert!(host.timers().is_empty());
     assert!(!ready(1));
     let again = ask(
         json!({"id":12,"action":"compare","source":source,"target":"main","list":"files","offset":0}),
@@ -1378,54 +1771,56 @@ fn discussion_progress_survives_calls_and_stops_on_cancel_refresh_and_close() {
     load_all_requests(&host);
     inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
     let (tab, key) = host.web_tabs().into_keys().next().unwrap();
-    let ask = |action, revision, ticket: &str| {
-        editor_message(
-            &host,
-            &tab,
+    let send = |id, action: &str, revision| {
+        let event = ViewEvent::from_tab_message(
             &key,
-            json!({"id":4,"action":action,"revision":revision,"ticket":ticket}),
-        )
-    };
-    let start = |rev| {
-        ask("activity", rev, "")["data"]["discussionTicket"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    assert_eq!(ask("load", 0, "")["data"]["revision"], 1);
-    let first = start(1);
-    assert!(host.timers().contains_key(&first));
-    let progress = host.tasks().pop().unwrap();
-    assert!(!progress.ended);
-    assert_eq!(progress.reports, [(1, Some(4), None)]);
-    let before = host.requests().len();
-    host.cancel_tasks();
-    assert!(ask("continueDiscussion", 1, &first).get("error").is_some());
-    assert_eq!(host.requests().len(), before);
-    assert!(host.tasks().last().unwrap().ended);
-    assert!(host.timers().is_empty());
-    let second = start(1);
-    assert!(ask("continueDiscussion", 1, &first).get("error").is_some());
-    assert!(host.timers().contains_key(&second));
-    for _ in 1..3 {
-        assert_eq!(
-            ask("continueDiscussion", 1, &second)["data"]["discussionTicket"],
-            second
+            json!({"id":id,"action":action,"revision":revision}).to_string(),
         );
-    }
+        Codeup.handle(&tab, event, &host.invocation()).unwrap();
+    };
+    let last = || serde_json::from_str::<Value>(&host.tab_messages().last().unwrap().2).unwrap();
+    send(4, "load", 0);
+    let first = host.finish_fetches();
+    assert_eq!(first.len(), 2);
+    Codeup.handle_events(&first, &host.invocation());
+    assert_eq!(last()["data"]["revision"], 1);
+    let before = host.requests().len();
+    send(5, "activity", 1);
+    assert_eq!(last()["id"], 4);
     assert_eq!(
-        ask("continueDiscussion", 1, &second)["data"]
-            .as_array()
-            .unwrap()
+        host.requests()[before..]
+            .iter()
+            .map(|req| &req.body)
+            .collect::<std::collections::HashSet<_>>()
             .len(),
-        2
+        4
     );
+    assert!(!host.tasks().last().unwrap().ended);
+    host.cancel_tasks();
+    finish_reads(&host);
+    assert!(last()["error"].is_string());
     assert!(host.tasks().last().unwrap().ended);
-    assert!(host.timers().is_empty());
-    let third = start(1);
-    Codeup.handle_events(&[openidea_plugin::Event::Timer(third)], &host.invocation());
-    assert!(host.tasks().last().unwrap().ended);
-    let cancelled = start(1);
+    send(6, "activity", 1);
+    let late = host.finish_fetches();
+    send(7, "activity", 1);
+    Codeup.handle_events(&late, &host.invocation());
+    assert_eq!(last()["id"], 6);
+    assert!(last()["error"].is_string());
+    finish_reads(&host);
+    assert_eq!(last()["data"].as_array().unwrap().len(), 2);
+    let progress = host.tasks().pop().unwrap();
+    assert!(progress.ended);
+    assert_eq!(
+        progress.reports,
+        [
+            (1, Some(4), None),
+            (2, Some(4), None),
+            (3, Some(4), None),
+            (4, Some(4), None)
+        ]
+    );
+    send(8, "activity", 1);
+    let cancelled = host.tasks().pop().unwrap().detached_id.unwrap();
     Codeup.handle_events(
         &[openidea_plugin::Event::Other {
             kind: "task-cancelled".into(),
@@ -1434,26 +1829,23 @@ fn discussion_progress_survives_calls_and_stops_on_cancel_refresh_and_close() {
         &host.invocation(),
     );
     assert!(host.tasks().last().unwrap().ended);
-    assert!(!host.timers().contains_key(&cancelled));
-    let activity = start(1);
-    assert_eq!(ask("files", 1, "")["data"]["revision"], 1);
-    assert!(!host.timers().contains_key(&activity));
-    let before = host.requests().len();
-    assert!(
-        ask("continueDiscussion", 1, &activity)
-            .get("error")
-            .is_some()
-    );
-    assert_eq!(host.requests().len(), before);
-    let old = start(1);
-    assert_eq!(ask("load", 1, "")["data"]["revision"], 2);
-    assert!(!host.timers().contains_key(&old));
-    let last = start(2);
+    assert!(host.finish_fetches().is_empty());
+    send(9, "activity", 1);
+    send(10, "files", 1);
+    finish_reads(&host);
+    assert_eq!(last()["data"]["revision"], 1);
+    assert!(host.tasks().last().unwrap().ended);
+    send(11, "activity", 1);
+    send(12, "load", 1);
+    finish_reads(&host);
+    assert_eq!(last()["data"]["revision"], 2);
+    assert!(host.tasks().last().unwrap().ended);
+    send(13, "activity", 2);
     Codeup
         .handle(&tab, ViewEvent::from_tab_closed(&key), &host.invocation())
         .unwrap();
-    assert!(!host.timers().contains_key(&last));
     assert!(host.tasks().iter().all(|task| task.ended));
+    assert!(host.finish_fetches().is_empty());
 }
 
 fn branch_host(roots: &[&str], name: &str, remote: bool) -> MockHost {

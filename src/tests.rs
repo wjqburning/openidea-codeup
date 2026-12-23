@@ -483,6 +483,29 @@ fn truncated_trees_and_duplicate_comparisons_are_errors() {
 }
 
 #[test]
+fn discussion_merges_resolved_races_without_collapsing_anonymous_comments() {
+    use serde_json::json;
+    let (host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    host.on_fetch(|req|{
+        let body:serde_json::Value=serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        let rows=if body["comment_type"]=="INLINE_COMMENT"{
+            json!([{"author":{"name":"A"},"content":"thread","comment_biz_id":"1",
+            "comment_time":"2026-10-03T12:00:00Z","resolved":body["resolved"],
+            "last_resolved_status_change_time":if body["resolved"]==true{"2026-10-03T12:10:00Z"}else{"2026-10-03T12:05:00Z"}}])
+        }else{
+            json!([{"author":{"name":"A"},"content":"anonymous","comment_time":"2026-10-03T11:00:00Z"}])
+        };
+        Ok(HttpResponse{status:200,headers:vec![],body:serde_json::to_vec(&rows).unwrap()})
+    });
+    let rows = api.comments(&mr, false).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].resolved, Some(true));
+    assert_eq!(rows[0].content, "anonymous");
+    assert_eq!(rows[1].content, "anonymous");
+}
+
+#[test]
 fn reply_identity_follows_the_comment_not_its_text_or_list_position() {
     let (_host, api) = wire();
     let m = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);

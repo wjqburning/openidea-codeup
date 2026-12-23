@@ -4,6 +4,9 @@
 
 ### Inbox and creation
 
+- Load inbox pages, counts, MR details, changed files, discussions, checks, picker results and branch comparisons in the background with the pinned OpenIDEA build. Switching a query discards its previous results.
+- Restore the inbox and open requests in the background. Load commit history, individual commit diffs, labels, linked work items, recent reviewers and templates without blocking the editor.
+- Keep default branch discovery independent of search and cancel queued or running reads after 60 seconds.
 - Open inbox scopes or start an MR from Tools. Configure an unlinked project from the inbox.
 - Start a separate draft from a local or remote Git branch after checking the repository and published source. Resume drafts without losing edits.
 - Share searchable branch dropdowns and anchored member pickers across the inbox and both MR tabs. Select matching members in bulk and reset filters from the scope menu.

@@ -1,4 +1,4 @@
-use crate::{api::Api, model::*, tr};
+use crate::{model::*, tr};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -80,7 +80,16 @@ fn check_runs(runs: crate::model::CheckRuns, tasks: &mut Vec<Value>) {
     }
 }
 
-pub fn overview(api: &Api, m: &Mr, pair: &Pair) -> Value {
+#[cfg(test)]
+pub fn overview(api: &crate::api::Api, m: &Mr, pair: &Pair) -> Value {
+    check_report(m, pair, || api.ci(m, pair))
+}
+
+pub(crate) fn check_report(
+    m: &Mr,
+    pair: &Pair,
+    load: impl FnOnce() -> crate::ResultOf<Ci>,
+) -> Value {
     let mut tasks = Vec::new();
     let mut out = String::new();
     let _ = writeln!(
@@ -131,7 +140,7 @@ pub fn overview(api: &Api, m: &Mr, pair: &Pair) -> Value {
         return json!({"summary":out,"tasks":tasks});
     }
     let mut running = false;
-    match api.ci(m, pair) {
+    match load() {
         Err(e) => return json!({"summary":out,"error":e,"tasks":tasks}),
         Ok(ci)
             if ci.item_count == Some(0)

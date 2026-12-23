@@ -1,7 +1,10 @@
 //! Tool windows own the inbox. Each editor tab owns its comparison and preview.
 mod comparison;
 mod detail;
-pub(crate) use detail::{diff_action, end_task};
+pub(crate) use detail::diff_action;
+pub(crate) fn wake(id: &str, cancelled: bool) {
+    crate::reads::wake(id, cancelled);
+}
 pub(crate) mod inbox;
 #[cfg(target_arch = "wasm32")]
 mod native;
@@ -202,20 +205,27 @@ fn mr_key(m: &Mr) -> String {
     format!("mr:{}:{}", m.target_project_id, m.local_id)
 }
 impl ReviewState {
+    #[cfg(test)]
     fn new(api: &Api, m: &Mr) -> ResultOf<Self> {
-        let _task = api.task(tr("Load merge request details", "加载合并请求详情"));
-        let mut mr = api.detail(m)?;
+        crate::reads::immediate(Self::read(api, &crate::reads::Read::Inline, m, false))
+    }
+
+    async fn read(api: &Api, io: &crate::reads::Read, m: &Mr, reuse: bool) -> ResultOf<Self> {
+        let (mut mr, patches) = if reuse && let Some(cached) = api.cached_review(m) {
+            let patches = match cached.patches {
+                Some(patches) => return Self::from_snapshot(cached.mr, patches),
+                None => api.read_patches(io, &cached.mr).await?,
+            };
+            (cached.mr, patches)
+        } else {
+            crate::reads::join(api.read_detail(io, m), api.read_patches(io, m)).await?
+        };
         if mr.state().is_none() {
             mr.status = m.state().map(str::to_owned);
         }
         if mr.labels.is_none() {
             mr.labels.clone_from(&m.labels);
         }
-        Self::load_versions(api, mr)
-    }
-
-    fn load_versions(api: &Api, mr: Mr) -> ResultOf<Self> {
-        let patches = api.patches(&mr)?;
         let review = Self::from_snapshot(mr, patches)?;
         api.remember_review(&review.mr, Some(&review.patches));
         Ok(review)
@@ -232,17 +242,30 @@ impl ReviewState {
             selected_thread: None,
         })
     }
+    #[cfg(test)]
     fn load_tree(&mut self, api: &Api) -> ResultOf<()> {
-        if self.files.is_none() {
-            let _task = api.task(tr("Load changed files", "加载文件改动"));
-            self.files = Some(self.fetch_files(api, &self.pair)?);
+        self.install_tree(
+            api,
+            self.pair.clone(),
+            api.tree(&self.mr, &self.pair)?,
+            false,
+        )
+    }
+    fn install_tree(
+        &mut self,
+        api: &Api,
+        pair: Pair,
+        changes: Vec<Change>,
+        compare: bool,
+    ) -> ResultOf<()> {
+        let mut files = Files::new(&api.org, &self.mr, pair.range(), changes)?;
+        files.flat = self.files.as_ref().is_some_and(|f| f.flat);
+        self.files = Some(files);
+        if compare {
+            self.pair = pair;
+            self.mode = Mode::Files;
         }
         Ok(())
-    }
-    fn fetch_files(&self, api: &Api, pair: &Pair) -> ResultOf<Files> {
-        let mut files = Files::new(&api.org, &self.mr, pair.range(), api.tree(&self.mr, pair)?)?;
-        files.flat = self.files.as_ref().is_some_and(|f| f.flat);
-        Ok(files)
     }
     #[cfg(target_arch = "wasm32")]
     fn native_ready(&self) -> bool {
@@ -370,22 +393,14 @@ impl ReviewState {
         };
         file_event(files, event)
     }
+    #[cfg(test)]
     fn compare(&mut self, api: &Api, left: &str, right: &str) -> ResultOf<()> {
         let pair = Pair::select(&self.patches, left, right)?;
-        let _task = api.task(tr("Compare merge request versions", "对比合并请求版本"));
-        self.files = Some(self.fetch_files(api, &pair)?);
-        self.pair = pair;
-        self.mode = Mode::Files;
-        Ok(())
+        let changes = api.tree(&self.mr, &pair)?;
+        self.install_tree(api, pair, changes, true)
     }
-    fn commit(&mut self, api: &Api, c: Commit) -> ResultOf<()> {
-        let range = c.range()?;
-        let mut files = Files::new(
-            &api.org,
-            &self.mr,
-            range,
-            api.exact_changes(&self.mr, range)?,
-        )?;
+    fn install_commit(&mut self, api: &Api, c: Commit, changes: Vec<Change>) -> ResultOf<()> {
+        let mut files = Files::new(&api.org, &self.mr, c.range()?, changes)?;
         files.flat = self.files.as_ref().is_some_and(|f| f.flat);
         self.mode = Mode::Commit(c, files);
         Ok(())

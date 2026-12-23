@@ -1,5 +1,5 @@
 //! Resolve pasted Codeup references via the configured API origin and repository.
-use super::{Api, Mr, ResultOf, codeup_web_repo, enc, request, tr};
+use super::{Api, Mr, ResultOf, codeup_web_repo, enc, tr};
 use openidea_plugin::{LogLevel, host};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -18,7 +18,15 @@ impl Api {
         format!("{account:x}:{}:{}", mr.target_project_id, mr.local_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn request_reference(&self, input: &str) -> ResultOf<Option<Mr>> {
+        crate::reads::immediate(self.read_reference(&crate::reads::Read::Inline, input))
+    }
+    pub(crate) async fn read_reference(
+        &self,
+        io: &crate::reads::Read,
+        input: &str,
+    ) -> ResultOf<Option<Mr>> {
         let input = input.trim();
         let mut expected_repo = None;
         let mut by_id = false;
@@ -46,7 +54,8 @@ impl Api {
             if !valid_id(value) {
                 return Err(invalid_reference());
             }
-            self.get(&format!("changeRequests/{}", enc(value)))?
+            self.read_get(io, &format!("changeRequests/{}", enc(value)))
+                .await?
         } else {
             let number = value
                 .parse::<u64>()
@@ -54,14 +63,16 @@ impl Api {
                 .filter(|n| *n > 0 && n.to_string() == value)
                 .ok_or_else(invalid_reference)?;
             if let Some(path) = expected_repo
-                && path != self.repository_path()?
+                && path != self.read_repository_path(io).await?
             {
                 return Err(invalid_reference());
             }
-            let mr: Mr = self.get(&format!(
-                "repositories/{}/changeRequests/{number}",
-                self.repo
-            ))?;
+            let mr: Mr = self
+                .read_get(
+                    io,
+                    &format!("repositories/{}/changeRequests/{number}", self.repo),
+                )
+                .await?;
             if mr.local_id != number {
                 return Err(invalid_reference());
             }
@@ -127,22 +138,39 @@ impl Api {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn linked_item(
         &self,
+        mr: &Mr,
+        id: &str,
+    ) -> ResultOf<Option<(super::WorkItem, String)>> {
+        crate::reads::immediate(self.read_linked_item(&crate::reads::Read::Inline, mr, id))
+    }
+    pub(crate) async fn read_linked_item(
+        &self,
+        io: &crate::reads::Read,
         mr: &Mr,
         id: &str,
     ) -> ResultOf<Option<(super::WorkItem, String)>> {
         if !self.known_items(mr)?.iter().any(|v| v == id) {
             return Err(crate::actions::stale());
         }
-        let Some(relation) = self.relation(mr, id)? else {
+        let Some(relation) = self.read_relation(io, mr, id).await? else {
             self.remember_items(mr, &[], Some(id));
             return Ok(None);
         };
-        Ok(Some((self.work_item(id)?, relation)))
+        Ok(Some((self.read_work_item(io, id).await?, relation)))
     }
 
     pub(crate) fn relation(&self, mr: &Mr, item: &str) -> ResultOf<Option<String>> {
+        crate::reads::immediate(self.read_relation(&crate::reads::Read::Inline, mr, item))
+    }
+    pub(crate) async fn read_relation(
+        &self,
+        io: &crate::reads::Read,
+        mr: &Mr,
+        item: &str,
+    ) -> ResultOf<Option<String>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Relation {
@@ -155,11 +183,9 @@ impl Api {
             return Err(crate::actions::stale());
         }
         let path = self.relations_path(item);
-        let records: Vec<Relation> = request(
-            &format!("{path}?category=codeupMergeRequest"),
-            None,
-            self.connection,
-        )?;
+        let records: Vec<Relation> = self
+            .read(io, &format!("{path}?category=codeupMergeRequest"), None)
+            .await?;
         let repo = self.repo.to_string();
         let number = mr.local_id.to_string();
         let mut matching = records.into_iter().filter(|r| {

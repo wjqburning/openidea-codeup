@@ -251,6 +251,20 @@ async function previewCommit(refs, commit) {
   }
 }
 
+// Commit notes and both tabs share one comparison. Only the first request
+// needs to fetch it, even if several consumers start while it is loading.
+let comparisonRequest;
+async function requestComparison(version, action, payload) {
+  while (comparisonRequest?.version === version) await comparisonRequest.pending;
+  if (version !== comparisonVersion) return;
+  const pending = request(action, payload);
+  comparisonRequest = { version, pending };
+  try {
+    return await pending;
+  } finally {
+    if (comparisonRequest?.pending === pending) comparisonRequest = undefined;
+  }
+}
 async function renderComparison(list, offset = 0) {
   const panel = $(list);
   const refs = pair();
@@ -266,7 +280,7 @@ async function renderComparison(list, offset = 0) {
   const owner = slot || feedback;
   owner.setAttribute("aria-busy", "true");
   try {
-    const result = await request("compare", { ...refs, list, offset });
+    const result = await requestComparison(version, "compare", { ...refs, list, offset });
     if (version !== comparisonVersion || !owner.isConnected) return;
     if (!offset) setAiReview(result.aiReviewLimit ? "limited" : "ready", result.aiReviewLimit);
     for (const name of ["commits", "files"]) {
@@ -426,8 +440,9 @@ function prepareDescription() {
         const { text } = await request("templateText", { path: file.path });
         appendDescription(text);
       } else {
-        const { text } = await request("commitNotes", pair());
+        const result = await requestComparison(version, "commitNotes", pair());
         if (version !== comparisonVersion) return;
+        const { text } = result;
         if (text) appendDescription("## " + t("commits") + "\n\n" + text);
         else descriptionStatus(t("noCommitNotes"));
       }

@@ -2,6 +2,9 @@
 mod cache;
 mod comments;
 mod links;
+mod pending;
+use crate::reads::{Read, immediate};
+
 mod templates;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,7 +14,7 @@ use openidea_plugin::{HttpRequest, HttpResponse, host};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::HashSet;
-pub(crate) use templates::TemplateCatalog;
+pub(crate) use templates::{TemplateCatalog, TemplateFile};
 
 const ROOT: &str = "https://openapi-rdc.aliyuncs.com/oapi/v1";
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 10_000;
@@ -93,7 +96,10 @@ impl Connection {
     }
 
     fn identity(self) -> ResultOf<Identity> {
-        let user: Identity = request("/platform/user", None, self)?;
+        immediate(self.read_identity(&Read::Inline))
+    }
+    async fn read_identity(self, io: &Read) -> ResultOf<Identity> {
+        let user: Identity = self.read(io, "/platform/user", None).await?;
         if user.id.trim().is_empty() {
             return Err(tr("Missing Codeup user ID", "云效未返回用户 ID").into());
         }
@@ -210,12 +216,11 @@ fn read_timeout_ms() -> Result<u32, SendError> {
     Ok(available.min(HTTP_TIMEOUT_MS))
 }
 
-fn send(
+fn build_request(
     path: &str,
     json: Option<(&str, &str)>,
     connection: Connection,
-    intent: Intent,
-) -> Result<HttpResponse, SendError> {
+) -> Result<HttpRequest, SendError> {
     let url = format!("{ROOT}{path}");
     let mut req = HttpRequest::get(&url);
     if let Some((method, body)) = json {
@@ -233,6 +238,16 @@ fn send(
         Connection::Personal => req.header("x-yunxiao-token", "{{secret:token}}"),
     }
     .header("Accept", "application/json");
+    Ok(req)
+}
+
+fn send(
+    path: &str,
+    json: Option<(&str, &str)>,
+    connection: Connection,
+    intent: Intent,
+) -> Result<HttpResponse, SendError> {
+    let mut req = build_request(path, json, connection)?;
     // OAuth renewal consumes time too. Measure again before each actual read.
     let mut fetch = || {
         req.timeout_ms = Some(match intent {
@@ -545,6 +560,15 @@ fn organization_root(org: &str) -> String {
     format!("/codeup/organizations/{}", enc(org))
 }
 
+pub(crate) enum Project {
+    #[cfg(feature = "preview")]
+    Sample,
+    Connected {
+        org: Option<String>,
+        repo: String,
+    },
+}
+
 impl Api {
     #[cfg(any(test, feature = "preview"))]
     pub(crate) fn sample() -> ResultOf<Self> {
@@ -570,10 +594,15 @@ impl Api {
         (!self.demo()).then(|| host::begin_task(title, false))
     }
 
+    #[cfg(test)]
     pub fn for_project(ctx: &openidea_plugin::Invocation<'_>) -> ResultOf<Option<Self>> {
+        immediate(Self::resolve(&Read::Inline, Self::project(ctx)?))
+    }
+
+    pub(crate) fn project(ctx: &openidea_plugin::Invocation<'_>) -> ResultOf<Option<Project>> {
         #[cfg(feature = "preview")]
         if !cfg!(test) {
-            return Self::sample().map(Some);
+            return Ok(Some(Project::Sample));
         }
         let configured = |key| {
             host::setting_string(key)
@@ -601,22 +630,42 @@ impl Api {
         {
             org = Some(s.to_owned());
         }
-        Self::connect(org, &repo).map(Some)
+        Ok(Some(Project::Connected { org, repo }))
+    }
+
+    pub(crate) async fn resolve(io: &Read, project: Option<Project>) -> ResultOf<Option<Self>> {
+        match project {
+            None => Ok(None),
+            #[cfg(feature = "preview")]
+            Some(Project::Sample) => Self::sample().map(Some),
+            Some(Project::Connected { org, repo }) => {
+                Self::read_connection(io, org, &repo).await.map(Some)
+            }
+        }
     }
 
     pub fn same_scope(&self, other: &Self) -> bool {
         self.repo == other.repo && self.org == other.org && self.uid == other.uid
     }
 
+    #[cfg(test)]
     pub fn connect(org: Option<String>, repository: &str) -> ResultOf<Self> {
+        immediate(Self::read_connection(&Read::Inline, org, repository))
+    }
+
+    async fn read_connection(io: &Read, org: Option<String>, repository: &str) -> ResultOf<Self> {
         let repository = repository.trim();
         let id = repository.parse::<u64>().ok();
         if repository.is_empty() || id == Some(0) {
             return Err(repository_required());
         }
         let connection = Connection::current()?;
-        let _task = host::begin_task(tr("Connect to Codeup", "连接云效"), false);
-        let user = connection.identity()?;
+        let title = tr("Connect to Codeup", "连接云效");
+        let _task = match io {
+            Read::Inline => Some(host::begin_task(title, false)),
+            Read::Deferred { .. } => io.task(title)?,
+        };
+        let user = connection.read_identity(io).await?;
         let org = org
             .or(user.last)
             .filter(|s| !s.is_empty())
@@ -629,7 +678,7 @@ impl Api {
                     organization_root(&org),
                     enc(repository)
                 );
-                let id = request::<Repo>(&path, None, connection)?.id;
+                let id = connection.read::<Repo>(io, &path, None).await?.id;
                 if id == 0 {
                     return Err(repository_required());
                 }
@@ -719,16 +768,22 @@ impl Api {
         path
     }
 
-    fn list_response(&self, path: &str) -> ResultOf<(Vec<Mr>, Option<usize>)> {
+    async fn read_list_response(
+        &self,
+        io: &Read,
+        path: &str,
+    ) -> ResultOf<(Vec<Mr>, Option<usize>)> {
         if self.demo() {
             return self.get(path).map(|rows| (rows, None));
         }
-        let response = send(
-            &format!("{}/{path}", self.root()),
-            None,
-            self.connection,
-            Intent::Read,
-        )?;
+        let response = self
+            .connection
+            .response(io, &format!("{}/{path}", self.root()), None)
+            .await?;
+        Self::decode_list(response)
+    }
+
+    pub(crate) fn decode_list(response: HttpResponse) -> ResultOf<(Vec<Mr>, Option<usize>)> {
         let total = response
             .headers
             .iter()
@@ -738,14 +793,27 @@ impl Api {
         Ok((rows, total))
     }
 
+    #[cfg(test)]
     pub fn state_total(&self, query: &ListQuery, state: ListState) -> ResultOf<Option<usize>> {
+        immediate(self.read_state_total(&Read::Inline, query, state))
+    }
+    pub(crate) async fn read_state_total(
+        &self,
+        io: &Read,
+        query: &ListQuery,
+        state: ListState,
+    ) -> ResultOf<Option<usize>> {
         let size = if self.demo() { PAGE } else { 1 };
         let path = self.list_path(query, state, 1, size);
-        let (rows, total) = self.list_response(&path)?;
-        Ok(total.or_else(|| (rows.len() < size).then_some(rows.len())))
+        let (rows, total) = self.read_list_response(io, &path).await?;
+        Ok(Self::list_total(&rows, total, size))
     }
 
-    pub fn list(&self, query: &ListQuery, page: usize) -> ResultOf<RequestPage> {
+    pub(crate) fn list_total(rows: &[Mr], total: Option<usize>, size: usize) -> Option<usize> {
+        total.or_else(|| (rows.len() < size).then_some(rows.len()))
+    }
+
+    fn list_scope(query: &ListQuery) -> (ListState, usize) {
         // Keep a single host invocation small when Codeup needs per-MR lookups.
         let size = if query.kinds.is_empty() { PAGE } else { 5 };
         let state = if query.scope == Filter::Pending || !query.kinds.is_empty() {
@@ -753,8 +821,33 @@ impl Api {
         } else {
             query.state
         };
+        (state, size)
+    }
+
+    #[cfg(test)]
+    pub fn list(&self, query: &ListQuery, page: usize) -> ResultOf<RequestPage> {
+        immediate(self.read_list(&Read::Inline, query, page))
+    }
+    pub(crate) async fn read_list(
+        &self,
+        io: &Read,
+        query: &ListQuery,
+        page: usize,
+    ) -> ResultOf<RequestPage> {
+        let (state, size) = Self::list_scope(query);
         let path = self.list_path(query, state, page, size);
-        let (mut list, total) = self.list_response(&path)?;
+        self.read_list_page(io, query, page, self.read_list_response(io, &path).await?)
+            .await
+    }
+
+    async fn read_list_page(
+        &self,
+        io: &Read,
+        query: &ListQuery,
+        page: usize,
+        (mut list, total): (Vec<Mr>, Option<usize>),
+    ) -> ResultOf<RequestPage> {
+        let (state, size) = Self::list_scope(query);
         let mut totals = [None; 4];
         totals[state as usize] = total;
         let more = total.map_or(list.len() == size, |n| page * size < n);
@@ -780,7 +873,7 @@ impl Api {
                     break;
                 }
                 let prefix = self.list_path(query, scope, 1, (page * size).min(100));
-                let (matches, count) = self.list_response(&prefix)?;
+                let (matches, count) = self.read_list_response(io, &prefix).await?;
                 totals[scope as usize] = count;
                 for m in list.iter_mut().filter(|m| m.state().is_none()) {
                     if matches.iter().any(|n| n.identity() == m.identity()) {
@@ -795,7 +888,7 @@ impl Api {
                 continue;
             }
             if !query.kinds.is_empty() && mr.state() == Some("OPENED") {
-                let mut detail = self.detail(&mr)?;
+                let mut detail = self.read_detail(io, &mr).await?;
                 // The detail endpoint can omit labels supplied by the list.
                 detail.labels = detail.labels.or(mr.labels);
                 mr = detail;
@@ -811,7 +904,10 @@ impl Api {
                 continue;
             }
             if !query.labels.is_empty() && mr.labels.is_none() {
-                mr.labels = Some(self.get(&format!("{}/labels", Self::mr(&mr)))?);
+                mr.labels = Some(
+                    self.read_get(io, &format!("{}/labels", Self::mr(&mr)))
+                        .await?,
+                );
             }
             if query.matches(&mr, &self.uid) {
                 rows.push(mr);
@@ -886,27 +982,44 @@ impl Api {
             })
     }
 
+    #[cfg(test)]
     pub fn branches(&self, page: usize, search: &str) -> ResultOf<Vec<Branch>> {
+        immediate(self.read_branches(&Read::Inline, page, search))
+    }
+    pub(crate) async fn read_branches(
+        &self,
+        io: &Read,
+        page: usize,
+        search: &str,
+    ) -> ResultOf<Vec<Branch>> {
         let repo = self.repo;
-        self.get(&format!(
+        self.read_get(io,&format!(
             "repositories/{repo}/branches?page={page}&perPage={PAGE}&sort=updated_desc&search={}",
             enc(search)
-        ))
+        )).await
     }
 
     pub fn compare_branches(&self, source: &str, target: &str) -> ResultOf<BranchComparison> {
+        immediate(self.read_compare_branches(&Read::Inline, source, target))
+    }
+    pub(crate) async fn read_compare_branches(
+        &self,
+        io: &Read,
+        source: &str,
+        target: &str,
+    ) -> ResultOf<BranchComparison> {
         let repo = self.repo;
         #[derive(Deserialize)]
         struct Response {
             commits: Vec<CommitSummary>,
             diffs: Vec<ComparedFile>,
         }
-        let _task = self.task(tr("Compare Codeup branches", "对比云效分支"));
-        let mut comparison: Response = self.get(&format!(
+
+        let mut comparison: Response = self.read_get(io,&format!(
             "repositories/{repo}/compares?from={}&to={}&sourceType=branch&targetType=branch&straight=false",
             enc(target),
             enc(source)
-        ))?;
+        )).await?;
         comparison.commits.sort_by_cached_key(|commit| {
             std::cmp::Reverse(
                 commit
@@ -952,8 +1065,11 @@ impl Api {
     }
 
     pub(crate) fn repository_path(&self) -> ResultOf<String> {
+        immediate(self.read_repository_path(&Read::Inline))
+    }
+    pub(super) async fn read_repository_path(&self, io: &Read) -> ResultOf<String> {
         let repo = self.repo;
-        let details: Repo = self.get(&format!("repositories/{repo}"))?;
+        let details: Repo = self.read_get(io, &format!("repositories/{repo}")).await?;
         let path = details
             .web_url
             .as_deref()
@@ -963,7 +1079,7 @@ impl Api {
         Ok(path.to_owned())
     }
 
-    pub fn repository_members(&self) -> ResultOf<Vec<Member>> {
+    pub(crate) async fn read_repository_members(&self, io: &Read) -> ResultOf<Vec<Member>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Entry {
@@ -974,7 +1090,9 @@ impl Api {
             username: Option<String>,
         }
         let repo = self.repo;
-        let entries: Vec<Entry> = self.get(&format!("repositories/{repo}/members"))?;
+        let entries: Vec<Entry> = self
+            .read_get(io, &format!("repositories/{repo}/members"))
+            .await?;
         let mut seen = HashSet::new();
         Ok(entries
             .into_iter()
@@ -997,20 +1115,25 @@ impl Api {
             .collect())
     }
 
-    pub fn members(&self, page: usize, search: &str) -> ResultOf<Vec<Member>> {
+    pub(crate) async fn read_members(
+        &self,
+        io: &Read,
+        page: usize,
+        search: &str,
+    ) -> ResultOf<Vec<Member>> {
         let path = format!("/platform/organizations/{}/members:search", enc(&self.org));
         let body = serde_json::json!({
             "query": search, "statuses": ["ENABLED"], "page": page, "perPage": PAGE
         });
-        request(&path, Some(&body.to_string()), self.connection)
+        self.read(io, &path, Some(&body.to_string())).await
     }
 
-    pub fn recent_reviewers(&self) -> ResultOf<Vec<Member>> {
+    pub(crate) async fn read_recent_reviewers(&self, io: &Read) -> ResultOf<Vec<Member>> {
         let repo = self.repo;
-        let recent: Vec<Mr> = self.get(&format!(
+        let recent: Vec<Mr> = self.read_get(io,&format!(
             "changeRequests?page=1&perPage={PAGE}&projectIds={repo}&authorIds={}&orderBy=created_at&sort=desc",
             enc(&self.uid)
-        ))?;
+        )).await?;
         let mut seen = HashSet::new();
         let reviewers = recent
             .into_iter()
@@ -1090,12 +1213,21 @@ impl Api {
         request(&path, Some(&body.to_string()), self.connection)
     }
 
-    pub fn repository_labels(&self, page: usize, search: &str) -> ResultOf<Vec<RepositoryLabel>> {
+    pub(crate) async fn read_repository_labels(
+        &self,
+        io: &Read,
+        page: usize,
+        search: &str,
+    ) -> ResultOf<Vec<RepositoryLabel>> {
         let repo = self.repo;
-        self.get(&format!(
-            "repositories/{repo}/labels?page={page}&per_page={PAGE}&search={}",
-            enc(search)
-        ))
+        self.read_get(
+            io,
+            &format!(
+                "repositories/{repo}/labels?page={page}&per_page={PAGE}&search={}",
+                enc(search)
+            ),
+        )
+        .await
     }
 
     pub fn save_label(
@@ -1156,6 +1288,9 @@ impl Api {
     }
 
     pub fn work_item(&self, id: &str) -> ResultOf<WorkItem> {
+        immediate(self.read_work_item(&Read::Inline, id))
+    }
+    pub(crate) async fn read_work_item(&self, io: &Read, id: &str) -> ResultOf<WorkItem> {
         if !valid_id(id) {
             return Err(tr(
                 "Enter a valid Yunxiao work item ID.",
@@ -1168,7 +1303,7 @@ impl Api {
             enc(&self.org),
             enc(id)
         );
-        match lookup::<WorkItem>(&path, None, self.connection)? {
+        match self.connection.lookup::<WorkItem>(io, &path, None).await? {
             Some(item) if item.id == id => Ok(item),
             _ => Err(tr(
                 "Work item not found in this organization.",
@@ -1262,26 +1397,50 @@ impl Api {
     }
 
     pub fn detail(&self, m: &Mr) -> ResultOf<Mr> {
+        immediate(self.read_detail(&Read::Inline, m))
+    }
+    pub(crate) async fn read_detail(&self, io: &Read, m: &Mr) -> ResultOf<Mr> {
         self.forget_review(m);
-        let d: Mr = self.get(&Self::mr(m))?;
+        let d: Mr = self.read_get(io, &Self::mr(m)).await?;
         if d.target_project_id != m.target_project_id || d.local_id != m.local_id {
             return Err("Mismatched merge request".into());
         }
         Ok(d)
     }
     pub fn patches(&self, m: &Mr) -> ResultOf<Vec<Patch>> {
-        self.get(&format!("{}/diffs/patches", Self::mr(m)))
+        immediate(self.read_patches(&Read::Inline, m))
     }
+    pub(crate) async fn read_patches(&self, io: &Read, m: &Mr) -> ResultOf<Vec<Patch>> {
+        self.read_get(io, &format!("{}/diffs/patches", Self::mr(m)))
+            .await
+    }
+    #[cfg(test)]
     pub fn tree(&self, m: &Mr, p: &Pair) -> ResultOf<Vec<Change>> {
+        immediate(self.read_tree(&Read::Inline, m, p))
+    }
+    pub(crate) async fn read_tree(&self, io: &Read, m: &Mr, p: &Pair) -> ResultOf<Vec<Change>> {
         if p.range().review_bases.is_none() {
-            return self.exact_changes(m, p.range());
+            let range = p.range();
+            return self
+                .read_exact_changes_in(
+                    io,
+                    Self::comparison_repo(m, range),
+                    range.left.sha,
+                    range.right.sha,
+                )
+                .await;
         }
-        let tree: ChangeTree = self.get(&format!(
-            "{}/diffs/changeTree?fromPatchSetId={}&toPatchSetId={}",
-            Self::mr(m),
-            enc(&p.left.patch_set_biz_id),
-            enc(&p.right.patch_set_biz_id)
-        ))?;
+        let tree: ChangeTree = self
+            .read_get(
+                io,
+                &format!(
+                    "{}/diffs/changeTree?fromPatchSetId={}&toPatchSetId={}",
+                    Self::mr(m),
+                    enc(&p.left.patch_set_biz_id),
+                    enc(&p.right.patch_set_biz_id)
+                ),
+            )
+            .await?;
         if tree.count != tree.changed_tree_items.len() {
             return Err(tr(
                 "Incomplete change tree. Open in Codeup.",
@@ -1308,25 +1467,41 @@ impl Api {
         right: &str,
         straight: bool,
     ) -> ResultOf<T> {
-        self.get(&format!(
+        self.get(&Self::compare_path(repo, left, right, straight))
+    }
+    fn compare_path(repo: u64, left: &str, right: &str, straight: bool) -> String {
+        format!(
             "repositories/{repo}/compares?from={}&to={}&straight={straight}",
             enc(left),
             enc(right)
-        ))
+        )
     }
+    #[cfg(test)]
     pub fn commits(&self, m: &Mr, latest: &Pair) -> ResultOf<Vec<Commit>> {
+        immediate(self.read_commits(&Read::Inline, m, latest))
+    }
+    pub(crate) async fn read_commits(
+        &self,
+        io: &Read,
+        m: &Mr,
+        latest: &Pair,
+    ) -> ResultOf<Vec<Commit>> {
         #[derive(Deserialize)]
         struct History {
             commits: Vec<Commit>,
         }
         let range = latest.range();
-        let _task = self.task(tr("Load merge request commits", "加载合并请求提交记录"));
-        let history: History = self.compare(
-            Self::comparison_repo(m, range),
-            range.left.sha,
-            range.right.sha,
-            false,
-        )?;
+        let history: History = self
+            .read_get(
+                io,
+                &Self::compare_path(
+                    Self::comparison_repo(m, range),
+                    range.left.sha,
+                    range.right.sha,
+                    false,
+                ),
+            )
+            .await?;
         if history.commits.iter().any(|c| c.id.is_empty()) {
             return Err("Missing commit ID".into());
         }
@@ -1347,26 +1522,52 @@ impl Api {
         }
         Ok(history.commits)
     }
+    #[cfg(test)]
     pub fn exact_changes(&self, m: &Mr, range: Range<'_>) -> ResultOf<Vec<Change>> {
-        self.exact_changes_in(
+        immediate(self.read_exact_changes(&Read::Inline, m, range))
+    }
+    pub(crate) async fn read_exact_changes(
+        &self,
+        io: &Read,
+        m: &Mr,
+        range: Range<'_>,
+    ) -> ResultOf<Vec<Change>> {
+        self.read_exact_changes_in(
+            io,
             Self::comparison_repo(m, range),
             range.left.sha,
             range.right.sha,
         )
+        .await
     }
-    pub fn exact_changes_in(&self, repo: u64, left: &str, right: &str) -> ResultOf<Vec<Change>> {
+    pub(crate) async fn read_exact_changes_in(
+        &self,
+        io: &Read,
+        repo: u64,
+        left: &str,
+        right: &str,
+    ) -> ResultOf<Vec<Change>> {
         #[derive(Deserialize)]
         struct Changes {
             diffs: Vec<Change>,
         }
-        let data: Changes = self.compare(repo, left, right, true)?;
+        let data: Changes = self
+            .read_get(io, &Self::compare_path(repo, left, right, true))
+            .await?;
         for c in &data.diffs {
             c.validate()?;
         }
         Ok(data.diffs)
     }
     pub(crate) fn attached_labels(&self, mr: &Mr) -> ResultOf<Vec<RepositoryLabel>> {
-        self.get(&format!("{}/labels", Self::mr(mr)))
+        immediate(self.read_attached_labels(&Read::Inline, mr))
+    }
+    pub(crate) async fn read_attached_labels(
+        &self,
+        io: &Read,
+        mr: &Mr,
+    ) -> ResultOf<Vec<RepositoryLabel>> {
+        self.read_get(io, &format!("{}/labels", Self::mr(mr))).await
     }
 
     fn source_branch_path(&self, m: &Mr) -> ResultOf<String> {
@@ -1539,13 +1740,18 @@ impl Api {
         }
     }
 
+    #[cfg(test)]
     pub fn ci(&self, m: &Mr, p: &Pair) -> ResultOf<Ci> {
         let _task = self.task(tr("Load automated checks", "加载自动化检查"));
-        self.get(&format!(
+        self.get(&Self::ci_path(m, p))
+    }
+
+    fn ci_path(m: &Mr, p: &Pair) -> String {
+        format!(
             "{}/ciCheckList?patchSetBizId={}",
             Self::mr(m),
             enc(&p.right.patch_set_biz_id)
-        ))
+        )
     }
     // The compare endpoint exposes the commits after the merge base, but not
     // the base SHA. Parents outside that set are candidates, never proof.

@@ -159,7 +159,7 @@ impl RequestList {
 
 // Only identifiers returned by this picker may become query values. Names and
 // repository identities never come from the webview.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Picker {
     field: String,
     known: HashMap<String, Choice>,
@@ -203,7 +203,17 @@ impl Picker {
         Ok(picker)
     }
 
+    #[cfg(test)]
     pub fn page(&mut self, api: &Api, query: &str, page: usize) -> ResultOf<serde_json::Value> {
+        crate::reads::immediate(self.read_page(api, &crate::reads::Read::Inline, query, page))
+    }
+    pub async fn read_page(
+        &mut self,
+        api: &Api,
+        io: &crate::reads::Read,
+        query: &str,
+        page: usize,
+    ) -> ResultOf<serde_json::Value> {
         use serde_json::json;
         if !(1..=1000).contains(&page) || query.len() > 1024 {
             return Err("Invalid filter page".into());
@@ -211,7 +221,7 @@ impl Picker {
         let field = self.field.as_str();
         let query = query.trim();
         if field == "target" {
-            let branches = api.branches(page, query)?;
+            let branches = api.read_branches(io, page, query).await?;
             let more = branches.len() == PAGE;
             let mut rows = Vec::with_capacity(branches.len());
             for branch in branches {
@@ -255,11 +265,11 @@ impl Picker {
             }
         } else {
             if query.is_empty() && page == 1 && matches!(field, "author" | "reviewer") {
-                for member in member_candidates(api.repository_members()?) {
+                for member in member_candidates(api.read_repository_members(io).await?) {
                     append(member);
                 }
             }
-            match candidates(api, field, page, query) {
+            match candidates(api, io, field, page, query).await {
                 Ok(items) => {
                     more = items.len() == PAGE;
                     for item in items {
@@ -272,13 +282,21 @@ impl Picker {
         Ok(json!({"rows":rows,"more":more,"error":error}))
     }
 
+    #[cfg(test)]
     pub fn initial(&mut self, api: &Api) -> ResultOf<serde_json::Value> {
+        crate::reads::immediate(self.read_initial(api, &crate::reads::Read::Inline))
+    }
+    pub async fn read_initial(
+        &mut self,
+        api: &Api,
+        io: &crate::reads::Read,
+    ) -> ResultOf<serde_json::Value> {
         let selected: Vec<_> = self
             .known
             .values()
             .map(|c| serde_json::json!({"id":c.id,"name":c.name}))
             .collect();
-        let mut page = self.page(api, "", 1)?;
+        let mut page = self.read_page(api, io, "", 1).await?;
         page["selected"] = serde_json::json!(selected);
         if self.field == "label" && !api.demo() {
             page["colors"] = serde_json::json!(crate::api::LABEL_COLORS);
@@ -385,11 +403,18 @@ fn member_candidates(members: Vec<Member>) -> Vec<Candidate> {
         .collect()
 }
 
-fn candidates(api: &Api, field: &str, page: usize, text: &str) -> ResultOf<Vec<Candidate>> {
+async fn candidates(
+    api: &Api,
+    io: &crate::reads::Read,
+    field: &str,
+    page: usize,
+    text: &str,
+) -> ResultOf<Vec<Candidate>> {
     Ok(match field {
-        "author" | "reviewer" => member_candidates(api.members(page, text)?),
+        "author" | "reviewer" => member_candidates(api.read_members(io, page, text).await?),
         "label" => api
-            .repository_labels(page, text)?
+            .read_repository_labels(io, page, text)
+            .await?
             .into_iter()
             .map(|tag| Candidate {
                 color: tag.color,

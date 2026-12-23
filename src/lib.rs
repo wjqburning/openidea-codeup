@@ -12,6 +12,7 @@ mod filters;
 mod inbox;
 mod markdown;
 mod model;
+mod reads;
 mod report;
 #[cfg(any(test, feature = "preview"))]
 mod sample;
@@ -29,10 +30,10 @@ impl Plugin for Codeup {
     fn handle_events(&mut self, events: &[openidea_plugin::Event], _: &Invocation) {
         for event in events {
             match event {
-                openidea_plugin::Event::Timer(id) => view::end_task(id),
+                openidea_plugin::Event::Timer(id) => view::wake(id, false),
                 openidea_plugin::Event::Other { kind, data } if kind == "task-cancelled" => {
                     if let Ok(id) = serde_json::from_str::<String>(data) {
-                        view::end_task(&id);
+                        view::wake(&id, true);
                     }
                 }
                 _ => {}

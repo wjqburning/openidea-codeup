@@ -63,13 +63,15 @@ function show(el, onDismiss) {
   return !popup.hidden;
 }
 
-// Only the latest navigation intent survives a slow list request. Re-resolve
-// controls after rendering: the selected status changes its host action ID.
+// A newer list query can interrupt an older one. Resolve queued controls
+// against the final list when their options depend on the selected status.
+let listRead;
 let pendingNavigation;
 document.addEventListener("click", event => {
   if (!document.body.hasAttribute("aria-busy")) return;
   const button = event.target.closest("#states button, #filters button, #scope, [data-control=search]");
   if (!button) return;
+  if (listRead && button.matches("#states button, #scope, [data-control=search]")) return;
   event.stopPropagation();
   event.preventDefault();
   const scope = currentScope;
@@ -88,27 +90,37 @@ document.addEventListener("keydown", event => {
 });
 
 async function act(action, key) {
-  if (document.body.hasAttribute("aria-busy")) return;
+  const query = ["scope", "options", "apply", "search"].includes(action) ||
+    (action === "button" && (key.startsWith("openidea.choice.") ||
+      ["reset", "refresh", "openidea.loadMore", "retry-page"].includes(key)));
+  if (document.body.hasAttribute("aria-busy") && !(listRead && query)) return;
+  if (listRead) pendingNavigation = undefined;
+  const token = listRead = query ? Symbol() : null;
   if (popup.contains(document.activeElement)) {
     document.querySelector('[aria-controls="options"][aria-expanded="true"]')?.focus({ preventScroll: true });
   }
   hide();
   targetPicker?.close();
   const refresh = action === "button" && key === "refresh";
-  if (refresh) document.querySelector('[data-control="refresh"]')?.setAttribute("aria-busy", "true");
+  const refreshButton = document.querySelector('[data-control="refresh"]');
+  if (refresh) refreshButton?.setAttribute("aria-busy", "true");
+  else refreshButton?.removeAttribute("aria-busy");
   document.body.setAttribute("aria-busy", "true");
   try {
     // OpenIDEA pauses the task deadline during the 180s browser callback wait.
     const login = action === "button" && key === "login";
     const data = await send(action, key, login ? 180_000 : 0);
+    if (token !== listRead) return;
     if (data.locale) setLocale(data.locale);
     if (data.scopes) scopes = data.scopes;
     $("error").textContent = "";
     render(data.review);
   } catch (error) {
-    $("error").textContent = error.message;
+    if (token === listRead) $("error").textContent = error.message;
   } finally {
-    if (refresh) document.querySelector('[data-control="refresh"]')?.removeAttribute("aria-busy");
+    if (token !== listRead) return;
+    listRead = undefined;
+    refreshButton?.removeAttribute("aria-busy");
     document.body.removeAttribute("aria-busy");
     const pending = pendingNavigation;
     pendingNavigation = undefined;
@@ -195,7 +207,7 @@ function renderStates(states = []) {
   if (!states.length) return;
   selectTab(list.getAttribute("aria-labelledby"));
   bindTabs(id => {
-    if (id !== list.getAttribute("aria-labelledby")) void act("button", id);
+    if (listRead || id !== list.getAttribute("aria-labelledby")) void act("button", id.replace(".on.", ".off."));
   }, t("states"));
 }
 
@@ -307,6 +319,7 @@ function render(data) {
   }
   $("summary").textContent = data.status || "";
   schedulePage();
+  if (requestedTicket !== (data.refreshTicket ?? data.countTicket)) requestedTicket = undefined;
   refreshTicket = data.refreshTicket;
   countTicket = data.countTicket;
   scheduleBackground();

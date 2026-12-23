@@ -42,6 +42,7 @@ let recovering;
 let current;
 let busy = false;
 let pendingNavigation;
+let pendingComparison;
 const commentDrafts = new Map();
 let showPreview;
 let page;
@@ -50,11 +51,7 @@ let threadFilter = "unresolved";
 let discussions = [];
 async function ask(action, args) {
   const snapshot = revision;
-  let data = await request(action, { ...args, revision: snapshot });
-  while (data?.discussionTicket) {
-    data = await request("continueDiscussion", { ticket: data.discussionTicket, revision: snapshot });
-  }
-  return data;
+  return request(action, { ...args, revision: snapshot });
 }
 
 function notice(message, error = false) {
@@ -73,19 +70,23 @@ function navigate(name, args) {
   return run(() => show(name, args));
 }
 
-async function run(task) {
-  if (busy || (savedNeedsRefresh && task !== reloadPage)) return;
+async function run(task, comparison) {
+  if ((busy && !(comparison && pendingComparison)) || (savedNeedsRefresh && task !== reloadPage)) return;
+  pendingComparison = comparison;
   busy = true;
   $("publish").querySelector(".primary").disabled = $("save-draft").disabled = true;
-  $("left").disabled = $("right").disabled = true;
+  $("left").disabled = $("right").disabled = !comparison;
   document.body.setAttribute("aria-busy", "true");
   try {
     await task();
-    notice("");
+    if (pendingComparison === comparison) notice("");
   } catch (error) {
+    if (pendingComparison !== comparison) return;
     notice(error.message, true);
     if (!current || savedNeedsRefresh) $("notice").append(button(t("retry"), load));
   } finally {
+    if (pendingComparison !== comparison) return;
+    pendingComparison = undefined;
     document.body.removeAttribute("aria-busy");
     busy = false;
     $("publish").querySelector(".primary").disabled = $("save-draft").disabled = false;
@@ -142,11 +143,14 @@ function setVersions() {
 }
 
 function compare(left, right, destination = "files") {
+  const token = Symbol();
   void run(async () => {
     const next = await ask("compare", { left, right });
+    if (pendingComparison !== token) return;
+    $("left").disabled = $("right").disabled = true;
     render(next);
     await show(destination);
-  });
+  }, token);
 }
 
 function loadFailure(title, message, retry) {
@@ -393,6 +397,9 @@ async function activity() {
   target.setAttribute("aria-busy", "true");
   renderTimeline();
   try {
+    // Build line anchors against the selected comparison, even if the tree is slow.
+    await data.pendingTree;
+    if (current !== data || token !== activityRequest || page !== "overview") return;
     const list = await ask("activity");
     if (current !== data || token !== activityRequest) return;
     target.replaceChildren();
@@ -539,6 +546,7 @@ async function show(name, args) {
   } else if (name === "commit") {
     revision = (await ask("commit", { sha: args.id })).revision;
   } else if (name === "comments" || name === "unresolved") {
+    await current.pendingTree;
     revision = (await ask(args ? "stepThread" : "comments", { unresolved: name === "unresolved", ...args })).revision;
     threadFilter = name;
   }
