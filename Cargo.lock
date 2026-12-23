@@ -244,7 +244,7 @@ dependencies = [
 [[package]]
 name = "openidea-plugin"
 version = "0.1.0"
-source = "git+https://github.com/l0ng-ai/openidea.git?rev=e463c388ca6a6eed6570ead0de3844c19f73cb4c#e463c388ca6a6eed6570ead0de3844c19f73cb4c"
+source = "git+https://github.com/l0ng-ai/openidea.git?rev=e360b4ceabad4400f7d16cf338f425a2db0103f8#e360b4ceabad4400f7d16cf338f425a2db0103f8"
 dependencies = [
  "serde",
  "serde_json",

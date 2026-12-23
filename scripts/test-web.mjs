@@ -8,19 +8,19 @@ const { chromium } = requireHost("@playwright/test");
 const browser = await chromium.launch({ channel: "chrome" });
 const errors = [];
 
-async function open(name, locale = "en", versions) {
+async function open(name, locale = "en", versions, source, visible = true) {
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
   page.on("pageerror", error => errors.push(error.stack));
-  await page.addInitScript(({ locale, versions }) => {
+  await page.addInitScript(({ locale, versions, source, visible }) => {
     const commit = { id: "a".repeat(40), authorName: "Alex", title: "Add receipt", canOpen: true, hasMessage: true };
     const overview = {
       title: "Review receipt", number: 1, author: "Alex", source: "feature", target: "main",
-      active: true, state: "UNDER_REVIEW", stateLabel: "In review", latest: true,
-      description: {}, reviewers: [], files: [], count: 0, comments: 0, unresolved: 0,
+      active: true, canEditMetadata: true, state: "UNDER_REVIEW", stateLabel: "In review", latest: true,
+      description: {}, reviewers: [], tree: { files: [], count: 0 }, comments: 0, unresolved: 0,
       versions: [{ id: "base", sha: "a".repeat(40), version: 1, source: false }, { id: "one", sha: "b".repeat(40), version: 1, source: true },
         { id: "two", sha: "c".repeat(40), version: 2, source: true }],
-      base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
+      sameRepo: true, base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
     };
     if (versions) {
       overview.versions = versions;
@@ -28,20 +28,43 @@ async function open(name, locale = "en", versions) {
     }
     let revision = 1;
     window.sent = [];
+    window.mounts = [];
     window.openidea = {
       tab: {
-        get: async () => ({ params: JSON.stringify({ locale }) }),
-        onChange() {},
+        get: async () => ({ params: JSON.stringify({ locale, source, window: [1,2,3,4] }), visible }),
+        onChange(handler) { window.tabChanged = handler; },
+        async close() { window.tabClosed = true; },
+        async review(slot, revision, key) {
+          if (slot === null) return void window.mounts.push(null);
+          if (slot.childNodes.length || !slot.isConnected || !slot.clientWidth || !slot.clientHeight) {
+            throw new Error("Invalid native review slot");
+          }
+          window.mounts.push([slot.id || slot.parentElement.id, revision, key ?? null]);
+        },
       },
       onMessage: listener => { window.receive = listener; },
       postMessage(text) {
         const r = JSON.parse(text);
         window.sent.push(r);
         const reply = data => window.receive(JSON.stringify({ id: r.id, data }));
+        if (window.reclaimed === r.action) {
+          window.reclaimed = null;
+          return window.receive(JSON.stringify({ id: r.id, restore: true }));
+        }
+        const picker = r.action === "picker" ? r.picker : r;
+        if (picker?.action === "reviewerPage") {
+          if (window.failMembers) {
+            window.failMembers = false;
+            return window.receive(JSON.stringify({id:r.id,error:"Members unavailable"}));
+          }
+          const rows = ["Alex", "Lin", "Sam"].map(name => ({ id: name.toLowerCase(), name }));
+          return reply({ rows: rows.filter(row => row.id.includes(picker.query.toLowerCase())), more: false });
+        }
         switch (r.action) {
           case "review": {
             const { kind, key, event } = r.command;
-            if (kind === "open" || kind === "native") return reply(null);
+            if (kind === "lineOptions") return reply({left:"old",right:"new"});
+            if (kind === "open") return reply(null);
             if (kind === "preview") {
               const show = () => reply({
                 path: "src/" + key, leftLabel: "Base", rightLabel: "Head",
@@ -53,18 +76,29 @@ async function open(name, locale = "en", versions) {
             }
             if (event) window.collapsed = ["collapseAll", "collapse"].includes(event.kind);
             if (window.discussion) {
-              const thread = "thread:sample";
+              if (kind === "reply" && window.failAfterReply) return reply({rows:[],toolbar:[]});
+              if (kind === "select") window.selectedThread = key;
+              if (kind === "button" && ["resolve", "reopen"].includes(r.command.id)) {
+                window.threadResolved = r.command.id === "resolve";
+                window.selectedThread = window.threadResolved ? "thread:resolved" : "thread:sample";
+              }
+              const thread = window.threadResolved ? "thread:resolved" : "thread:sample";
+              const rows = [{ key: thread, label: "L2  Check the total", parent: null, path: "src/a.rs" }];
+              if (window.withGeneral) rows.unshift({ key: "thread:general", label: "General question", parent: null });
+              const selected = window.selectedThread || rows[0].key;
               return reply({
-                discussion: true, selected: thread, side: "right", line: 2, transcript: "Check the total",
-                rows: [{ key: thread, label: "L2  Check the total", parent: null, path: "src/a.rs" }],
-                toolbar: [{ id: "open-line", label: "Go to comment line" }],
+                discussion: true, selected, rows, side: "right", line: 2, transcript: "Check the total",
+                toolbar: selected === thread ? [
+                  {id:"open-line", label:"Go to comment line"}, {id:"reply",label:"Reply"},
+                  window.threadResolved ? {id:"reopen",label:"Reopen"} : {id:"resolve",label:"Resolve"},
+                ] : [],
               });
             }
             const rows = [{ key: "src", label: "src", parent: null, expandable:true, expanded:!window.collapsed },
               ...["a.rs","b.rs"].map(key => ({key, parent:"src", path:"src/" + key, label:key, status:"modified", detail:"+2 −1"}))];
-            return reply({rows, toolbar:[{id:"add-line-comment"}], status:"2 files"});
+            return reply({rows, selected:window.nativeSelection, toolbar:[{id:"add-line-comment"}], status:"2 files"});
           }
-          case "description": return reply("**Receipt**");
+          case "description": return reply(window.rawDescription ?? "**Receipt**");
           case "knownWorkItems": return reply(Object.keys(window.linkedItems || {}));
           case "linkedItem": return reply(window.linkedItems[r.itemId]);
           case "web": return reply(null);
@@ -76,17 +110,31 @@ async function open(name, locale = "en", versions) {
             if (r.picker.action === "workItem") return reply({ id: r.picker.query, subject: "Receipt" });
             if (r.picker.action === "projects" || r.picker.action === "projectWorkItems") return reply({ rows: [] });
             throw new Error("Unexpected picker " + r.picker.action);
-          case "workItemRelation": return reply({ relation: "link" });
+          case "workItemRelation": return reply({ relation: r.itemId === "fresh" ? null : "link" });
           case "drafts": return reply(window.myDrafts || []);
           case "editComment": return reply({ saved: true });
-          case "branches": return reply({ rows: [{ name: "main", defaultBranch: true }, { name: "feature", commit }] });
+          case "selectBranch":
+            if (window.holdSelection) {
+              window.rejectSelection = () => window.receive(JSON.stringify({ id:r.id, error:"Branch changed" }));
+              return;
+            }
+            return reply(null);
+          case "branches": {
+            if (window.branchSearch) return window.branchSearch(r, reply);
+            const rows = [{ name: "main", defaultBranch: true }, { name: "feature", commit }];
+            return reply({ rows: rows.filter(row => row.name.includes(r.query)) });
+          }
           case "recentReviewers": return reply([]);
           case "projects": return reply({ rows: [{ id: "one", name: "Payments", customCode: "PAY" }] });
           case "projectWorkItems":
             return reply({ rows: [{ id: "two", subject: "Receipt", assignedTo: { name: "Alex" } }] });
-          case "reviewers": return reply({ rows: [{ name: "Alex", userId: "alex" }] });
           case "labels": return reply({ rows: [{ name: "Bug", id: "bug", description: "Needs a fix" }] });
-          case "templateText": return reply({ text: "Repository checklist" });
+          case "templateText":
+            if (window.holdTemplate) {
+              window.finishTemplate = () => reply({ text: "Repository checklist" });
+              return;
+            }
+            return reply({ text: "Repository checklist" });
           case "listTemplates":
             return reply({ reference: "main", files: [{ path: ".aliyun/PULL_REQUEST_TEMPLATE/Checklist.md" }] });
           case "commitNotes": window.finishNotes = () => reply({ text: "- Fix receipt" }); return;
@@ -100,14 +148,23 @@ async function open(name, locale = "en", versions) {
             }
             Object.assign(overview, window.updates);
             if (window.myActivity) overview.comments = window.myActivity.length;
-            return reply({ revision, overview });
+            const remount = JSON.parse(sessionStorage.getItem("remount"));
+            sessionStorage.removeItem("remount");
+            return reply({ revision, remount, overview: { ...overview, tree: null } });
+          case "fileTree": {
+            if (window.rejectTree) return window.receive(JSON.stringify({ id: r.id, error: "Data exceeds Codeup's size limit (HTTP 413)" }));
+            const tree = overview.tree;
+            if (window.holdTree) window.finishTree = () => reply(tree);
+            else reply(tree);
+            return;
+          }
           case "compare":
             if (r.list) return reply({ revision, commits: 1, files: 2, rows: r.list === "commits" ? [commit] : [] });
             if (window.rejectComparison) return window.receive(JSON.stringify({ id: r.id, error: "Comparison failed" }));
             Object.assign(overview, { left: r.left, right: r.right, latest: r.left === "base" && r.right === (versions ? "three" : "two") });
             return reply({ revision: ++revision, overview });
           case "comments": window.discussion = true; return reply({ revision: ++revision });
-          case "files": window.discussion = false; return reply({ revision });
+          case "files": window.discussion = false; return reply({ revision, comparisonPrefix: `42:${revision}:` });
           case "commit":
           case "stepThread": return reply({ revision: ++revision });
           case "commits":
@@ -118,15 +175,54 @@ async function open(name, locale = "en", versions) {
             if (window.failCommits) return window.receive(JSON.stringify({ id: r.id, error: "History unavailable" }));
             return reply(window.historyRows ?? [commit]);
           case "commitDetails": return reply({ message: "More information" });
-          case "checks": window.finishChecks = () => reply({ tasks: [] }); return;
+          case "copySha":
+            if (window.blockCopy) return window.receive(JSON.stringify({ id: r.id, error: "Clipboard denied" }));
+            return reply(null);
+          case "localForm": return reply(JSON.parse(sessionStorage.getItem("localForm")));
+          case "saveForm": {
+            if (window.failSave) return window.receive(JSON.stringify({id:r.id,error:"Draft changed"}));
+            const save = () => { sessionStorage.setItem("localForm",JSON.stringify(r.form)); reply(null); };
+            if (!window.holdSave) return save();
+            window.holdSave = false;
+            window.finishSave = save;
+            return;
+          }
+          case "sourceExists": return reply(!window.sourceGone);
+          case "saveReading":
+            if (r.update.kind === "mark" && window.holdMark) {
+              window.finishMark = () => reply(null);
+              return;
+            }
+            return reply(null);
+          case "jumpComment":
+          case "copyReference": return reply(null);
+          case "checkSource": return reply(null);
+          case "openCheck": return reply(null);
+          case "checks": if (window.checkReport) return reply(window.checkReport);
+            window.finishChecks = () => reply({ tasks: [] }); return;
           case "activity":
+            return reply({ discussionTicket: "batch-" + r.revision });
+          case "continueDiscussion":
+            if (r.ticket !== "batch-" + r.revision) throw new Error("Stale continuation");
             if (window.holdActivity) {
               window.finishActivity = () => reply([]);
               return;
             }
             return reply(window.myActivity || [{ author: "Alex", content: "Existing comment", resolved: false }]);
           case "attachedLabels": return reply(window.attached || []);
-          case "change": return reply({ cancelled: true });
+          case "change":
+            if (r.change.kind === "reviewers" && window.holdReviewers) {
+              window.finishReviewers = saved => {
+                delete window.finishReviewers;
+                if (!saved) return window.receive(JSON.stringify({ id: r.id, error: "Reviewer update rejected" }));
+                window.updates.reviewers = r.change.ids.map(userId => ({
+                  userId, name: userId[0].toUpperCase() + userId.slice(1),
+                }));
+                reply({ saved });
+              };
+              return;
+            }
+            return reply({ cancelled: true });
           case "comment":
             if (r.publication === "draft" && window.myDrafts) {
               window.myDrafts.push({ author: "Alex", mine: true, key: "new", content: r.content, patch: 2 });
@@ -140,13 +236,13 @@ async function open(name, locale = "en", versions) {
         }
       },
     };
-  }, { locale, versions });
+  }, { locale, versions, source, visible });
   await page.goto(new URL("../plugin/web/" + name + ".html", import.meta.url).href);
   return page;
 }
 
 async function controlSizes(page, name) {
-  const fields = name === "create-mr" ? "#source-picker summary, #target-picker summary, .title-input, #work-item"
+  const fields = name === "create-mr" ? "#source-picker, #target-picker, .title-input, #work-item"
     : "#left, #right, #activity-filter";
   const buttons = name === "create-mr" ? "#submit, #cancel" : "#approve, #merge";
   const field = name === "create-mr" ? ".title-input" : "#left";
@@ -171,14 +267,62 @@ async function controlSizes(page, name) {
   }
 }
 
+async function sharedMrControls() {
+  const sizes = [];
+  for (const name of ["create-mr", "mr-detail"]) {
+    const p = await open(name);
+    const create = name === "create-mr";
+    const first = create ? "#tab-info" : "#tab-overview";
+    const next = create ? "#tab-commits" : "#tab-files";
+    await p.press(first, "ArrowRight");
+    await p.waitForSelector(next + "[aria-selected=true]");
+    await p.keyboard.press("Home");
+    await p.waitForSelector(first + "[aria-selected=true]");
+    assert.equal(await p.locator(".tabs [tabindex='0']").count(), 1);
+    const anchor = create ? "#templates summary" : "#more";
+    await p.press(anchor, "ArrowDown");
+    const menu = create ? "#templates .picker-menu" : "#more-options";
+    await p.waitForSelector(menu + " button:focus");
+    await p.keyboard.press("End");
+    await p.keyboard.press("Escape");
+    assert(await p.isHidden(menu));
+    assert(await p.locator(anchor).evaluate(el => el === document.activeElement));
+
+    await p.press("#label-picker .add-choice", "ArrowDown");
+    await p.waitForSelector("#label-menu .option");
+    sizes.push(await p.locator("#label-menu .search-box").evaluate(el => [el.offsetWidth, el.offsetHeight]));
+    await p.keyboard.press("ArrowDown");
+    assert(await p.isVisible("#label-menu input[type=checkbox]:focus"));
+    await p.keyboard.press("Escape");
+    assert(await p.isHidden("#label-menu"));
+
+    if (create) {
+      const box = p.locator(".description-editor");
+      const height = (await box.boundingBox()).height;
+      await p.click("#preview-description");
+      assert.equal((await box.boundingBox()).height, height);
+      await p.click("#preview-description");
+    } else {
+      await p.click("#edit-title");
+    }
+    const title = p.locator(create ? "#title" : ".heading .inline-edit input");
+    for (const length of [256, 257]) {
+      await title.fill("😀".repeat(length));
+      assert.equal([...(await title.inputValue())].length, length);
+      assert.equal(await title.evaluate(el => el.checkValidity()), length === 256);
+    }
+    await p.close();
+  }
+  assert.deepEqual(sizes[0], sizes[1]);
+}
+
 async function dropdownHeights() {
   for (const [name, menus] of [
     ["create-mr", [
-      ["#source-picker summary", "#source-picker .option"],
-      ["#target-picker summary", "#target-picker .option"],
+      ["#source-picker", "#source-options .option"],
+      ["#target-picker", "#target-options .option"],
       ["#templates summary", "#repository-templates button"],
       ["#more-templates summary", "#more-template-options button"],
-      ["#reviewer-picker .add-choice", "#reviewer-picker .option"],
       ["#label-picker .add-choice", "#label-picker .option"],
       ["#work-item", ".resource-option"],
       ["#project-picker", "#work-item-picker .option:not(.resource-option)"],
@@ -228,9 +372,52 @@ async function descriptionTemplates() {
   assert.deepEqual(await shortcuts.locator("small").allTextContents(), Array(3).fill("内置模板"));
   await p.locator(".description-editor").screenshot({path:"target/description-templates.png"});
   await p.click("#reviewer-picker .add-choice");
-  await p.locator("#reviewer-picker .option").first().waitFor();
-  assert.match(await p.innerText("#reviewer-picker"), /推荐成员 · 1/);
+  const additions = p.locator("#add-reviewers");
+  await additions.locator("[data-id=alex]").waitFor();
+  assert(await additions.locator(".primary").isDisabled());
+  assert(await additions.getByRole("combobox").evaluate(input => document.activeElement === input));
+  await additions.locator("[data-id=alex]").click();
+  await additions.locator(".primary").click();
+  await p.waitForSelector("#selected-reviewers .chip");
+  await p.click("#reviewer-picker .add-choice");
+  await additions.locator("[data-id=lin]").waitFor();
+  assert.equal(await additions.locator("[data-id=alex]").count(), 0);
+  await additions.locator(".member-selection button").click();
+  assert.equal(await additions.locator(".member-selection span").innerText(), "已选 2 人");
+  await additions.getByRole("button", {name:"关闭"}).click();
+  assert(await additions.isHidden());
+  assert.equal(await p.innerText("#selected-reviewers"), "Alex");
+  const menu = p.locator("#reviewer-menu");
+  await p.evaluate(() => { window.failMembers = true; });
+  await p.click("#manage-reviewers");
+  await menu.getByText("Members unavailable").waitFor();
+  await menu.getByText("重试", {exact:true}).click();
+  const search = menu.getByRole("combobox");
+  await menu.locator("[data-id=sam]").waitFor();
+  await search.fill("No such member");
+  await menu.getByText("没有匹配结果").waitFor();
+  await search.fill("");
+  assert.equal(await menu.getByRole("option").count(), 3);
+  assert.equal(await menu.locator(".choice-warning").innerText(), "");
+  await menu.locator("[data-id=alex][aria-pressed=true]").waitFor();
+  await menu.locator("input").fill("Lin");
+  await menu.locator(".member-selection button").click();
+  assert.equal(await menu.locator(".member-selection span").innerText(), "已选 2 人");
   await p.keyboard.press("Escape");
+  assert.equal(await p.innerText("#selected-reviewers"), "Alex");
+  await p.click("#manage-reviewers");
+  await menu.locator(".member-selection button:enabled").click();
+  assert.equal(await menu.locator(".member-selection span").innerText(), "已选 3 人");
+  await p.screenshot({path:"target/reviewer-batch.png"});
+  await menu.locator(".primary").click();
+  assert.equal(await p.locator("#selected-reviewers .chip").count(), 3);
+  await p.click("#manage-reviewers");
+  await menu.locator('[data-id=""]:enabled').click();
+  await menu.locator("[data-id=alex]").click();
+  await menu.locator(".primary").click();
+  assert.equal(await p.innerText("#selected-reviewers"), "Alex");
+  await p.click("#selected-reviewers .chip");
+  assert.equal(await p.locator("#selected-reviewers .chip").count(), 0);
   await p.click("#more-templates summary");
   const more = p.locator("#more-template-options button");
   assert.deepEqual(await more.allTextContents(), names.slice(3));
@@ -263,8 +450,9 @@ async function descriptionTemplates() {
   await p.click("#templates summary");
   await p.click("#repository-templates button");
   assert.equal(await editor.inputValue(), "Repository checklist");
-  await p.click("#source-picker summary");
-  await p.getByRole("button", { name: "feature" }).click();
+  await p.click("#source-picker");
+  await p.getByRole("option", { name: "feature", exact: true }).click();
+  await p.waitForFunction(() => document.querySelector("#source-value").textContent === "feature");
   await editor.fill("");
   await p.click("#more-templates summary");
   await more.last().click();
@@ -273,10 +461,125 @@ async function descriptionTemplates() {
   await p.close();
 }
 
+async function branchCreation() {
+  const source = { name: "fix/price-format", commit: { id: "b".repeat(40), title: "Fix receipt totals" } };
+  const p = await open("create-mr", "en", undefined, source);
+  await p.waitForFunction(() => document.querySelector("#target-value").textContent === "main");
+  assert.equal(await p.textContent("#source-value"), source.name);
+  assert.equal(await p.inputValue("#title"), source.commit.title);
+  assert(await p.evaluate(() => sent.some(r => r.action === "compare" && r.source === "fix/price-format" && r.target === "main")));
+  await p.locator("#branches").screenshot({ path: "target/branch-source.png" });
+  await p.close();
+
+  const same = await open("create-mr", "en", undefined, { name: "main" });
+  await same.waitForFunction(() => sent.some(r => r.action === "branches"));
+  assert.equal(await same.textContent("#source-value"), "main");
+  assert.notEqual(await same.textContent("#target-value"), "main");
+  assert(!await same.evaluate(() => sent.some(r => ["submit", "compare"].includes(r.action))));
+  await same.close();
+}
+
+async function branchDropdown() {
+  const p = await open("create-mr", "zh-CN");
+  await p.waitForFunction(() => document.querySelector("#target-value").textContent === "main");
+  await p.evaluate(() => {
+    window.branchSearch = ({query, id, page}, reply) => {
+      if (query === "old") {
+        window.finishOld = () => reply({rows:[{name:"old"}]});
+        return;
+      }
+      if (query === "fail" && !window.retried) {
+        window.retried = true;
+        return receive(JSON.stringify({id, error:"Branch search failed"}));
+      }
+      if (query === "repeat") {
+        const rows = [{ name:"repeat/fix" }];
+        return reply(page < 3 ? { rows, more:true } : { rows:[{ name:"repeat/end" }] });
+      }
+      if (query === "more") {
+        const rows = Array.from({length:20}, (_, i) => ({name:"more/" + i}));
+        return reply(page === 1 ? {rows,more:true} : {rows:[rows[19],{name:"more/end"}]});
+      }
+      const rows = [{name:"main",defaultBranch:true},{name:"feature/checkout"},{name:"fix/price-format"},{name:"release"}];
+      reply({rows:rows.filter(row => row.name.includes(query) || query === "fail")});
+    };
+  });
+  const menu = p.locator("#target-menu");
+  const search = menu.getByRole("combobox");
+  await p.click("#target-picker");
+  await menu.locator('[aria-selected="true"] [data-icon="check"]').waitFor();
+  assert.equal(await menu.locator(".branch-tag").innerText(), "默认");
+  assert(await search.evaluate(input => input === document.activeElement));
+  const box = await menu.boundingBox();
+  const anchor = await p.locator("#target-picker").boundingBox();
+  assert.equal(box.width, 380);
+  assert(Math.abs(box.x - anchor.x) < 1 && Math.abs(box.y - anchor.y - anchor.height - 4) < 1);
+  await p.screenshot({path:"target/branch-dropdown.png",clip:{x:0,y:0,width:900,height:398}});
+  await search.fill("old");
+  await p.waitForFunction(() => window.finishOld);
+  assert.deepEqual(await menu.boundingBox(), box);
+  assert.equal(await menu.getByRole("option").count(), 0);
+  await search.fill("fix/");
+  await menu.getByText("fix/price-format").waitFor();
+  await p.evaluate(() => finishOld());
+  assert.deepEqual(await menu.locator("[role=option] .ellipsis").allTextContents(), ["fix/price-format"]);
+  await search.fill("missing");
+  await menu.getByText("没有匹配结果").waitFor();
+  await search.fill("fail");
+  await menu.getByText("重试").click();
+  await menu.getByText("release").waitFor();
+  await search.fill("more");
+  await menu.getByText("more/19").scrollIntoViewIfNeeded();
+  await menu.getByText("more/end").waitFor();
+  assert.equal(await menu.getByRole("option").count(), 21);
+  await search.fill("repeat");
+  const more = menu.getByText("加载更多", {exact:true});
+  await more.waitFor();
+  assert.equal(await menu.getByRole("option").count(), 1);
+  assert.deepEqual(await p.evaluate(() => sent.filter(r=>r.query === "repeat").map(r=>r.page)), [1,2]);
+  await more.click();
+  await menu.getByText("repeat/end").waitFor();
+  assert.equal(await menu.getByRole("option").count(), 2);
+  await p.click("#title");
+  assert(await menu.isHidden());
+  assert.equal(await p.textContent("#target-value"), "main");
+  await p.fill("#title", "My draft");
+  const sourceBox = await p.locator("#source-picker").boundingBox();
+  await p.mouse.move(sourceBox.x + 60, sourceBox.y + sourceBox.height + 82);
+  await p.press("#source-picker", "ArrowDown");
+  await p.waitForSelector("#source-options .highlight");
+  assert.equal(await p.textContent("#source-options .highlight .ellipsis"), "main");
+  await p.keyboard.press("ArrowDown");
+  assert.equal(await p.textContent("#source-options .highlight .ellipsis"), "feature/checkout");
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => document.querySelector("#source-value").textContent === "feature/checkout");
+  assert.equal(await p.inputValue("#title"), "My draft");
+  assert.equal(await p.evaluate(() => document.activeElement.id), "source-picker");
+  await p.setViewportSize({ width: 340, height: 540 });
+  await p.click("#target-picker");
+  await menu.getByText("release").waitFor();
+  const narrow = await menu.boundingBox();
+  assert(narrow.x >= 0 && narrow.x + narrow.width <= 340 && narrow.y + narrow.height <= 540);
+  await menu.getByText("release").click();
+  assert.equal(await p.textContent("#target-value"), "release");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "selectBranch").map(r => r.name)), ["feature/checkout","release"]);
+  await p.evaluate(() => { window.holdSelection = true; });
+  await p.click("#target-picker");
+  await menu.getByText("fix/price-format").click();
+  for (const id of ["source-picker", "target-picker", "submit", "commit-notes"]) assert(await p.isDisabled("#" + id));
+  await p.evaluate(() => rejectSelection());
+  assert.equal(await p.innerText("#status"), "Branch changed");
+  assert.equal(await p.innerText("#target-value"), "release");
+  assert(await p.isEnabled("#target-picker"));
+  assert.equal(await p.inputValue("#title"), "My draft");
+  await p.close();
+}
+
 async function creation() {
   const p = await open("create-mr");
-  await p.click("#source-picker summary");
-  await p.getByRole("button", { name: "feature" }).click();
+  await p.click("#source-picker");
+  await p.getByRole("option", { name: "feature", exact: true }).click();
+  await p.waitForFunction(() => document.querySelector("#source-value").textContent === "feature");
   await p.waitForSelector("#tab-files .count");
   await p.evaluate(() => document.documentElement.style.setProperty("--openidea-h-field", "24px"));
   assert.equal((await p.locator("#source-head").boundingBox()).height, 24);
@@ -285,11 +588,21 @@ async function creation() {
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "submit")), false);
   const reviewerTop = () => p.locator("#reviewer-picker").evaluate(el => el.offsetTop);
   const top = await reviewerTop();
+  assert(await p.isEnabled("#submit"));
   await p.click("#commit-notes");
+  assert(await p.isDisabled("#submit"));
   assert.equal(await reviewerTop(), top);
   assert(await p.isHidden("#description-status"));
   await p.evaluate(() => finishNotes());
   assert.match(await p.inputValue("#description"), /Fix receipt/);
+  assert(await p.isEnabled("#submit"));
+  await p.evaluate(() => { window.holdTemplate = true; });
+  await p.click("#templates summary");
+  await p.click("#repository-templates button");
+  assert(await p.isDisabled("#submit"));
+  await p.evaluate(() => finishTemplate());
+  assert.match(await p.inputValue("#description"), /Fix receipt[\s\S]*Repository checklist/);
+  assert(await p.isEnabled("#submit"));
   await p.click("#preview-description");
   assert(await p.isVisible("#description"));
   await p.fill("#description", "Edited while rendering");
@@ -307,29 +620,40 @@ async function creation() {
   await p.waitForSelector("#selected-work-items button");
   await p.click("#tab-commits");
   await p.click(".commit-details summary");
+  await p.dblclick(".commit-details pre");
   await p.click(".commit-subject button");
   await p.waitForSelector("#commit .review-pane");
   assert.equal(await p.getAttribute("#commit .review-pane", "data-revision"), "2");
-  await p.waitForSelector("#commit .rv-source");
-  await p.click(".commit-nav button");
+  assert.deepEqual(await p.evaluate(() => mounts.at(-1)), ["commit", 2, null]);
+  await p.getByRole("button", { name: "Back to commits" }).click();
+  assert(await p.isVisible("#tab-commits:focus"));
   assert(await p.isVisible(".commit-details[open]"));
+  await p.dblclick(".commit-meta");
+  await p.waitForSelector("#commit .review-pane");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "previewCommit").map(r => r.sha)), ["a".repeat(40), "a".repeat(40)]);
+  await p.getByRole("button", { name: "Back to commits" }).click();
   await p.click("#tab-files");
   await p.waitForSelector("#files .review-pane");
   assert.equal(await p.getAttribute("#files .review-pane", "data-revision"), "1");
-  await p.waitForSelector("#files .rv-source");
+  assert.deepEqual(await p.evaluate(() => mounts.at(-1)), ["files", 1, null]);
+  await p.click("#tab-commits");
+  await p.click(".commit-subject button");
+  await p.waitForFunction(() => mounts.at(-1)?.[0] === "commit");
+  await p.click("#tab-files");
+  assert.deepEqual(await p.evaluate(() => mounts.at(-1)), ["files", 1, null]);
   await p.setViewportSize({ width: 635, height: 660 });
   const panelBeforeMenu = await p.locator("#files .review-pane").boundingBox();
-  await p.click("#target-picker summary");
-  await p.waitForSelector("#target-picker .option");
-  await p.waitForFunction(() => {
-    const menu = document.querySelector("#target-picker .picker-menu").getBoundingClientRect();
-    const slot = document.querySelector("#files .review-pane").getBoundingClientRect();
-    return slot.height > 0 && document.querySelector("#target-picker .picker-menu").contains(
-      document.elementFromPoint(menu.left + 12, menu.bottom - 8));
-
-  });
-  assert.deepEqual(await p.locator("#files .review-pane").boundingBox(), panelBeforeMenu);
+  assert.equal(await p.locator("#files > .text-action").count(), 0);
+  await p.click("#target-picker");
+  await p.waitForSelector("#target-options .option");
+  assert.equal(await p.getAttribute("#target-picker", "aria-expanded"), "true");
+  assert(await p.isVisible("#files .native-review"));
+  const menu = await p.locator("#target-menu").boundingBox();
+  assert(menu.y + menu.height <= panelBeforeMenu.y && menu.x + menu.width <= 635);
   await p.keyboard.press("Escape");
+  await p.waitForSelector('#target-picker[aria-expanded="false"]');
+  assert.equal(await p.innerText("#target-value"), "main");
+  assert.deepEqual(await p.locator("#files .review-pane").boundingBox(), panelBeforeMenu);
   const filePanel = p.locator("#files .review-pane");
   const before = await filePanel.boundingBox();
   await p.click("#submit");
@@ -394,6 +718,168 @@ async function versionMenus() {
   await p.close();
 }
 
+async function stableRefresh() {
+  const tabs = p => p.locator(".tabs button").evaluateAll(nodes => nodes.map(tab => {
+    const {x,y,width,height} = tab.getBoundingClientRect();
+    return [x,y,width,height];
+  }));
+  const form = await open("create-mr");
+  await form.waitForFunction(() => document.querySelector("#target-value").textContent === "main");
+  const initial = await tabs(form);
+  await form.evaluate(() => {
+    const original = openidea.postMessage;
+    openidea.postMessage = text => {
+      const {action,id} = JSON.parse(text);
+      if (action !== "compare") return original(text);
+      window.finishCompare = () => receive(JSON.stringify({id,data:{commits:0,files:123,rows:[]}}));
+    };
+  });
+  await form.click("#source-picker");
+  await form.getByRole("option", {name:"feature",exact:true}).click();
+  await form.waitForFunction(() => !!window.finishCompare);
+  assert.deepEqual(await tabs(form), initial);
+  await form.evaluate(() => finishCompare());
+  assert.deepEqual(await form.locator(".tabs .count").allTextContents(), ["0","99+"]);
+  assert.deepEqual(await tabs(form), initial);
+  await form.close();
+
+  const p = await open("mr-detail");
+  await p.waitForSelector("#commit-count");
+  await p.evaluate(() => {
+    window.updates = {tree:{count:1,totals:{added:17,deleted:4},files:[
+      {key:"src",parent:null,label:"src"},
+      {key:"a",parent:"src",label:"a.rs",file:{path:"src/a.rs",status:"modified"}}
+    ]}};
+    window.myDrafts = [{author:"Alex",mine:true,key:"draft",content:"Keep the receipt"}];
+    window.attached = [{id:"bug", name:"Bug", color:"#006AD4"}];
+    window.linkedItems = {x:{row:{id:"x",subject:"Review total"},relation:"first"}};
+    return load();
+  });
+  await p.click("#draft-panel summary");
+  await p.waitForSelector("#draft-list .comment");
+  await p.click("#paths summary");
+  const before = await tabs(p);
+  const fields = p.locator("#change-totals, #paths, #labels, #linked, #draft-list, #publish");
+  const layout = () => fields.evaluateAll(nodes => nodes.map(el => [el.id, el.offsetTop, el.offsetHeight, el.textContent]));
+  const previous = await layout();
+  await p.evaluate(() => {
+    window.holdTree = window.holdCommits = true;
+    const delayed = [];
+    const original = openidea.postMessage;
+    openidea.postMessage = text => {
+      if (["attachedLabels", "knownWorkItems", "drafts"].includes(JSON.parse(text).action)) delayed.push(text);
+      else original(text);
+    };
+    window.completeFacts = () => {
+      openidea.postMessage = original;
+      window.attached = [];
+      window.linkedItems = {};
+      window.myDrafts = [];
+      delayed.forEach(original);
+    };
+    return load();
+  });
+  assert.deepEqual(await tabs(p), before);
+  assert.deepEqual(await layout(), previous);
+  assert.deepEqual(await p.locator(".tabs .count").allTextContents(), ["1","1"]);
+  assert(await p.locator("#paths").evaluate(el => el.inert));
+  await p.screenshot({path:"target/inbox-audit/refresh.png"});
+  await p.evaluate(() => { finishTree(); finishCommits(); completeFacts(); });
+  await p.waitForFunction(() => !document.querySelector("#linked").inert);
+  assert.equal(await p.locator("#paths details[open], #labels .chip, #linked .linked-item, #draft-list .comment").count(), 0);
+  assert(!await p.locator("#paths").evaluate(el => el.inert));
+  await p.click("#tab-commits");
+  await p.waitForSelector(".commit-row");
+  await p.evaluate(() => { window.finishCommits = null; void load(); });
+  await p.waitForFunction(() => !!window.finishCommits);
+  assert(await p.isVisible(".commit-row"));
+  await p.evaluate(() => finishCommits());
+  await p.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
+  assert.equal(await p.locator("#commits .commit-row").count(), 1);
+  await p.close();
+}
+
+async function collapsedFacts() {
+  const p = await open("mr-detail");
+  await p.setViewportSize({width:800,height:700});
+  await p.locator("#info-side").waitFor({state:"hidden"});
+  await p.evaluate(() => { sent.length = 0; return load(); });
+  const facts = () => p.evaluate(() => sent.filter(r => ["knownWorkItems", "attachedLabels"].includes(r.action)).length);
+  assert.equal(await facts(), 0);
+  await p.click("#info-toggle");
+  assert.equal(await facts(), 2);
+  await p.click("#info-toggle");
+  await p.click("#info-toggle");
+  assert.equal(await facts(), 2);
+  await p.close();
+}
+
+async function independentReviewSections() {
+  const p = await open("mr-detail", "en", undefined, undefined, false);
+  await p.waitForSelector("#overview");
+  assert(!await p.evaluate(() => sent.some(r => r.action === "files")));
+  const extras = () => p.evaluate(() => sent.filter(r =>
+    ["commits", "attachedLabels", "knownWorkItems"].includes(r.action)).map(r => r.action));
+  assert.deepEqual(await extras(), []);
+  await p.evaluate(() => { tabChanged({visible:true}); tabChanged({visible:true}); });
+  assert.deepEqual((await extras()).sort(), ["attachedLabels", "commits", "knownWorkItems"]);
+  await p.evaluate(async () => {
+    tabChanged({visible:false});
+    sent.length = 0;
+    await load();
+  });
+  assert.deepEqual(await extras(), []);
+  await p.evaluate(() => tabChanged({visible:true}));
+  await p.evaluate(() => {
+    window.holdTree = true;
+    window.updates = {right:"one", tree:{files:[], count:0, totals:{added:0, deleted:0}}};
+    return load();
+  });
+  await p.waitForFunction(() => !!window.finishTree);
+  assert(await p.isHidden("#file-count"));
+  await p.click("#tab-commits");
+  await p.waitForSelector("#commits .commit-row");
+  await p.click("#tab-overview");
+  await p.evaluate(() => {
+    window.holdTree = false;
+    window.rejectTree = true;
+    window.updates = {description:{text:"Keep the receipt visible when the file comparison exceeds the limit."}};
+    return load();
+  });
+  await p.locator("#paths").getByText(/HTTP 413/).waitFor();
+  await p.evaluate(() => finishTree());
+  assert(await p.isVisible("#overview"));
+  assert(await p.isHidden("#notice"));
+  assert(await p.isHidden("#file-count"));
+  assert(await p.isHidden("#change-totals"));
+  assert(await p.isDisabled("#ai"));
+  assert.match(await p.innerText("#markdown-preview"), /Keep the receipt/);
+  await p.screenshot({path:"target/mr-file-limit.png"});
+  await p.locator("#paths").getByText("Open in Codeup").click();
+  assert.equal(await p.evaluate(() => sent.at(-1).action), "web");
+  await p.click("#tab-files");
+  await p.locator("#file-error").getByText(/HTTP 413/).waitFor();
+  assert(await p.isHidden("#embedded"));
+  assert.equal(await p.evaluate(() => mounts.at(-1)), null);
+  await p.click("#tab-commits");
+  await p.waitForSelector("#commits .commit-row");
+  await p.click("#tab-files");
+  await p.evaluate(() => { window.rejectTree = false; sent.length = 0; });
+  await p.locator("#file-error").getByText("Retry").click();
+  await p.waitForSelector("#embedded");
+  assert.equal(await p.innerText("#file-count"), "0");
+  assert.equal(await p.evaluate(() => sent.filter(r => ["fileTree", "load", "commits"].includes(r.action)).map(r => r.action).join()), "fileTree");
+  assert.equal(await p.evaluate(() => mounts.at(-1)[0]), "embedded");
+  await p.click("#tab-overview");
+  await p.evaluate(() => { window.failCommits = true; return load(); });
+  await p.click("#tab-commits");
+  await p.locator("#commits").getByText("History unavailable").waitFor();
+  await p.evaluate(() => { window.failCommits = false; });
+  await p.locator("#commits").getByText("Retry").click();
+  await p.waitForSelector("#commits .commit-row");
+  await p.close();
+}
+
 async function mergedCommitCount() {
   const p = await open("mr-detail");
   await p.waitForSelector("#commit-count");
@@ -408,7 +894,10 @@ async function mergedCommitCount() {
   assert(await count.isHidden());
   await p.evaluate(() => {
     window.holdCommits = false;
-    window.historyRows = [{ id: "a".repeat(40) }, { id: "b".repeat(40) }];
+    window.historyRows = [
+      { id: "a".repeat(40), title: "Update receipt layout", canOpen: true, hasMessage: true },
+      { id: "b".repeat(40), title: "Fix rounding", authorName: "Alex", canOpen: true },
+    ];
     return load();
   });
   await count.filter({ hasText: /^2$/ }).waitFor();
@@ -417,7 +906,17 @@ async function mergedCommitCount() {
   const before = await requests();
   await tab.click();
   await p.waitForSelector("#commits .commit-row");
-  assert.equal(await p.locator("#commits .commit-row").count(), 2);
+  const rows = p.locator("#commits .commit-row");
+  assert.equal(await rows.count(), 2);
+  assert.equal(await requests(), before);
+  await rows.first().locator(".commit-hash summary").dblclick();
+  await rows.last().click({ position: { x: 8, y: 10 } });
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "commit")), []);
+  await rows.last().dblclick({ position: { x: 8, y: 10 } });
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "commit").map(r => r.sha)), ["b".repeat(40)]);
+  await p.waitForFunction(() => mounts.at(-1)?.[0] === "embedded");
+  await p.getByRole("button", { name: "Back to commits" }).click();
+  assert(await rows.last().isVisible());
   assert.equal(await requests(), before);
   await p.click("[data-page=overview]");
   await p.evaluate(() => {
@@ -433,6 +932,39 @@ async function mergedCommitCount() {
   await tab.click();
   await p.getByText("No commits", { exact: true }).waitFor();
   assert.equal(await count.textContent(), "0");
+  await p.close();
+}
+
+async function idleRecovery() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#title");
+  await p.fill("#content", "Keep my draft");
+  await p.evaluate(() => { window.reclaimed = "files"; });
+  await p.click("[data-page=files]");
+  await p.waitForFunction(() => document.querySelector("#tab-files").getAttribute("aria-selected") === "true");
+  const loads = await p.evaluate(() => sent.filter(r => r.action === "load"));
+  assert.equal(loads.length, 2);
+  assert.deepEqual(loads[1].window, [1,2,3,4]);
+  await p.click("[data-page=overview]");
+  assert.equal(await p.inputValue("#content"), "Keep my draft");
+  await p.evaluate(() => { window.reclaimed = "comment"; });
+  await p.click("#publish .primary");
+  await p.getByText("Request refreshed. Review it before trying again.").waitFor();
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "comment").length), 1);
+  assert.equal(await p.inputValue("#content"), "Keep my draft");
+
+  // OpenIDEA remounts review WebViews when the Wasm activation changes.
+  await p.evaluate(() => sessionStorage.setItem("remount", JSON.stringify({ page: "files" })));
+  await p.reload();
+  await p.waitForFunction(() => window.mounts.some(slot => slot?.[0] === "embedded"));
+  assert.equal(await p.getAttribute("#tab-files", "aria-selected"), "true");
+  await p.evaluate(() => sessionStorage.setItem("remount", JSON.stringify({
+    interrupted: true, draft: "Review before sending", patch: "two",
+  })));
+  await p.reload();
+  await p.getByText("Request refreshed. Review it before trying again.").waitFor();
+  assert.equal(await p.inputValue("#content"), "Review before sending");
+  assert.equal(await p.evaluate(() => sent.some(r => r.action === "comment")), false);
   await p.close();
 }
 
@@ -456,6 +988,8 @@ async function detail() {
   assert.equal(await p.locator(".event").count(), 3);
   await p.click("#merge");
   assert.equal(await p.innerText("#merge-method"), "Merge commit");
+  assert.equal(await p.isChecked("#remove-source"), false);
+  await p.check("#remove-source");
   await p.click("#merge-method");
   await p.keyboard.press("Escape");
   assert(await p.isVisible("#operation"));
@@ -465,6 +999,7 @@ async function detail() {
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "change")), false);
   await p.click("#apply");
   assert.equal(await p.evaluate(() => sent.find(r => r.action === "change").change.strategy), "squash");
+  assert.equal(await p.evaluate(() => sent.find(r => r.action === "change").change.removeSourceBranch), true);
   await p.click("#dismiss");
   await p.fill("#content", "Second patch");
   assert.equal(await p.locator("select").count(), 0);
@@ -518,11 +1053,11 @@ async function detail() {
   assert(await p.isVisible("#embedded"));
   await p.keyboard.press("Escape");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: Number(document.querySelector("#embedded").dataset.revision), comments: 1, unresolved: 1,
+    event: "discussionChanged", revision: mounts.at(-1)[1], comments: 1, unresolved: 1,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.evaluate(() => receive(JSON.stringify({
-    event: "discussionChanged", revision: Number(document.querySelector("#embedded").dataset.revision) - 1, comments: 0, unresolved: 0,
+    event: "discussionChanged", revision: mounts.at(-1)[1] - 1, comments: 0, unresolved: 0,
   })));
   assert.equal(await p.textContent("#pending-count"), "1");
   await p.click("#next");
@@ -530,9 +1065,12 @@ async function detail() {
   await tab("commits");
   await p.click(".commit-details summary");
   await p.click(".commit-subject button");
-  await p.click("#comparison button");
+  await p.getByRole("button", { name: "Back to commits" }).click();
+  assert(await p.isVisible("#tab-commits:focus"));
   assert(await p.isVisible(".commit-details[open]"));
   await tab("files");
+  assert.equal(await p.getByRole("button", {name:"Show in sidebar"}).count(), 0);
+  assert.equal(await p.evaluate(() => mounts.at(-1)[0]), "embedded");
   const positions = () => p.locator("#nav, #comparison, #embedded").evaluateAll(
     elements => elements.map(el => el.getBoundingClientRect().top)
   );
@@ -552,11 +1090,18 @@ async function detail() {
   await p.waitForSelector(".comment");
   const editor = p.locator("#publish");
   const original = await editor.boundingBox();
+  const requests = () => p.evaluate(() => sent.filter(r=>r.action==="activity").length);
+  const loaded = await requests();
+  await tab("files");
+  await tab("overview");
+  assert.equal(await requests(), loaded);
+  await p.clock.fastForward(31_000);
   await p.evaluate(() => { window.holdActivity = true; });
   await tab("files");
   await tab("overview");
   assert.deepEqual(await editor.boundingBox(), original);
   assert(await p.isVisible(".comment"));
+  assert.equal(await requests(),loaded+1);
   await p.evaluate(() => finishActivity());
   assert(await p.isHidden(".comment"));
 }
@@ -606,16 +1151,373 @@ async function collaboration() {
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "editComment").map(r => [r.key, r.edit])),
     [["reply", { operation: "edit", content: "Updated" }], ["root", { operation: "resolve", resolved: false }]]);
   await p.click("#add-item");
+  await p.click("#change-project");
+  assert(await p.isHidden("#work-item") && await p.isVisible("#project-search"));
+  await p.click("#change-project");
   await p.fill("#work-item", "item");
   await p.press("#work-item", "Enter");
-  await p.waitForSelector("#operation[open]");
-  assert.equal(await p.innerText("#operation-heading"), "Unlink work item");
+  await p.waitForSelector("#item-confirm .primary");
+  assert.equal(await p.innerText("#item-confirm .primary"), "Unlink work item");
+  assert(await p.isHidden("#operation"));
   const lookup = await p.evaluate(() => sent.find(r => r.action === "workItemRelation"));
   assert.equal(typeof lookup.id, "number");
   assert.equal(lookup.itemId, "item");
-  await p.click("#apply");
+  await p.click("#item-confirm .primary");
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
     { kind: "unlinkWorkItem", id: "item", relation: "link" });
+  await p.click("#item-confirm .cancel-selection");
+  await p.click("#add-item");
+  await p.fill("#work-item", "fresh");
+  await p.press("#work-item", "Enter");
+  assert.equal(await p.innerText("#item-confirm .primary"), "Link work item");
+  await p.click("#item-confirm .primary");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    { kind: "workItem", id: "fresh" });
+  await p.close();
+}
+
+async function requestActivity() {
+  const p = await open("mr-detail", "zh-CN");
+  await p.waitForSelector("#title");
+  await p.evaluate(() => {
+    window.updates = {
+      state: "MERGED", stateLabel: "已合并", active: false, canMerge: false, canApprove: false, canReject: false,
+      createdAt: "2026-10-06T08:00:00Z", updatedAt: "2026-10-08T11:00:00Z", mergedRevision: "d".repeat(40),
+      description: { text: "Show two decimal places in the receipt total." },
+      versions: [
+        { id: "base", sha: "a".repeat(40), version: 1, source: false, date: "2026-10-06T08:01:00Z" },
+        { id: "one", sha: "b".repeat(40), version: 1, source: true, date: "2026-10-06T08:02:00Z" },
+        { id: "two", sha: "c".repeat(40), version: 2, source: true, date: "2026-10-06T09:00:00Z" },
+        { id: "target2", sha: "e".repeat(40), version: 2, source: false, date: "2026-10-06T09:10:00Z" },
+      ],
+      reviewers: [{ userId: "sam", name: "Sam", reviewed: true, status: "PASS", reviewedAt: "2026-10-06T10:00:00Z" }],
+    };
+    window.myActivity = [{ author: "Lin", key: "question", content: "Looks good.", resolved: true,
+      date: "2026-10-06T09:30:00Z", resolutionAt: "2026-10-06T09:45:00Z", resolutionBy: "Sam" }];
+    return load();
+  });
+  const filter = async name => {
+    await p.click("#activity-filter");
+    await p.getByRole("option", {name, exact: true}).click();
+  };
+  const timeline = p.locator("#timeline");
+  const outcome = timeline.locator(".request-outcome");
+  await timeline.getByText("解决了讨论").waitFor();
+  assert(await timeline.getByText("初始基线").isVisible());
+  assert.equal(await outcome.locator("time").getAttribute("datetime"), "2026-10-08T11:00:00Z");
+  assert.match(await outcome.locator("time").innerText(), /^合并请求最后更新于 /);
+  assert.equal(await outcome.locator(".ref").innerText(), "main");
+  assert.equal(await outcome.locator("summary").innerText(), "dddddddd");
+  await filter("精简动态");
+  assert.equal(await timeline.getByText("初始基线").count(), 0);
+  assert.equal(await timeline.getByText("解决了讨论").count(), 0);
+  for (const label of ["创建了合并请求", "版本2", "更新目标分支", "通过了评审", "已合并至"]) {
+    assert(await timeline.getByText(label, { exact: true }).isVisible(), label);
+  }
+  assert.equal(await timeline.locator(".comment").count(), 1);
+  await p.screenshot({path:"target/mr-activity.png"});
+  await outcome.getByRole("button").click();
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "copySha").at(-1).sha), "d".repeat(40));
+  await p.evaluate(() => { window.blockCopy = true; });
+  await outcome.getByRole("button").click();
+  await outcome.locator(".commit-hash[open] code").waitFor();
+  assert.equal(await outcome.locator("code").innerText(), "d".repeat(40));
+  await p.setViewportSize({ width: 835, height: 800 });
+  await p.evaluate(() => {
+    window.updates.target = "feature/really-long-name-branch-123456789";
+    return load();
+  });
+  await outcome.getByRole("button").click();
+  await outcome.locator(".commit-hash[open] code").waitFor();
+  assert(await p.locator(".feed").evaluate(feed => feed.scrollWidth <= feed.clientWidth));
+  await filter("版本动态");
+  assert.equal(await outcome.count(), 0);
+  assert.equal(await timeline.locator(".event").count(), 4);
+  await filter("操作记录");
+  assert(await outcome.isVisible());
+  await p.evaluate(() => {
+    Object.assign(window.updates, { state: "CLOSED", stateLabel: "已关闭", mergedRevision: null, updatedAt: null });
+    return load();
+  });
+  await outcome.getByText("合并请求已关闭").waitFor();
+  assert.equal(await outcome.locator("time, .commit-id").count(), 0);
+  await p.evaluate(() => {
+    Object.assign(window.updates, { state: "UNDER_REVIEW", stateLabel: "评审中", active: true });
+    return load();
+  });
+  assert.equal(await outcome.count(), 0);
+  await p.close();
+}
+
+async function draftRestore() {
+  const p = await open("create-mr", "zh-CN", undefined, {name:"feature"});
+  await p.waitForFunction(()=>document.querySelector("#target-value").textContent==="main");
+  await p.evaluate(() => { window.holdSave = true; });
+  await p.fill("#title", "Older");
+  await p.waitForFunction(() => !!window.finishSave);
+  await p.fill("#title", "Work in progress");
+  await p.fill("#description", "**Local** text");
+  await p.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("pagehide"));
+    finishSave();
+  });
+  await p.getByText("草稿已保存到本机").waitFor();
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "saveForm").map(r => r.form.title)), ["Older","Work in progress"]);
+  await p.reload();
+  await p.getByText("已恢复本地草稿").waitFor();
+  assert.equal(await p.inputValue("#title"),"Work in progress");
+  assert.equal(await p.inputValue("#description"),"**Local** text");
+  assert.equal(await p.innerText("#source-value"),"feature");
+  assert.equal(await p.innerText("#target-value"),"main");
+  assert(!await p.isChecked("#ai-review"));
+  await p.evaluate(() => { window.failSave = true; });
+  await p.fill("#title", "Unsaved");
+  await p.click("#submit");
+  await p.waitForSelector("#draft-state.error");
+  assert.match(await p.innerText("#draft-state"), /Draft changed/);
+  assert.equal(await p.inputValue("#title"), "Unsaved");
+  assert(!await p.evaluate(()=>sent.some(r=>r.action==="submit")));
+  await p.evaluate(() => { window.failSave = false; });
+  await p.click("#discard-local");
+  await p.keyboard.press("Escape");
+  assert(await p.evaluate(()=>!!JSON.parse(sessionStorage.localForm)));
+  await p.click("#discard-local");
+  await p.click('#discard-confirm [value="discard"]');
+  await p.waitForFunction(()=>window.tabClosed && JSON.parse(sessionStorage.localForm)===null);
+  await p.close();
+}
+
+async function readingFlow() {
+  const p=await open("mr-detail","zh-CN");
+  await p.waitForSelector("#left");
+  await p.evaluate(()=>{
+    window.updates = {reading:{baseline:"one"},unresolved:1,description:{html:"<h2>变更摘要</h2><p>购物车和结算页统一使用订单金额，切换优惠券后同步更新明细。</p><h3>本次改动</h3><ul><li>更新购物车商品计数</li><li>刷新结算页时保留优惠信息</li></ul><h3>验证结果</h3><p>已覆盖空购物车、优惠券失效和商品数量变化。</p>" + Array.from({length:16},(_,i)=>"<p>"+(["检查不同币种的显示精度。","检查优惠券切换后的金额。","确认折扣明细与付款金额一致。","确认切换商品后重新计算运费。"][i] ?? "结算流程回归测试 · "+(i+1))+"</p>").join("")},
+      tree:{count:2,files:[{parent:null,key:"dir",label:"src"},
+        {parent:"dir",key:"a",label:"cart.ts",file:{path:"src/cart.ts",status:"modified"}},
+        {parent:"dir",key:"b",label:"checkout.ts",file:{path:"src/checkout.ts",status:"added"}}]}};
+    window.myActivity = [{key:"thread",fileKey:"a",jump:true,author:"Alex",content:"Check this line",resolved:false,
+      patchId:"one",currentVersion:true,relocated:{path:"src/cart.ts",line:3},date:"2026-01-01T00:00:00Z"},
+      ...Array.from({length:45},(_,i)=>({key:String(i),author:"Sam",content:"Comment "+i,resolved:true}))];
+    return load();
+  });
+  await p.waitForSelector("#more-activity");
+  assert(await p.locator("#timeline .comment").count()<46);
+  await p.click("#more-activity");
+  assert.equal(await p.locator("#timeline .comment").count(),46);
+  await p.click("#description-box .fold-button");
+  assert(!await p.locator("#markdown-preview").evaluate(el=>el.classList.contains("folded")));
+  await p.click("#activity-filter");
+  await p.getByRole("option",{name:"当前版本",exact:true}).click();
+  assert.equal(await p.locator("#timeline .comment").count(),1);
+  await p.getByRole("button",{name:"定位到差异行"}).click();
+  assert.equal(await p.evaluate(()=>sent.find(r=>r.action==="jumpComment").key),"thread");
+  await p.fill("#file-search","src/cart");
+  assert.equal(await p.locator(".file-entry:visible").count(),1);
+  await p.fill("#file-search","");
+  await p.evaluate(() => {
+    window.holdMark = true;
+    rememberFile("b");
+  });
+  await p.check('.file-entry[data-key=b] input');
+  await p.waitForFunction(() => !!window.finishMark);
+  assert(await p.isDisabled("#mark-selected"));
+  await p.evaluate(() => {
+    document.querySelector("#mark-selected").click();
+    window.holdMark = false;
+    finishMark();
+  });
+  await p.getByText("已读 1/2").waitFor();
+  assert(await p.isEnabled("#mark-selected"));
+  assert.equal(await p.evaluate(() => sent.filter(r=>r.update?.kind==="mark").length), 1);
+  await p.click("#description-box .fold-button");
+  await p.mouse.move(500,100);
+  await p.screenshot({path:"target/reading-flow.png"});
+  await p.click("#file-filter");
+  await p.getByRole("option",{name:"待解决",exact:true}).click();
+  assert.deepEqual(await p.locator(".file-entry:visible").evaluateAll(rows=>rows.map(el=>el.dataset.key)),["a"]);
+  await p.hover('.file-entry[data-key=a]');
+  await p.locator('.file-entry[data-key=a] .icon-button').click();
+  assert.equal(await p.evaluate(()=>sent.find(r=>r.action==="copyReference").key),"a");
+  await p.keyboard.press("Alt+ArrowDown");
+  await p.waitForFunction(()=>mounts.at(-1)?.[2]?.endsWith(":a"));
+  await p.click("#tab-overview");
+  await p.click("#since-review");
+  await p.waitForFunction(()=>sent.some(r=>r.action==="compare"&&r.left==="one"&&r.right==="two"));
+  await p.evaluate(()=>{window.checkReport={tasks:[{name:"CI",state:"success",details:"passed"}]};});
+  await p.click("#tab-checks");
+  await p.click("#report summary");
+  await p.click("#tab-overview");
+  await p.click("#tab-checks");
+  assert.equal(await p.evaluate(()=>sent.filter(r=>r.action==="checks").length),1);
+  assert(await p.isVisible("#report details[open]"));
+  await p.clock.install();
+  await p.evaluate(()=>{window.checkReport={tasks:[{name:"CI",state:"running",details:"running"}]};return load();});
+  await p.waitForFunction(()=>current.checks?.running);
+  const checkCount = () => p.evaluate(()=>sent.filter(r=>r.action==="checks").length);
+  const before = await checkCount();
+  await p.clock.fastForward(16000);
+  await p.waitForFunction(()=>!busy);
+  assert.equal(await checkCount(),before+1);
+  await p.evaluate(()=>tabChanged({visible:false}));
+  await p.clock.fastForward(18000);
+  assert.equal(await checkCount(),before+1);
+  await p.evaluate(()=>tabChanged({visible:true}));
+  await p.evaluate(()=>{window.sourceGone=true;window.updates={state:"MERGED",active:false,left:"base",right:"two",latest:true};return load();});
+  await p.click("#more");
+  await p.waitForFunction(()=>sent.some(r=>r.action==="sourceExists"));
+  assert(await p.isHidden("#delete-source"));
+  await p.close();
+}
+
+async function reviewExtras() {
+  const p = await open("mr-detail", "zh-CN");
+  await p.waitForSelector("#title");
+  await p.evaluate(() => {
+    window.updates = {viewer:"me", subscribers:[{name:"Lin",userId:"lin"}],
+      reviewers:[{name:"Sam",userId:"sam",commented:true}],
+      state:"MERGED", stateLabel:"已合并", active:false, hasReverted:true, canRevertOrCherryPick:false};
+    window.myActivity = [
+      {author:"Alex", key:"1", content:"Review totals", resolved:true, patchId:"one", currentFile:true, outdated:true,
+        reactions:[{emoji:"👍",count:2,names:["Sam","Lin"]}], relocated:{path:"receipt.ts",line:4}},
+      {author:"Sam", key:"2", content:"Current patch", patchId:"two", resolved:false},
+    ];
+    return load();
+  });
+  await p.waitForSelector(".reaction");
+  assert.match(await p.innerText("#reviewers"), /已评论，未表态/);
+  assert.match(await p.innerText(".request-outcome"), /已回滚/);
+  assert.match(await p.innerText("#timeline"), /已过期/);
+  assert.equal(await p.getAttribute(".reaction","title"), "Sam, Lin");
+  await p.screenshot({path:"target/review-extras.png"});
+  for (const [name,key] of [["当前文件","1"],["当前版本","2"],["已解决","1"]]) {
+    await p.click("#activity-filter");
+    await p.getByRole("option",{name,exact:true}).click();
+    assert.deepEqual(await p.locator("#timeline .comment").evaluateAll(rows=>rows.map(r=>r.dataset.key)),[key]);
+  }
+  await p.click("#subscribe");
+  assert.deepEqual(await p.evaluate(()=>sent.filter(r=>r.action==="change").at(-1).change),{kind:"subscribers",ids:["lin","me"]});
+  await p.click("#edit-description");
+  await p.fill("#description-input", "核对 **收据** 和本次提交的金额。");
+  await p.click("#manage-subscribers");
+  await p.click("#subscriber-menu [data-id=alex]");
+  assert(await p.isHidden("#operation"));
+  await p.screenshot({path:"target/inline-edit.png"});
+  await p.click("#subscriber-menu .primary");
+  assert.deepEqual(await p.evaluate(()=>sent.filter(r=>r.action==="change").at(-1).change),{kind:"subscribers",ids:["lin","alex"]});
+  await p.click("#subscriber-menu .cancel-selection");
+  await p.evaluate(() => load());
+  await p.click(".inline-edit .primary");
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    {kind:"description",description:"核对 **收据** 和本次提交的金额。"});
+  await p.evaluate(() => { window.rawDescription = "Edited elsewhere"; return load(); });
+  const changes = () => p.evaluate(() => sent.filter(r => r.action === "change").length);
+  const before = await changes();
+  await p.click(".inline-edit .primary");
+  await p.waitForSelector(".inline-edit .error:not(:empty)");
+  assert.equal(await changes(), before);
+  assert.equal(await p.inputValue("#description-input"), "核对 **收据** 和本次提交的金额。");
+  await p.click(".inline-edit .actions button[type=button]");
+  await p.click("#more");
+  await p.click("#delete-source");
+  await p.click("#apply");
+  assert.deepEqual(await p.evaluate(()=>sent.filter(r=>r.action==="change").at(-1).change),{kind:"deleteSource"});
+  await p.click("#dismiss");
+  await p.evaluate(() => { window.checkReport = {summary:"CI",tasks:[
+    {name:"Build",tag:"Check Run",state:"success",link:0,details:"Triggered by Sam"},
+    {name:"Old",tag:"已失效",state:"FAIL",invalid:true}
+  ]}; });
+  await p.click("[data-page=checks]");
+  await p.getByRole("button", {name:"构建详情"}).click();
+  assert.equal(await p.evaluate(()=>sent.filter(r=>r.action==="openCheck").at(-1).index),0);
+  assert(await p.isVisible(".check-row .muted:text-is('FAIL')"));
+  await p.close();
+}
+
+async function finishedRequestMetadata() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#edit-title");
+  const controls = ["#edit-title", "#edit-description", "#manage-reviewers", "#label-picker .add-choice",
+    "#remove-labels", "#add-item", ".linked-item button"];
+  for (const state of ["MERGED", "CLOSED"]) {
+    await p.evaluate(state => {
+      window.updates = { state, stateLabel: state === "MERGED" ? "Merged" : "Closed",
+        active: false, canApprove: false, canReject: false, canMerge: false,
+        description: { text: "Show two decimal places in the receipt total." },
+        reviewers: [{ userId: "lin", name: "Lin" }] };
+      window.attached = [{ id: "bug", name: "Bug", color: "#006AD4" }];
+      window.linkedItems = { item: { row: { id: "item", subject: "Receipt totals" }, relation: "link" } };
+      return load();
+    }, state);
+    await p.waitForSelector(".linked-item button");
+    for (const selector of controls) assert(await p.isVisible(selector), state + " " + selector);
+    assert(await p.isHidden("#review-actions"));
+    assert(await p.isHidden("#merge"));
+    await p.click("#more");
+    assert(await p.isHidden("#wip"));
+    assert.equal(await p.isVisible("#lifecycle"), state === "CLOSED");
+    assert.equal(await p.isVisible("#delete-source"), state === "MERGED");
+    await p.keyboard.press("Escape");
+    if (state === "MERGED") await p.screenshot({path:"target/merged-metadata.png"});
+    for (const [kind, value] of [["title", "Updated title"], ["description", "Updated **receipt**"]]) {
+      await p.click("#edit-" + kind);
+      await p.fill(".inline-edit " + (kind === "title" ? "input" : "textarea"), value);
+      await p.click(".inline-edit .primary");
+      assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+        { kind, [kind]: value });
+      await p.click(".inline-edit .actions button[type=button]");
+    }
+    await p.click("#reviewer-picker .add-choice");
+    const menu = p.locator("#add-reviewers");
+    await menu.locator("[data-id=alex]").waitFor();
+    assert.equal(await menu.locator("[data-id=lin]").count(), 0);
+    const anchor = await p.locator("#reviewer-picker .add-choice").boundingBox();
+    const box = await menu.boundingBox();
+    assert(Math.abs(box.y - (anchor.y + anchor.height)) <= 5);
+    assert(box.x >= 0 && box.x + box.width <= p.viewportSize().width);
+    const bulkCheck = await menu.locator(".member-selection [data-icon=check]").boundingBox();
+    const rowCheck = await menu.locator("[data-id=alex] [data-icon=check]").boundingBox();
+    assert.equal(bulkCheck.x, rowCheck.x);
+    await menu.getByRole("combobox").press("Enter");
+    await menu.locator('[data-id="alex"][aria-selected="true"]').waitFor();
+    if (state === "MERGED") await p.screenshot({path:"target/add-reviewers.png"});
+    await menu.getByRole("combobox").fill("Sam");
+    await menu.getByText("Search results").waitFor();
+    await p.waitForFunction(() => sent.some(r => r.picker?.action === "reviewerPage" && r.picker.query === "Sam"));
+    await menu.locator(".member-selection button").click();
+    assert.equal(await menu.locator(".member-selection span").innerText(), "2 selected");
+    await p.keyboard.press("Escape");
+    assert(await menu.isHidden());
+    assert(!await p.evaluate(() => sent.some(r => r.change?.kind === "reviewers")));
+    await p.click("#manage-reviewers");
+    await p.waitForSelector("#reviewer-menu .member-selection button:enabled");
+    await p.click("#reviewer-menu .cancel-selection");
+    if (state === "CLOSED") {
+      await p.evaluate(() => { window.holdReviewers = true; });
+      await p.click("#reviewer-picker .add-choice");
+      await menu.locator("[data-id=alex]").click();
+      await menu.locator(".primary").click();
+      await p.waitForSelector("#reviewer-picker[inert]");
+      await p.evaluate(() => window.finishReviewers(false));
+      await p.getByText("Reviewer update rejected").waitFor();
+      assert(await menu.locator('[data-id=alex][aria-selected=true]').isVisible());
+      await menu.locator(".primary").click();
+      await p.evaluate(() => window.finishReviewers(true));
+      await p.locator("#reviewers").getByText("Alex", { exact: true }).waitFor();
+      assert(await p.locator("#reviewers").getByText("Lin", { exact: true }).isVisible());
+      assert(await menu.isHidden());
+      await p.waitForSelector("#linked:not([inert]) .linked-item button");
+    }
+    await p.click(".linked-item button");
+    assert.equal(await p.innerText("#operation-heading"), "Unlink work item");
+    await p.click("#dismiss");
+  }
+  await p.evaluate(() => {
+    window.updates = { state: "UNKNOWN", canEditMetadata: false };
+    return load();
+  });
+  await p.waitForSelector("#linked:not([aria-busy]):not([inert])");
+  for (const selector of controls) assert(await p.isHidden(selector), selector);
   await p.close();
 }
 
@@ -650,19 +1552,22 @@ async function requestOverview() {
   assert.equal(await p.evaluate(() => document.activeElement.dataset.key), "child");
 
   await p.click("#edit-description");
-  assert.equal(await p.inputValue("#operation-input"), "**Receipt**");
-  await p.fill("#operation-input", "Preview");
-  await p.locator("#operation-input").selectText();
-  await p.click("#operation [data-format=bold]");
-  assert.equal(await p.inputValue("#operation-input"), "**Preview**");
-  await p.click("#preview-operation-input");
+  assert.equal(await p.inputValue("#description-input"), "**Receipt**");
+  await p.fill("#description-input", "Preview");
+  await p.locator("#description-input").selectText();
+  await p.click("#description-box .inline-edit [data-format=bold]");
+  assert.equal(await p.inputValue("#description-input"), "**Preview**");
+  const editor = p.locator("#description-box .inline-edit .description-editor");
+  const editHeight = (await editor.boundingBox()).height;
+  await p.click("#preview-description-input");
   await p.evaluate(() => finishPreview());
-  assert.equal(await p.innerText("#operation-preview"), "Preview");
+  assert.equal(await p.innerText("#description-preview"), "Preview");
+  assert.equal((await editor.boundingBox()).height, editHeight);
   assert(await p.isVisible("#content"));
-  await p.click("#apply");
+  await p.click(".inline-edit .primary");
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
     {kind:"description",description:"**Preview**"});
-  await p.click("#dismiss");
+  await p.click(".inline-edit .actions button[type=button]");
   await p.locator("#timeline").getByRole("button",{name:"Edit comment"}).click();
   assert.equal(await p.inputValue("#operation-input"), "**Question**");
   assert(await p.isVisible("#operation .formatting"));
@@ -672,15 +1577,34 @@ async function requestOverview() {
     const { width, height } = dot.getBoundingClientRect();
     return [width, height, getComputedStyle(dot).backgroundColor];
   }), [8, 8, "rgb(0, 106, 212)"]);
+  await p.click("#reviewer-picker .add-choice");
+  const checkedReviewers = async () => {
+    await p.waitForSelector("#reviewer-menu .member-selection button:enabled");
+    return (await p.locator("#reviewer-menu .option[aria-pressed=true] span.ellipsis").allTextContents()).sort();
+  };
+  const additions = p.locator("#add-reviewers");
+  await additions.locator("[data-id=alex]").waitFor();
+  assert.equal(await additions.getByRole("option").count(), 1);
+  await additions.locator("[data-id=alex]").click();
+  await additions.locator(".primary").click();
+  assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
+    { kind: "reviewers", ids: ["sam", "lin", "alex"] });
+  await p.keyboard.press("Escape");
+  await p.click("#manage-reviewers");
+  assert.deepEqual(await checkedReviewers(), ["Lin", "Sam"]);
+  await p.fill("#reviewer-menu input", "Sam");
+  await p.click("#reviewer-menu .member-selection button");
+  assert.deepEqual(await checkedReviewers(), ["Lin"]);
+  await p.click("#reviewer-menu .cancel-selection");
   await p.click("#label-picker .add-choice");
   const attached = p.locator("#label-picker input[aria-label=Bug]");
   assert(await attached.isChecked() && await attached.isDisabled());
   await p.click("#label-picker input[aria-label=Improvement]");
   await p.click("#label-picker .primary");
-  await p.click("#apply");
+  assert(await p.isHidden("#operation"));
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "change").at(-1).change),
     {kind:"labels",ids:["fix"]});
-  await p.click("#dismiss");
+  await p.click("#label-menu .cancel-selection");
   await p.click("#remove-labels");
   assert.equal(await p.evaluate(() => sent.at(-1).action), "web");
   assert.equal(await p.locator(".linked-item").count(), 1);
@@ -697,16 +1621,42 @@ async function requestOverview() {
 
 async function commentLine() {
   const p = await open("mr-detail");
+  await p.evaluate(() => { window.withGeneral = true; });
   await p.click("[data-page=files]");
   await p.click("#discussion-filter");
   await p.click("[data-page=comments]");
+  const selected = id => p.locator(`.rv-row[data-key="thread:${id}"][aria-pressed="true"]`).waitFor();
+  await selected("general");
+  await p.locator('.rv-row[data-key="thread:sample"]').click();
   await p.waitForSelector(".rv-source");
+  assert.equal(await p.evaluate(() => mounts.at(-1)), null);
   await p.getByRole("button", { name: "Go to comment line" }).click();
   assert.deepEqual(await p.evaluate(() => sent.at(-1).command),
     { kind: "button", id: "open-line", key: "thread:sample" });
-  await p.click('[aria-label="Open in IDE Diff"]');
+  assert.equal(await p.locator('[aria-label="Open in IDE Diff"]').count(), 0);
+  await p.locator('.rv-row[data-key="thread:sample"]').dblclick();
   assert.deepEqual(await p.evaluate(() => sent.at(-1).command), { kind: "open", key: "thread:sample" });
   await p.screenshot({path:"target/comment-line.png"});
+  await p.getByRole("button", { name: "Reply", exact:true }).click();
+  await p.fill("#review-note-input", "Checked");
+  await p.click("#review-compose .primary");
+  assert.deepEqual(await p.evaluate(() => sent.find(r => r.command?.kind === "reply").command),
+    {kind:"reply", key:"thread:sample", content:"Checked"});
+  await p.locator("#review-compose").waitFor({state:"detached"});
+  await selected("sample");
+  await p.getByRole("button", {name:"Resolve", exact:true}).click();
+  await selected("resolved");
+  await p.getByRole("button", {name:"Reopen", exact:true}).click();
+  await selected("sample");
+  await p.evaluate(() => { window.failAfterReply = true; });
+  await p.getByRole("button", { name: "Reply", exact:true }).click();
+  await p.fill("#review-note-input", "Another reply");
+  await p.click("#review-compose .primary");
+  await p.locator(".rv-message").getByText(/Saved, but refresh failed/).waitFor();
+  assert.equal(await p.locator(".rv-row, #review-compose").count(), 0);
+  await p.locator(".rv-message").getByText("Retry").click();
+  await p.waitForSelector(".rv-source");
+  assert.equal(await p.evaluate(() => sent.filter(r => r.command?.kind === "reply").length), 2);
   await p.close();
 }
 
@@ -720,20 +1670,40 @@ async function embeddedReview() {
   }));
   assert.deepEqual(invalid, []);
   await p.evaluate(() => {
-    window.updates = {files:[{label:"b.rs", key:"b.rs",parent:null,file:{path:"src/b.rs",status:"modified"}}],count:1};
+    window.updates = {tree:{files:[{label:"b.rs", key:"b.rs",parent:null,file:{path:"src/b.rs",status:"modified"}}],count:1}};
     return load();
   });
   await p.waitForSelector('#paths [data-change="modified"] [data-icon="edit"]');
   await p.click("#paths button");
+  await p.waitForFunction(() => mounts.at(-1)?.[2] === "42:1:b.rs");
+  assert.deepEqual(await p.evaluate(() => mounts.at(-1)), ["embedded", 1, "42:1:b.rs"]);
+  assert.equal(await p.evaluate(() => sent.some(r => r.action === "review")), false);
+  await p.evaluate(() => receive(JSON.stringify({event:"composeLine",key:"b.rs",revision:1,
+    preview:{path:"src/b.rs",left:"a",right:"a"}})));
+  await p.fill("#review-compose input[type=number]", "2");
+  await p.fill("#review-note-input", "Check this");
+  assert(await p.isDisabled("#review-compose .primary"));
+  await p.locator(".line-options button").last().click();
+  await p.click("#review-compose .primary");
+  assert.deepEqual(await p.evaluate(() => sent.at(-1).command), {kind:"line",publication:"publish",content:"Check this",
+    target:{rowKey:"b.rs",comparisonKey:"b.rs",side:"right",line:1}});
+  await p.getByRole("button", { name: "行评与草稿" }).click();
   await p.waitForSelector(".rv-source");
-  await p.click(".rv-native");
-  assert.deepEqual(await p.evaluate(() => sent.at(-1).command), {kind:"native"});
   assert(await p.locator(".rv-source").first().isVisible());
   for (const name of ["folder", "locate", "expand-all", "collapse-all", "diff", "diff-unified", "arrow-up", "arrow-down"]) {
     assert(await p.locator(`.review-pane [data-icon="${name}"]`).first().isVisible(), name);
   }
   assert.equal(await p.getAttribute("[data-page=files]","aria-selected"),"true");
   assert.match(await p.innerText(".rv-row[aria-pressed=true]"), /b.rs/);
+  await p.locator('.rv-row[title="src/a.rs"]').focus();
+  await p.keyboard.press("ArrowDown");
+  assert.equal(await p.getAttribute(".rv-row:focus","title"), "src/b.rs");
+  await p.keyboard.press("Home");
+  assert.equal(await p.getAttribute(".rv-row:focus","title"), "src");
+  await p.keyboard.type("brs");
+  assert.equal(await p.getAttribute(".rv-row:focus","title"), "src/b.rs");
+  await p.keyboard.press("F4");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1).command), {kind:"open",key:"b.rs"});
   assert(await p.locator(".rv-row .change-icon").evaluateAll(icons => icons.length === 2 && icons.every(icon => {
     const [file, change] = [...icon.children].map(svg => svg.getBoundingClientRect());
     return file.width === 16 && change.width > 0 && change.right <= file.left &&
@@ -742,11 +1712,22 @@ async function embeddedReview() {
   assert.equal(await p.locator(".rv-code em").count(), 0);
   assert.match(await p.innerText(".rv-code"), /<em>b.rs/);
   await p.locator(".rv-cell.add button").last().click();
+  await p.fill("#review-note-input", "Check sum");
+  await p.screenshot({path:"target/line-compose.png"});
+  await p.locator(".rv-cell.del button").first().click();
+  assert.equal(await p.inputValue("#review-note-input"), "");
+  await p.locator(".rv-cell.add button").last().click();
+  assert.equal(await p.inputValue("#review-note-input"), "Check sum");
+  await p.click("#review-compose .primary");
+  assert.equal(await p.evaluate(() => sent.at(-1).command.publication), "publish");
   assert.deepEqual(await p.evaluate(() => sent.at(-1).command.target),
     {rowKey:"b.rs",comparisonKey:"b.rs",side:"right",line:2});
   await p.click('[aria-label="统一视图"]');
   assert(await p.locator('[aria-label="并排视图"] [data-icon="diff-side-by-side"]').isVisible());
   await p.locator(".rv-cell.del button").click();
+  await p.fill("#review-note-input", "Pending");
+  await p.getByRole("button",{name:"保存草稿",exact:true}).click();
+  assert.equal(await p.evaluate(() => sent.at(-1).command.publication), "draft");
   assert.equal(await p.evaluate(() => sent.at(-1).command.target.side),"left");
   await p.click('[aria-label="在 IDE Diff 中打开"]');
   assert.deepEqual(await p.evaluate(() => sent.at(-1).command),{kind:"open",key:"b.rs"});
@@ -774,6 +1755,282 @@ async function embeddedReview() {
   const codeBox = await p.locator(".rv-code").boundingBox();
   assert(treeBox.height > 0 && codeBox.height > 0 && treeBox.y + treeBox.height <= codeBox.y);
   await p.screenshot({path:"target/embedded-dark.png"});
+  await p.getByRole("button", { name: "返回原生评审" }).click();
+  await p.waitForFunction(() => mounts.at(-1)?.[2] === "42:1:b.rs");
+  await p.evaluate(() => { window.nativeSelection = "a.rs"; window.hold = null; });
+  await p.getByRole("button", { name: "行评与草稿" }).click();
+  await p.waitForSelector(".rv-source");
+  assert.match(await p.innerText(".rv-row[aria-pressed=true]"), /a.rs/);
+  await p.getByRole("button", { name: "返回原生评审" }).click();
+  await p.waitForFunction(() => mounts.at(-1)?.[2] === "42:1:a.rs");
+  await p.evaluate(() => { window.nativeSelection = undefined; });
+  await p.getByRole("button", { name: "行评与草稿" }).click();
+  await p.waitForSelector(".rv-source");
+  assert.match(await p.innerText(".rv-row[aria-pressed=true]"), /a.rs/);
+  await p.getByRole("button", { name: "返回原生评审" }).click();
+  await p.evaluate(() => { window.updates = { latest:false,base:true,active:true,right:"one" }; return load(); });
+  await p.click("[data-page=files]");
+  assert.equal(await p.getByRole("button",{name:"行评与草稿"}).count(), 0);
+  await p.close();
+}
+
+async function inboxNavigation() {
+  const p = await browser.newPage({viewport:{width:700,height:640}});
+  p.setDefaultTimeout(4000);
+  p.on("pageerror", error => errors.push(error.stack));
+  await p.addInitScript(() => {
+    const scopes = [{id:"mine",label:"我发起的",selected:true},{id:"all",label:"全部合并请求"}];
+    const states = ["已开启","已合并","已关闭","全部"].map((label,i) =>
+      ({id:"status"+i,label,count:[55,109,9,173][i],selected:i===0,enabled:true}));
+    const controls = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"],["reset","重置筛选","undo"],
+      ["openidea.filter.reviewer","评审人：全部"],["openidea.filter.kinds","类型：全部"]]
+      .map(([id,label,icon])=>({id,label,icon,enabled:true}));
+    const people = Array.from({length:24}, (_,i) => ({id:String(i),name:"Alex " + i}));
+    let size = 20, listId = 1, attempts = 0;
+    window.sent = [];
+    window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
+      const {id,action,key} = JSON.parse(text);
+      sent.push({action,key});
+      const reply = data => receive(JSON.stringify({id,data}));
+      if (action === "scope") scopes.forEach(s => s.selected = s.id === key);
+      if (action === "filter") {
+        if (window.retryFilter) {
+          if (window.retryFilter === "fail") return receive(JSON.stringify({id,error:"Offline"}));
+          return reply({selected:[people[0]],rows:people});
+        }
+        if (key === "kinds") return reply({selected:[],rows:[{id:"draft",name:"开发中"},{id:"review",name:"评审中"}]});
+        return reply({selected:[],rows:people,more:true});
+      }
+      if (action === "lookup") return reply({rows:key.query ? [] : [{id:"24",name:"Sam"}]});
+      const mine = scopes[0].selected;
+      const publish = () => {
+        const toolbar = [...controls];
+        if (mine && size < 60) toolbar.push({id:"openidea.loadMore",label:"加载更多",enabled:true});
+        const rows = Array.from({length:mine ? size : 50}, (_,i) => ({
+          key:"mr:7:" + i, label:"!" + i + (i===8 ? " Repair checkout" : " Update price"), detail:"评审中 · 评论 2 · Lin · feature/checkout → main"
+        }));
+        const review = {rows,toolbar,states,listId:mine ? listId : 9};
+        window.updateFromDetail = () => receive(JSON.stringify({event:"updated", review}));
+        reply({scopes,locale:"zh-CN",review});
+      };
+      if (action === "button" && key === "refresh") {
+        window.finishRefresh = () => { listId++; publish(); };
+        return;
+      }
+      if (action === "button" && key === "openidea.loadMore") {
+        if (size === 20) {
+          window.nextPage = () => { size += 20; publish(); };
+          return;
+        }
+        if (++attempts === 1) return publish();
+        return reply({review:{
+          rows:[{key:"error",label:"Timeout"}],toolbar:[{id:"retry-page",label:"重试",enabled:true}],states,listId
+        }});
+      }
+      if (key === "retry-page") size = 60;
+      publish();
+    }};
+  });
+  await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
+  await p.addStyleTag({content:":root{--openidea-corner-inset-width:64px;--openidea-corner-inset-height:34px}"});
+  const list = p.locator("#requests");
+  const rows = list.locator("[data-request]");
+  const scroll = y => list.evaluate((el,top) => el.scrollTop = top, y);
+  const top = () => list.evaluate(el => el.scrollTop);
+  const pages = () => p.evaluate(() => sent.filter(r => r.key === "openidea.loadMore").length);
+  const scope = async label => {
+    await p.click("#scope");
+    await p.locator("#options").getByText(label,{exact:true}).click();
+  };
+  await p.waitForFunction(() => !!window.nextPage);
+  await p.setViewportSize({width:700,height:760});
+  await p.evaluate(() => nextPage());
+  assert.equal(await rows.count(),40);
+  assert.equal(await pages(),1);
+  const bounds = await p.evaluate(() => ["scope","states","tools"].map(id => {
+    const el = document.getElementById(id);
+    return {...el.getBoundingClientRect().toJSON(),overflow:el.scrollWidth-el.clientWidth};
+  }));
+  assert(bounds[0].right <= bounds[1].left && bounds[1].right <= bounds[2].left);
+  assert.equal(bounds[1].overflow,0);
+  assert.equal(bounds[1].y,0);
+  assert((await p.locator("#tools button").last().boundingBox()).x + 24 <= 700-64);
+  await p.setViewportSize({width:420,height:380});
+  await scroll(580);
+  await scope("全部合并请求");
+  assert.equal(await top(),0);
+  await p.setViewportSize({width:560,height:380});
+  await p.evaluate(() => document.querySelectorAll("#states .count").forEach(el => setCount(el,123)));
+  assert(await p.locator("#states").evaluate(el => el.scrollWidth === el.clientWidth && el.offsetTop === 0));
+  assert((await p.locator("#tools button").last().boundingBox()).x + 24 <= 560-64);
+  await p.setViewportSize({width:420,height:380});
+  await scroll(175);
+  await scope("我发起的");
+  assert.equal(await top(),580);
+  await scope("全部合并请求");
+  assert.equal(await top(),175);
+  await rows.first().focus();
+  await p.keyboard.press("PageDown");
+  assert(await rows.nth(1).evaluate(el => el.compareDocumentPosition(document.activeElement) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await p.keyboard.press("PageUp");
+  assert(await rows.first().evaluate(el => el === document.activeElement));
+  const before = await p.evaluate(()=>sent.length);
+  await p.keyboard.type("repair");
+  assert.equal(await list.locator(":focus").getAttribute("data-request"), "mr:7:8");
+  assert.equal(await p.evaluate(()=>sent.length),before);
+  await p.keyboard.press("Escape");
+  assert(await p.isHidden("#quick-find"));
+  await p.keyboard.type("rpr");
+  assert.equal(await list.locator("[data-request]:focus mark").count(),3);
+  await p.click("#quick-find button");
+  assert.equal(await list.locator("[data-request]:visible").count(),1);
+  await p.screenshot({path:"target/inbox-quick-find.png"});
+  await p.keyboard.type("z");
+  assert.equal(await list.locator("[data-request]:visible").count(), 0);
+  assert.match(await p.innerText("#quick-find"), /没有匹配结果/);
+  await p.keyboard.press("Enter");
+  assert.equal(await p.evaluate(()=>sent.length),before);
+  await p.keyboard.press("Backspace");
+  assert.equal(await list.locator(":focus").getAttribute("data-request"), "mr:7:8");
+  await p.keyboard.type("z");
+  await p.keyboard.press("Escape");
+  assert.equal(await list.locator(":focus").getAttribute("data-request"), "mr:7:8");
+  assert.equal(await list.locator("[data-request]:visible").count(),50);
+  await p.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain","repair");
+    document.activeElement.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await p.innerText("#quick-find span"),"repair");
+  await p.keyboard.press("Escape");
+  assert.equal(await p.evaluate(()=>sent.length),before);
+  for (const key of ["F4","Meta+ArrowDown","Enter"]) {
+    await p.keyboard.press(key);
+    assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"select",key:"mr:7:8"});
+  }
+  await scope("我发起的");
+  await p.click('[data-control="refresh"]');
+  await p.waitForFunction(()=>document.getAnimations().some(a=>a.animationName==="inbox-refresh"));
+  await p.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await p.evaluate(()=>document.getAnimations().length),0);
+  await p.evaluate(()=>finishRefresh());
+  assert.equal(await top(),0);
+  assert.equal(await p.locator("#tools [aria-busy]").count(),0);
+  await p.setViewportSize({width:700,height:1100});
+  await p.waitForFunction(() => sent.filter(r => r.key === "openidea.loadMore").length === 2);
+  await p.click(".inbox-more");
+  await p.waitForSelector('[data-control="retry-page"]');
+  assert.equal(await pages(),3);
+  await p.click(".inbox-more");
+  assert.equal(await rows.count(),60);
+  await p.setViewportSize({width:700,height:500});
+  await p.click('[data-control="openidea.filter.reviewer"]');
+  const options = p.locator("#options");
+  await options.locator("input").press("PageDown");
+  assert(await options.locator("input").evaluate(el => el === document.activeElement));
+  assert(Number(await options.locator(".highlight").getAttribute("data-id")) > 1);
+  await options.locator("input").press("PageUp");
+  await options.locator('[data-id="0"]').click();
+  await options.locator(".choices").evaluate(el => el.scrollTop = el.scrollHeight);
+  await options.getByText("Sam",{exact:true}).waitFor();
+  assert.equal(await options.locator(".option").last().getAttribute("data-id"),"24");
+  assert.equal(await p.evaluate(()=>sent.filter(r=>r.action==="lookup").length),1);
+  await options.locator("input").fill("Alex 2");
+  await p.evaluate(() => updateFromDetail());
+  assert(await options.isVisible());
+  assert.equal(await options.locator("input").inputValue(), "Alex 2");
+  assert(await options.locator("input").evaluate(el => el === document.activeElement));
+  assert.equal(await options.locator('[data-id="0"]').getAttribute("aria-pressed"), "true");
+  await options.getByText("全选匹配项").click();
+  assert.equal(await options.locator(".member-selection span").innerText(),"已选 6 人");
+  await p.waitForFunction(() => !document.querySelector("#options .choices[aria-busy]"));
+  await p.screenshot({path:"target/inbox-wide.png"});
+  await options.getByText("取消全选").click();
+  assert.equal(await options.locator(".member-selection span").innerText(),"已选 1 人");
+  await options.locator("input").press("Control+Enter");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"apply",key:["0"]});
+  for (const exit of ["Escape","Enter","outside"]) {
+    await p.click('[data-control="openidea.filter.kinds"]');
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Space");
+    if (exit === "outside") await p.mouse.click(3,3);
+    else await p.keyboard.press(exit);
+    assert(await options.isHidden());
+    const last = await p.evaluate(()=>sent.at(-1));
+    if (exit === "Escape") assert.equal(last.action,"filter");
+    else assert.deepEqual(last,{action:"apply",key:["draft"]});
+  }
+  await p.evaluate(() => { window.retryFilter = "fail"; });
+  await p.click('[data-control="openidea.filter.reviewer"]');
+  await options.getByText("Offline").waitFor();
+  await options.locator("input").fill("Alex 2");
+  await p.evaluate(() => { window.retryFilter = "ready"; });
+  await options.getByText("重试").click();
+  await options.locator('[data-id="2"]').waitFor();
+  assert.equal(await options.locator("input").inputValue(), "Alex 2");
+  assert.equal(await options.locator('[data-id="0"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await options.locator('[data-id="1"]').count(), 0);
+  await p.close();
+}
+
+async function inboxStatusCache() {
+  const p = await browser.newPage({viewport:{width:520,height:380}});
+  p.setDefaultTimeout(4000);
+  p.on("pageerror", error => errors.push(error.stack));
+  await p.addInitScript(() => {
+    const scopes = [{id:"mine",label:"我发起的",selected:true}];
+    const names = ["opened","merged","closed","all"];
+    let ticket = 101;
+    window.refreshes = [];
+    window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
+      const {id,action,key} = JSON.parse(text);
+      const state = action === "button" ? key.split(".").at(-1) : "opened";
+      const states = names.map(name=>({
+        id:"openidea.choice."+(name===state?"on.":"off.")+name, label:name,
+        count:40,selected:name===state,enabled:true
+      }));
+      const rows = Array.from({length:40},(_,i)=>({key:"mr:1:"+i,label:state+" cached "+i,detail:"Sam"}));
+      const review = {listId:names.indexOf(state)+1,rows,states,toolbar:[]};
+      const reply = data=>receive(JSON.stringify({id,data}));
+      if (action === "revalidate") {
+        refreshes.push(key);
+        if (refreshes.length === 1) return reply({more:true});
+        window.finish = () => {
+          rows[0].label = "refreshed";
+          reply({review});
+        };
+        return;
+      }
+      if (state === "opened" && action === "button") {
+        review.refreshTicket = ++ticket;
+      }
+      reply({scopes,locale:"zh-CN",review});
+    }};
+  });
+  await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
+  const top = () => p.locator("#requests").evaluate(el=>el.scrollTop);
+  const scroll = y => p.locator("#requests").evaluate((el,y)=>el.scrollTop=y,y);
+  const tab = name => p.locator("#states button").filter({hasText:name}).click();
+  const first = p.locator("[data-request]").first();
+  await first.waitFor();
+  await scroll(320);
+  await tab("merged");
+  assert.equal(await top(),0);
+  await scroll(147);
+  await tab("opened");
+  assert.equal(await top(),320);
+  assert.match(await first.textContent(),/opened cached/);
+  await p.waitForFunction(()=>!!window.finish);
+  await tab("merged");
+  await p.evaluate(()=>{ finish(); window.finish = null; });
+  assert.match(await first.textContent(),/merged cached/);
+  assert.equal(await top(),147);
+  await tab("opened");
+  await p.waitForFunction(()=>!!window.finish);
+  await p.evaluate(()=>finish());
+  assert.match(await first.textContent(),/refreshed/);
+  assert.equal(await top(),320);
+  assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103]);
   await p.close();
 }
 
@@ -783,10 +2040,16 @@ async function inbox() {
   p.on("pageerror", error => errors.push(error.stack));
   await p.addInitScript(() => {
     const scopes=[{id:"mine",label:"我发起的",selected:true},{id:"all",label:"全部合并请求"}];
-    const review={rows:[{key:"mr:1:3",label:"!3 Review",detail:"Alex"}],toolbar:
-      [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"],["reset","重置","undo"],
-       ["openidea.choice.on.opened","已开启 1"],["openidea.filter.reviewer","评审人：全部"],["openidea.loadMore","加载更多"]]
+    const review={resume:{query:{},tag:"list"},rows:[{key:"mr:1:3",label:"!3 Review",detail:"Alex"}],
+      states:[["opened","已开启",1],["merged","已合并",123],["closed","已关闭",0],["all","全部",124]]
+        .map(([key,label,count]) => ({id:"openidea.choice."+(key==="opened"?"on.":"off.")+key,
+          label, count, selected:key==="opened", enabled:true})), toolbar:
+      [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"],["reset","重置筛选","undo"],
+       ["openidea.filter.reviewer","评审人：全部"]]
         .map(([id,label,icon])=>({id,label,icon,enabled:true}))};
+    window.publishTotals = counts => receive(JSON.stringify({event:"updated",review:{
+      ...review, states:review.states.map((state,i) => ({...state,count:counts[i]}))
+    }}));
     window.sent=[];
     window.openidea={onMessage:cb=>window.receive=cb,postMessage:text=>{
       const {id,action,key,window:pane}=JSON.parse(text);
@@ -797,6 +2060,12 @@ async function inbox() {
         if (key==="timeout") return;
         review.search = key;
       }
+      if (action==="button" && key.startsWith("openidea.choice.")) {
+        for (const state of review.states) {
+          state.selected = state.id === key;
+          state.id = "openidea.choice." + (state.selected ? "on." : "off.") + state.id.split(".").at(-1);
+        }
+      }
       if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
       const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
         action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,locale:"zh-CN"};
@@ -805,10 +2074,139 @@ async function inbox() {
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
   assert.match(await p.innerText("#scope"),/我发起的/);
-  await p.evaluate(() => receive(JSON.stringify({event:"reviewMounted",key:"mount-1"})));
-  assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"bind",key:"mount-1"});
+  await p.click("#scope");
+  await p.click("[data-control=list-options]");
+  await p.click("[data-order=createdAsc]");
+  await p.fill("[name=createdFrom]", "2026-11-02");
+  await p.fill("[name=createdThrough]", "2026-11-03");
+  await p.locator("#options").screenshot({ path: "target/inbox-dates.png" });
+  await p.click(".list-options [type=submit]");
+  assert.deepEqual(await p.evaluate(() => {
+    const {action,key} = sent.at(-1);
+    return [action,key.order,new Date(key.from).getDate(),new Date(key.through).getHours()];
+  }), ["options","createdAsc",2,23]);
+  // The host overlays Options and Hide on the top right of the loaded frame.
+  await p.addStyleTag({ content: ":root { --openidea-corner-inset-width: 64px; --openidea-corner-inset-height: 34px; }" });
+  const checkHeader = async () => {
+    const bar = await p.locator("#inbox-bar").boundingBox();
+    const scope = await p.locator("#scope").boundingBox();
+    const tools = await p.locator("#tools button").evaluateAll(buttons =>
+      buttons.map(button => button.getBoundingClientRect().toJSON()));
+    assert.equal(bar.y, 0);
+    assert(bar.height >= 34);
+    assert.equal(tools.length, 3);
+    assert.equal(await p.locator("#tools [data-control=reset]").count(), 0);
+    assert(scope.x + scope.width <= tools[0].left);
+    for (const tool of tools) {
+      assert.equal(tool.y + tool.height / 2, scope.y + scope.height / 2);
+      assert(tool.right <= bar.width - 64);
+    }
+  };
+  await checkHeader();
+  const tabs = p.getByRole("tab");
+  assert.equal(await tabs.count(), 4);
+  assert.deepEqual(await tabs.locator(".count").allTextContents(), ["1","99+","0","99+"]);
+  assert.equal(await tabs.nth(1).locator(".count").getAttribute("title"), "123");
+  const positions = () => tabs.evaluateAll(nodes => nodes.map(tab => {
+    const {x,y,width,height} = tab.getBoundingClientRect();
+    return [x,y,width,height];
+  }));
+  const initialTabs = await positions();
+  await p.evaluate(() => publishTotals([1,null,null,null]));
+  assert(await tabs.nth(1).locator(".count").isHidden());
+  const partial = await positions();
+  assert.deepEqual(partial[0], initialTabs[0]);
+  assert(partial[1][2] < initialTabs[1][2]);
+  await p.evaluate(() => publishTotals([99,0,101,200]));
+  assert.deepEqual(await tabs.locator(".count").allTextContents(), ["99","0","99+","99+"]);
+  const updated = await positions();
+  assert(updated[0][2] > initialTabs[0][2]);
+  assert(updated[1][2] < initialTabs[1][2]);
+  assert(updated[2][2] > initialTabs[2][2]);
+  await p.evaluate(() => publishTotals([1,123,33,157]));
+  const gaps = await tabs.evaluateAll(nodes => nodes.slice(1).map((tab, i) =>
+    tab.getBoundingClientRect().left - nodes[i].querySelector(".count").getBoundingClientRect().right));
+  assert(Math.max(...gaps) - Math.min(...gaps) < 1);
+  await p.locator("#states").screenshot({path:"target/inbox-status.png"});
+  await p.evaluate(() => publishTotals([1,123,0,124]));
+  assert.deepEqual(await positions(), initialTabs);
+  await tabs.first().press("ArrowRight");
+  assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"button",key:"openidea.choice.off.merged"});
+  assert.deepEqual(await positions(), initialTabs);
+  assert(await tabs.nth(1).evaluate(el => el === document.activeElement && el.getAttribute("aria-selected") === "true"));
+  await p.keyboard.press("Home");
+  assert(await tabs.first().evaluate(el => el === document.activeElement && el.tabIndex === 0));
+  await p.setViewportSize({width:260,height:500});
+  assert(await p.locator("#states").evaluate(el => el.scrollWidth === el.clientWidth));
+  assert((await tabs.last().boundingBox()).y > (await tabs.first().boundingBox()).y);
+  const narrowTabs = await positions();
+  await p.evaluate(() => publishTotals([0,null,null,null]));
+  assert.deepEqual(await positions(), narrowTabs);
+  await p.setViewportSize({width:430,height:640});
+  await p.getByRole("button",{name:"评审人：全部"}).press("ArrowDown");
+  assert(await p.isVisible("#options input:focus"));
+  await p.keyboard.press("Escape");
+  // Rapid switches, including returning to the selected tab, use fresh action IDs.
+  await p.evaluate(() => {
+    const post = openidea.postMessage;
+    window.holdStatus = () => {
+      openidea.postMessage = text => {
+        openidea.postMessage = post;
+        window.releaseStatus = () => post(text);
+      };
+    };
+    holdStatus();
+    sent.length = 0;
+  });
+  await tabs.nth(1).click();
+  await tabs.nth(2).click();
+  await tabs.first().click();
+  await p.evaluate(() => releaseStatus());
+  await p.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
+  assert.deepEqual(await p.evaluate(() => sent.map(r => r.key)),
+    ["openidea.choice.off.merged","openidea.choice.off.opened"]);
+  assert.equal(await tabs.first().getAttribute("aria-selected"), "true");
+  await p.evaluate(() => holdStatus());
+  await tabs.nth(2).click();
+  await p.getByRole("button",{name:"评审人：全部"}).click();
+  await p.evaluate(() => releaseStatus());
+  await p.waitForSelector("#options input:focus");
+  await p.keyboard.press("Escape");
+  await tabs.first().click();
+  await p.evaluate(() => {
+    window.badgeReplies = {};
+    const original = openidea.postMessage;
+    openidea.postMessage = text => {
+      const {action, key, id} = JSON.parse(text);
+      if (action === "counts") {
+        badgeReplies[key] = count => receive(JSON.stringify({id, data:{
+          status:String(count), states:[{id:"openidea.choice.on.opened",count}]
+        }}));
+      } else original(text);
+    };
+    window.publishList = countTicket => receive(JSON.stringify({event:"updated", review:{
+      countTicket, rows:[{key:"mr:1:3",label:"!3 Review",detail:"Alex"}],
+      toolbar:[], states:[{id:"openidea.choice.on.opened", label:"已开启",enabled:true,selected:true}]
+    }}));
+    publishList(99);
+    publishList(1);
+  });
+  await p.waitForFunction(() => !!badgeReplies[1]);
+  assert.deepEqual(await p.evaluate(() => Object.keys(badgeReplies)), ["1"]);
+  await p.locator("#requests button").focus();
+  assert.match(await p.innerText("#requests"), /!3 Review/);
+  await p.evaluate(() => publishList(2));
+  await p.waitForFunction(() => !!badgeReplies[2]);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.request), "mr:1:3");
+  assert(await p.isHidden("#states .count"));
+  await p.evaluate(() => { badgeReplies[2](2); badgeReplies[1](1); });
+  assert.equal(await p.innerText("#states .count"), "2");
+  assert.match(await p.innerText("#states"), /已开启/);
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.request),"mr:1:3");
+  await p.evaluate(() => act("load"));
   await p.clock.install();
-  for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","搜索"],["reset","重置"]]) {
+  for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","搜索"],["reset","重置筛选"]]) {
+    if (id === "reset") await p.click("#scope");
     const control = p.getByRole("button", {name:label, exact:true});
     const icon = control.locator("svg[aria-hidden=true]");
     assert.equal(await icon.isVisible(), true);
@@ -841,18 +2239,32 @@ async function inbox() {
     assert.deepEqual(await p.evaluate(()=>sent.at(-1)), {action:"button",key:id});
   }
   assert(await p.locator("#requests [data-icon=toolwindow-pull-requests]").isVisible());
+  await p.setViewportSize({width:260,height:500});
   await p.click("#scope");
   assert(await p.locator("#options [aria-pressed=true] [data-icon=check]").isVisible());
   await p.getByText("全部合并请求").click();
+  assert.equal(await p.getAttribute("#scope","title"), "全部合并请求");
+  await checkHeader();
+  await p.setViewportSize({width:225,height:500});
+  const scopeBox = await p.locator("#scope").boundingBox();
+  assert((await p.locator("#tools").boundingBox()).y >= scopeBox.y + scopeBox.height);
+  assert(await p.locator("#scope").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await p.setViewportSize({width:430,height:640});
   await p.click("#filters button");
   await p.getByText("Alex",{exact:false}).last().click();
+  const menuBeforeSearch = await p.locator("#options").boundingBox();
   await p.fill("#options input","Sam");
-  await p.getByText("Sam").click();
+  assert.deepEqual(await p.locator("#options").boundingBox(), menuBeforeSearch);
+  assert.doesNotMatch(await p.innerText("#options"), /没有匹配结果/);
+  await p.press("#options input","Enter");
+  assert.equal(await p.locator('#options [data-id="a"]').getAttribute("aria-pressed"),"true");
+  await p.getByText("Sam").waitFor();
+  await p.press("#options input","Enter");
+  assert.equal(await p.locator('#options [data-id="b"]').getAttribute("aria-pressed"),"true");
   await p.screenshot({path:"target/inbox.png"});
   await p.click("#options .primary");
   assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"apply",key:["a","b"]});
-  await p.click(".inbox-more");
-  assert.equal(await p.evaluate(()=>sent.at(-1).key),"openidea.loadMore");
+  assert(await p.isVisible("#filters button:focus"));
   await p.click("#requests button:first-child");
   assert.equal(await p.evaluate(()=>sent.at(-1).key),"mr:1:3");
   const rows = [{key:"mr:1:3",label:"!3 Review",detail:"Alex"},{key:"mr:1:4",label:"!4 Update",detail:"Sam"}];
@@ -862,7 +2274,11 @@ async function inbox() {
   const pressed = p.locator("#requests [aria-pressed=true]");
   await showRows(rows, "mr:1:3");
   assert.match(await pressed.innerText(), /!3 Review/);
-  await p.locator("#requests button").first().focus();
+  await p.locator("#requests button").first().press("ArrowDown");
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.request),"mr:1:4");
+  assert.match(await pressed.innerText(), /!3 Review/);
+  await p.keyboard.press("Home");
+  assert.equal(await p.evaluate(() => document.activeElement.dataset.request),"mr:1:3");
   await select("mr:1:4");
   assert.match(await pressed.innerText(), /!4 Update/);
   assert.equal(await p.locator("#requests button:focus").count(), 1);
@@ -889,6 +2305,149 @@ async function inbox() {
   }), 0);
 
   await p.evaluate(() => {
+    receive(JSON.stringify({event:"updated", review:{rows:[{key:"no-repository", label:"当前项目未关联 Codeup 代码库"}], toolbar:[
+      {id:"refresh", label:"刷新",icon:"refresh",enabled:true},
+      {id:"repository", label:"配置代码库",enabled:true}
+    ]}}));
+  });
+  await p.screenshot({path:"target/inbox-settings.png"});
+  await p.getByRole("button",{name:"配置代码库"}).click();
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"repository"});
+  await p.setViewportSize({width:260,height:500});
+  await p.evaluate(() => {
+    const original = openidea.postMessage;
+    let target;
+    const review = {rows:[], toolbar:[{id:"openidea.filter.target",label:"目标分支",enabled:true}]};
+    openidea.postMessage = text => {
+      const {id,action,key} = JSON.parse(text);
+      const reply = data => receive(JSON.stringify({id,data}));
+      if (action === "filter" && key === "target") {
+        reply({selected:target ? [{name:target}] : [], rows:[{name:"main",defaultBranch:true},{name:"release"}]});
+      } else if (action === "lookup") {
+        reply({rows:[{name:key.query + "checkout"}]});
+      } else if (action === "apply") {
+        sent.push({action,key});
+        target = key[0];
+        if (target) reply({review});
+        else window.finishClear = () => reply({review});
+      } else original(text);
+    };
+    receive(JSON.stringify({event:"updated",review}));
+  });
+  const target = p.locator("#target-picker");
+  const menu = p.locator("#target-menu");
+  const search = menu.getByRole("combobox");
+  await target.click();
+  const bounds = await menu.boundingBox();
+  assert(bounds.x >= 0 && bounds.x + bounds.width <= 260 && bounds.y + bounds.height <= 500);
+  assert.equal(await menu.locator('[aria-selected="true"]').innerText(), "全部");
+  assert.equal(await menu.locator(".branch-tag").innerText(), "默认");
+  assert.equal(await menu.getByRole("button").count(), 0);
+  await p.clock.fastForward(90_000);
+  assert.equal(await p.getAttribute("body","aria-busy"), null);
+  await search.fill("feature/");
+  await p.clock.fastForward(250);
+  assert.deepEqual(await menu.getByRole("option").locator(".ellipsis").allTextContents(), ["feature/checkout"]);
+  await search.press("Escape");
+  assert(await menu.isHidden());
+  assert(await target.evaluate(el => document.activeElement === el));
+  await target.press("ArrowDown");
+  await search.fill("feature/");
+  await p.clock.fastForward(250);
+  await search.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"apply",key:["feature/checkout"]});
+  await target.click();
+  assert.equal(await menu.locator('[aria-selected="true"]').innerText(), "feature/checkout");
+  await menu.getByText("全部").click();
+  assert.equal(await p.getAttribute("body","aria-busy"),"true");
+  await p.evaluate(() => {
+    receive(JSON.stringify({event:"command", action:"scope", key:"mine"}));
+    finishClear();
+  });
+  assert.deepEqual(await p.evaluate(()=>sent.slice(-2)),[{action:"apply",key:[]},{action:"scope",key:"mine"}]);
+  assert.equal(await p.innerText("#error"),"");
+
+  await p.evaluate(() => {
+    const toolbar = [["author","发起人"],["reviewer","评审人"],["kinds","类型"],["target","目标分支"],["label","类标"]]
+      .map(([id,label]) => ({id:"openidea.filter." + id,label,enabled:true}));
+    const original = openidea.postMessage;
+    openidea.postMessage = text => {
+      const {id,action,key} = JSON.parse(text);
+      if (action === "saveLabel") {
+        sent.push({action,key});
+        return receive(JSON.stringify({id,data:{id:"new",...key}}));
+      }
+      if (action !== "filter" || key !== "label") return original(text);
+      receive(JSON.stringify({id,data:{selected:[],colors:["#006AD4","#2FA6A4"],rows:[
+        {id:"bug",name:"Bug",color:"#ff0000",detail:"Label description"}
+      ]}}));
+    };
+    receive(JSON.stringify({event:"updated",review:{toolbar,rows:[]}}));
+  });
+  const geometry = panel => panel.evaluate(el => {
+    const row = el.querySelector(".option");
+    const input = el.querySelector("input");
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return {
+      width:rect.width, radius:style.borderRadius, background:style.backgroundColor,
+      height:row.getBoundingClientRect().height,
+      inset:row.querySelector(".ellipsis").getBoundingClientRect().left - rect.left,
+      search:input && [el.querySelector(".search-box").getBoundingClientRect().height,
+        getComputedStyle(input).paddingInlineStart, getComputedStyle(input).boxShadow]
+    };
+  });
+  await target.click();
+  const reference = await geometry(menu);
+  assert.equal(reference.search[2], "none");
+  const options = p.locator("#options");
+  for (const name of ["发起人","评审人","类型","类标"]) {
+    const trigger = p.getByRole("button", {name,exact:true});
+    await trigger.click();
+    await options.locator(".option").first().waitFor();
+    assert(await menu.isHidden());
+    assert.deepEqual(await geometry(options), name === "类型" ? {...reference,search:null} : reference);
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    if (name !== "类型") {
+      assert(await options.locator(".search-box [data-icon=search]").isVisible());
+      const input = options.getByRole("combobox");
+      await input.press("ArrowDown");
+      const cursor = await input.getAttribute("aria-activedescendant");
+      await p.keyboard.press("Enter");
+      assert(await input.evaluate(el => el === document.activeElement));
+      assert.equal(await options.locator("#" + cursor).getAttribute("aria-selected"), "true");
+      assert.equal(await options.locator("#" + cursor).getAttribute("aria-pressed"), "true");
+    } else {
+      await p.keyboard.press("ArrowDown");
+      await p.keyboard.press("Space");
+      assert.equal(await options.locator(".option:focus").getAttribute("aria-pressed"), "true");
+    }
+    if (name === "类标") {
+      assert(await options.getByText("管理").isVisible());
+      assert(await options.getByText("Label description").isVisible());
+      assert.equal(await options.locator(".label-dot").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 0, 0)");
+      await options.getByText("新建").click();
+      const dialog = p.locator("#label-editor");
+      assert(await dialog.isVisible());
+      await dialog.locator("[name=labelName]").fill("Fix");
+      await dialog.locator("[name=description]").fill("Repair");
+      await dialog.getByRole("radio").last().click();
+      await dialog.getByRole("button", {name:"保存",exact:true}).click();
+      assert.deepEqual(await p.evaluate(() => sent.at(-1)), {
+        action:"saveLabel", key:{name:"Fix",description:"Repair",color:"#2FA6A4"}
+      });
+      assert(await options.locator('[data-id="new"][aria-pressed=true]').isVisible());
+    }
+    const footer = await options.locator(".popup-actions").boundingBox();
+    if (name === "类型") assert.equal(footer, null);
+    else assert(footer.x >= 0 && footer.x + footer.width <= 260 && footer.y + footer.height <= 500);
+    await p.keyboard.press("Escape");
+    assert(await options.isHidden());
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+    assert(await trigger.evaluate(el => document.activeElement === el));
+  }
+  assert.deepEqual(await p.evaluate(()=>sent.filter(r => r.action==="apply").at(-1)),{action:"apply",key:[]});
+  await p.evaluate(() => {
     receive(JSON.stringify({event:"updated", review:{rows:[], toolbar:[
       {id:"login", label:"登录云效", enabled:true},
     ]}}));
@@ -908,16 +2467,30 @@ async function inbox() {
 
 try {
   await inbox();
+  await inboxNavigation();
+  await inboxStatusCache();
   await embeddedReview();
   await commentLine();
+  await sharedMrControls();
   await dropdownHeights();
   await descriptionTemplates();
+  await branchCreation();
+  await branchDropdown();
   await creation();
   await versionMenus();
+  await stableRefresh();
+  await collapsedFacts();
   await mergedCommitCount();
+  await independentReviewSections();
+  await idleRecovery();
   await detail();
   await collaboration();
   await requestOverview();
+  await finishedRequestMetadata();
+  await requestActivity();
+  await reviewExtras();
+  await readingFlow();
+  await draftRestore();
   assert.deepEqual(errors, []);
   console.log("Inbox, creation and detail interactions passed");
 } finally {

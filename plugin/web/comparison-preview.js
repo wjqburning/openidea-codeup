@@ -84,6 +84,10 @@ class CommitListPreview {
       });
       title.type = "button";
       title.addEventListener("click", () => open.click());
+      row.addEventListener("dblclick", event => {
+        if (event.target.closest("button, details, .commit-actions, .error")) return;
+        open.click();
+      });
       actions.append(open);
     }
     if (commit.hasMessage) {

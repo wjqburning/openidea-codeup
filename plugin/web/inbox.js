@@ -1,72 +1,121 @@
 "use strict";
 const strings = {
+  ...sharedPickerStrings, ...branchStrings,
+  listOptions: ["Sort & creation dates", "排序与创建日期"],
+  updatedDesc: ["Recently updated", "最近更新"], updatedAsc: ["Least recently updated", "最早更新"],
+  createdDesc: ["Newest first", "最新创建"], createdAsc: ["Oldest first", "最早创建"],
+  createdFrom: ["Created from", "创建起始日"], createdThrough: ["Through", "创建截止日"],
+  applyOptions: ["Apply", "应用"], clearDates: ["Clear dates", "清空日期"],
+  states: ["Merge request status", "合并请求状态"],
+  retry: mrStrings.retry,
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
-  all: ["All", "全部"], ok: ["OK", "确定"], cancel: ["Cancel", "取消"],
-  more: ["Load more", "加载更多"], search: ["Search", "搜索"], empty: ["No matches", "无匹配结果"],
+  all: ["All", "全部"],
+  search: ["Search", "搜索"],
+  onlyMatches: ["Show only matches", "只看匹配项"],
   searchHint: ["Title, MR link, !number or id:business-id", "输入标题、MR 链接、!编号或 id:业务ID"],
-  newLabel: ["New", "新建"], manage: ["Manage", "管理"],
 };
 // Each mounted inbox gets its own editor keys, including duplicate project windows.
 const windowKey = Array.from(crypto.getRandomValues(new Uint32Array(4)));
-const send = (action, key, wait) => request(action, { key, window: windowKey }, wait);
+let resume;
+const send = (action, key, wait) => request(action, { key, window: windowKey, resume }, wait);
 window.addEventListener("pagehide", event => {
   if (!event.persisted) openidea.postMessage(JSON.stringify({ id: 0, action: "release", window: windowKey }));
 });
 const popup = $("options");
-let scopes, anchor, generation = 0;
+let scopes, menu, targetPicker, reset, generation = 0;
+// A Tools command can arrive while the initial list or another action is loading.
+let ready = false;
+const commands = [];
+function drainCommands() {
+  if (!ready || document.body.hasAttribute("aria-busy") || !commands.length) return;
+  const { action, key } = commands.shift();
+  void act(action, key);
+}
 listenForReplies(message => {
-  if (message.event === "reviewMounted") {
-    send("bind", message.key).catch(error => { $("error").textContent = error.message; });
+  if (message.event === "command") {
+    commands.push(message);
+    drainCommands();
+  }
+  if (message.event === "restore" && message.window.every((n, i) => n === windowKey[i])) {
+    void act("load");
   }
   if (message.event === "updated") render(message.review);
   if (message.event === "selection") highlight(message.selected);
 });
 function hide() {
-  generation++;
-  popup.hidden = true;
-  popup.replaceChildren();
-  anchor?.setAttribute("aria-expanded", "false");
-  anchor = null;
+  menu?.close();
 }
-function show(el, compact) {
-  const same = anchor === el;
+
+function show(el, onDismiss) {
+  const same = el.getAttribute("aria-expanded") === "true";
   hide();
+  targetPicker?.close();
   if (same) return false;
-  anchor = el;
-  el.setAttribute("aria-expanded", "true");
-  popup.classList.toggle("compact", compact);
-  popup.hidden = false;
-  const box = el.getBoundingClientRect();
-  popup.style.left = Math.max(3, Math.min(box.left, innerWidth - popup.offsetWidth - 4)) + "px";
-  popup.style.top = Math.min(box.bottom + 3, innerHeight * .45) + "px";
-  popup.style.maxHeight = Math.min(380, innerHeight - popup.offsetTop - 5) + "px";
-  return true;
+  popup.classList.toggle("compact", el === $("scope"));
+  popup.setAttribute("aria-label", el.getAttribute("aria-label") || el.textContent);
+  menu = fieldPopup(el, popup, null, reason => {
+    generation++;
+    popup.replaceChildren();
+    menu = null;
+    if (reason === "outside") onDismiss?.();
+  });
+  menu.open();
+  return !popup.hidden;
 }
-document.addEventListener("pointerdown", event => {
-  if (!popup.contains(event.target) && !anchor?.contains(event.target)) hide();
-});
+
+// Only the latest navigation intent survives a slow list request. Re-resolve
+// controls after rendering: the selected status changes its host action ID.
+let pendingNavigation;
+document.addEventListener("click", event => {
+  if (!document.body.hasAttribute("aria-busy")) return;
+  const button = event.target.closest("#states button, #filters button, #scope, [data-control=search]");
+  if (!button) return;
+  event.stopPropagation();
+  event.preventDefault();
+  const scope = currentScope;
+  const index = [...$("states").children].indexOf(button);
+  pendingNavigation = () => {
+    if (scope !== currentScope) return;
+    const target = index >= 0 ? $("states").children[index] : button === $("scope") ? button :
+      [...document.querySelectorAll("[data-control]")].find(el => el.dataset.control === button.dataset.control);
+    if (!target || target.disabled) return;
+    target.focus({ preventScroll: true });
+    target.click();
+  };
+}, true);
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape") { anchor?.focus(); hide(); }
+  if (event.key === "Escape") pendingNavigation = undefined;
 });
-window.addEventListener("resize", hide);
 
 async function act(action, key) {
   if (document.body.hasAttribute("aria-busy")) return;
+  if (popup.contains(document.activeElement)) {
+    document.querySelector('[aria-controls="options"][aria-expanded="true"]')?.focus({ preventScroll: true });
+  }
   hide();
+  targetPicker?.close();
+  const refresh = action === "button" && key === "refresh";
+  if (refresh) document.querySelector('[data-control="refresh"]')?.setAttribute("aria-busy", "true");
   document.body.setAttribute("aria-busy", "true");
-  $("error").textContent = "";
   try {
     // OpenIDEA pauses the task deadline during the 180s browser callback wait.
     const login = action === "button" && key === "login";
     const data = await send(action, key, login ? 180_000 : 0);
     if (data.locale) setLocale(data.locale);
     if (data.scopes) scopes = data.scopes;
+    $("error").textContent = "";
     render(data.review);
-    if (action === "search" || action === "apply" || action === "scope" || (action === "button" && !["openidea.loadMore", "retry-page", "new-mr"].includes(key))) $("requests").scrollTop = 0;
   } catch (error) {
     $("error").textContent = error.message;
   } finally {
+    if (refresh) document.querySelector('[data-control="refresh"]')?.removeAttribute("aria-busy");
     document.body.removeAttribute("aria-busy");
+    const pending = pendingNavigation;
+    pendingNavigation = undefined;
+    if (!commands.length) pending?.();
+    drainCommands();
+    schedulePage();
+    scheduleBackground();
   }
 }
 
@@ -77,74 +126,267 @@ function highlight(key) {
   }
 }
 
-function render(data) {
-  if (scopes) $("scope").replaceChildren(scopes.find(s => s.selected).label, iconNode("chevron-down"));
+let countTicket, refreshTicket, requestedTicket, backgroundTimer;
+function scheduleBackground() {
+  clearTimeout(backgroundTimer);
+  const ticket = refreshTicket ?? countTicket;
+  if (ticket == null || ticket === requestedTicket || document.hidden ||
+      document.body.hasAttribute("aria-busy")) return;
+  // Let navigation settle and paint the cached rows before contacting Codeup.
+  backgroundTimer = setTimeout(() => {
+    if (document.hidden || document.body.hasAttribute("aria-busy")) return;
+    requestedTicket = ticket;
+    if (ticket === refreshTicket) void revalidate(ticket);
+    else void loadCounts(ticket);
+  }, 180);
+}
+async function revalidate(ticket) {
+  try {
+    const data = await send("revalidate", ticket);
+    if (ticket !== refreshTicket) return;
+    if (data?.more) {
+      requestedTicket = undefined;
+      scheduleBackground();
+    } else {
+      refreshTicket = undefined;
+      if (data?.review) render(data.review);
+    }
+  } catch (error) {
+    if (ticket !== refreshTicket) return;
+    refreshTicket = undefined;
+    $("error").textContent = error.message;
+  }
+}
+async function loadCounts(ticket) {
+  try {
+    const counts = await send("counts", ticket);
+    if (!counts || countTicket !== ticket) return;
+    for (const { id, count } of counts.states) {
+      const tab = $(id);
+      if (tab) setCount(tab.querySelector(".count"), count);
+    }
+    $("summary").textContent = counts.status;
+  } catch (error) {
+    if (countTicket === ticket) $("summary").textContent += " · " + error.message;
+  }
+}
+
+function renderStates(states = []) {
+  const bar = $("states");
   const list = $("requests");
-  const scroll = list.scrollTop;
-  $("tools").replaceChildren();
-  $("states").replaceChildren();
-  $("filters").replaceChildren();
+  bar.hidden = !states.length;
+  bar.replaceChildren();
+  list.removeAttribute("aria-labelledby");
+  for (const { id, label, count, enabled, selected } of states) {
+    const tab = node("button");
+    tab.append(node("span", "", label));
+    tab.type = "button";
+    tab.id = id;
+    tab.dataset.page = id;
+    tab.disabled = !enabled;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", list.id);
+    const badge = node("span", "count");
+    setCount(badge, count);
+    tab.append(badge);
+    bar.append(tab);
+    if (selected) list.setAttribute("aria-labelledby", tab.id);
+  }
+  if (!states.length) return;
+  selectTab(list.getAttribute("aria-labelledby"));
+  bindTabs(id => {
+    if (id !== list.getAttribute("aria-labelledby")) void act("button", id);
+  }, t("states"));
+}
+
+const positions = new Map();
+let currentScope, currentList, currentPosition;
+function render(data) {
+  const sameQuery = resume?.tag === data.resume?.tag;
+  resume = data.resume;
+  if (scopes) {
+    const label = scopes.find(s => s.selected).label;
+    $("scope").replaceChildren(node("span", "picker-value", label), iconNode("chevron-down"));
+    const options = resume?.query?.options;
+    $("scope").title = options ? [label, t(options.order), ...[options.from, options.through].filter(Boolean).map(value => new Date(value).toLocaleDateString())].join(" · ") : label;
+    $("scope").classList.toggle("custom-order", !!options);
+  }
+  const list = $("requests");
+  const scope = scopes?.find(s => s.selected)?.id;
+  if (currentPosition) positions.set(currentPosition, { id: currentList, top: list.scrollTop });
+  const status = data.states?.find(s => s.selected)?.id;
+  currentPosition = scope && status ? scope + "/" + status : undefined;
+  const saved = positions.get(currentPosition);
+  const sameList = sameQuery && currentScope === scope && currentList === data.listId;
+  if (!sameList) finder.clear();
+  onlyMatches.textContent = t("onlyMatches");
+  currentScope = scope;
+  currentList = data.listId;
+  const scroll = saved && saved.id === currentList ? saved.top : 0;
+  const focus = document.activeElement;
+  const inStates = $("states").contains(focus);
+  const control = focus.dataset.control;
+  const requestKey = sameList && focus.dataset.request;
+  renderStates(data.states);
+  // Detail updates and pagination keep the query ID. Preserve an open picker,
+  // its unconfirmed selection and the search caret until the query changes.
+  const keepControls = sameList && currentList != null;
+  if (!keepControls) {
+    hide();
+    targetPicker?.close();
+    targetPicker = null;
+    reset = null;
+    $("tools").replaceChildren();
+    $("filters").replaceChildren();
+  }
   const fragment = document.createDocumentFragment();
   for (const row of data.rows) {
     if (!row.key.startsWith("mr:")) {
       fragment.append(node("p", row.key === "error" ? "inbox-error" : "", row.label));
       continue;
     }
-    const el = button(row.label, () => act("select", row.key));
-    el.prepend(iconNode("toolwindow-pull-requests"));
+    const el = button("", () => act("select", row.key));
+    el.append(iconNode("toolwindow-pull-requests"), node("span", "find-text", row.label));
     el.dataset.request = row.key;
-    el.append(node("span", "", "   " + row.detail));
+    el.append(node("span", "muted find-text", "   " + row.detail));
     el.title = row.label + "\n" + row.detail;
     fragment.append(el);
   }
   for (const { id, enabled, label, icon } of data.toolbar) {
+    const paging = id === "openidea.loadMore" || id === "retry-page";
+    if (keepControls && !paging) continue;
+    if (id === "reset") {
+      if (enabled) reset = { label, icon };
+      continue;
+    }
     const field = id.startsWith("openidea.filter.") && id.split(".").at(-1);
     const run = () => {
+      if (field === "target") return hide();
       if (field) return filter(el, field);
       if (id === "search") return search(el, data.search);
       return act("button", id);
     };
     const el = expui.has(icon) ? iconButton(label, icon, run) : button(label, run);
-    if (field) el.append(iconNode("chevron-down"));
+    el.dataset.control = id;
+    if (field) {
+      el.classList.add("choice-trigger");
+      el.replaceChildren(node("span", "picker-value", label), iconNode("toolbar-expand"));
+    }
+    if (field || id === "search") {
+      el.setAttribute("aria-haspopup", "dialog");
+      el.setAttribute("aria-expanded", "false");
+      el.setAttribute("aria-controls", popup.id);
+      if (field !== "target") openOnArrowDown(el);
+    }
     el.title = label;
     el.setAttribute("aria-label", label);
     el.disabled = !enabled;
-    if (field) $("filters").append(el);
-    else if (id.startsWith("openidea.choice.")) {
-      el.setAttribute("aria-pressed", String(id.startsWith("openidea.choice.on.")));
-      $("states").append(el);
-    } else if (id === "openidea.loadMore" || id === "retry-page") {
+    if (field) {
+      $("filters").append(el);
+      if (field === "target") targetPicker = targetFilter(el);
+    } else if (paging) {
       el.className = "inbox-more";
       if (id === "openidea.loadMore") el.dataset.next = "";
       fragment.append(el);
     } else $("tools").append(el);
   }
   list.replaceChildren(fragment);
+  finder.refresh();
   highlight(data.selected);
   list.scrollTop = scroll;
+  if (inStates) {
+    const tab = $("states").querySelector('[aria-selected=true]');
+    if (tab) {
+      tab.focus({ preventScroll: true });
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  } else if (control || requestKey) {
+    const elements = document.querySelectorAll("[data-control], [data-request]");
+    const match = Array.from(elements).find(el => control ? el.dataset.control === control : el.dataset.request === requestKey);
+    match?.focus({ preventScroll: true });
+  }
   $("summary").textContent = data.status || "";
+  schedulePage();
+  refreshTicket = data.refreshTicket;
+  countTicket = data.countTicket;
+  scheduleBackground();
 }
 
-function choice(label, checked, run) {
-  const el = button(label, run);
-  el.prepend(iconNode("check"));
-  el.setAttribute("aria-pressed", String(checked));
-  return el;
-}
+openOnArrowDown($("scope"));
 $("scope").onclick = () => {
-  if (!scopes || !show($("scope"), true)) return;
-  const list = node("div", "inbox-choices");
+  if (!scopes || !show($("scope"))) return;
+  const list = node("div", "choices");
   for (const s of scopes) list.append(choice(s.label, s.selected, () => act("scope", s.id)));
+  if (resume?.query) {
+    const item = pickerRow(t("listOptions"), showListOptions);
+    item.setAttribute("aria-pressed", String(!!resume.query.options));
+    item.dataset.control = "list-options";
+    list.append(item);
+  }
+  if (reset) {
+    const item = pickerRow(reset.label, () => act("button", "reset"), reset.icon);
+    item.dataset.control = "reset";
+    list.append(item);
+  }
   popup.append(list);
   list.querySelector("[aria-pressed=true]").focus();
 };
 
+function showListOptions() {
+  const options = resume.query.options || {};
+  let order = options.order || "updatedDesc";
+  const form = node("form", "list-options");
+  const orders = node("div", "choices");
+  for (const id of ["updatedDesc", "updatedAsc", "createdDesc", "createdAsc"]) {
+    const row = choice(t(id), order === id, () => {
+      order = id;
+      for (const item of orders.children) item.setAttribute("aria-pressed", String(item === row));
+    });
+    row.type = "button";
+    row.dataset.order = id;
+    orders.append(row);
+  }
+  form.append(orders);
+  function day(label, value) {
+    const field = node("label", "date-option", t(label));
+    const input = node("input");
+    input.type = "date";
+    input.name = label;
+    if (value) {
+      const date = new Date(value);
+      date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+      input.value = date.toISOString().slice(0, 10);
+    }
+    field.append(input);
+    form.append(field);
+    return input;
+  }
+  const from = day("createdFrom", options.from);
+  const through = day("createdThrough", options.through);
+  from.onchange = () => { through.min = from.value; };
+  from.onchange();
+  const clear = button(t("clearDates"), () => { from.value = through.value = through.min = ""; }, "text-action");
+  clear.type = "button";
+  const actions = node("div", "popup-actions");
+  actions.append(clear);
+  const submit = node("button", "primary", t("applyOptions"));
+  submit.type = "submit";
+  appendPickerActions(actions, () => { hide(); $("scope").focus(); }, submit);
+  form.append(actions);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const instant = (input, time) => input.value ? new Date(input.value + "T" + time).toISOString() : null;
+    void act("options", { order, from: instant(from, "00:00:00"), through: instant(through, "23:59:59.999") });
+  };
+  popup.classList.remove("compact");
+  popup.replaceChildren(form);
+  orders.querySelector("[aria-pressed=true]").focus();
+}
+
 function search(el, value = "") {
-  if (!show(el, false)) return;
-  const form = node("form", "inbox-buttons");
-  const input = node("input");
-  input.type = "search";
-  input.placeholder = t("searchHint");
+  if (!show(el)) return;
+  const form = node("form");
+  const input = pickerSearch(form, t("searchHint"));
   input.setAttribute("aria-label", t("search"));
   input.value = value;
   const submit = node("button", "primary", t("search"));
@@ -153,96 +395,138 @@ function search(el, value = "") {
     event.preventDefault();
     void act("search", input.value);
   };
-  form.append(input, button(t("cancel"), () => { hide(); el.focus(); }), submit);
+  const actions = node("div", "popup-actions");
+  appendPickerActions(actions, () => { hide(); el.focus(); }, submit);
+  form.append(actions);
   popup.append(form);
   input.focus();
   input.select();
 }
 
-async function filter(el, field) {
-  if (!show(el, field === "kinds")) return;
-  const token = generation;
-  const selected = new Map(), base = new Map(), rows = new Map();
-  const input = node("input");
-  input.placeholder = t("search");
-  const list = node("div", "inbox-choices");
-  const warning = node("div", "inbox-warning");
-  const actions = node("div", "inbox-buttons");
-  const apply = () => act("apply", [...selected.keys()]);
-  const single = field === "target";
-  let timer, serial = 0, more = false, page = 1;
-  popup.append(warning, list, actions);
-  function paint() {
-    const all = new Map([...rows, ...base, ...selected]);
-    const q = input.value.trim().toLowerCase();
-    list.replaceChildren(choice(t("all"), !selected.size, () => {
-      selected.clear();
-      if (single) apply(); else paint();
-    }));
-    for (const [id, row] of all) {
-      if (!rows.has(id) && !selected.has(id) && ![row.name, row.detail].some(v => v?.toLowerCase().includes(q))) continue;
-      const item = choice(row.name, selected.has(id), () => {
-        if (single) selected.clear();
-        if (selected.has(id)) selected.delete(id);
-        else selected.set(id, row);
-        if (single) apply(); else paint();
-      });
-      if (row.detail) item.append(node("small", "", row.detail));
-      if (/^#[a-f0-9]{6}$/i.test(row.color)) item.style.borderLeft = "3px solid " + row.color;
-      list.append(item);
-    }
-    if (more) list.append(button(t("more"), () => lookup(page + 1), "link"));
-    if (list.childElementCount === 1 && !warning.textContent) list.append(node("p", "muted", t("empty")));
-  }
-  async function lookup(next) {
-    const id = ++serial;
-    try {
-      const data = await send("lookup", { query: input.value, page: next });
-      if (generation !== token || serial !== id) return;
-      for (const row of data.rows) rows.set(row.id, row);
-      page = next;
-      more = data.more;
-      warning.textContent = data.error || "";
-      paint();
-    } catch (e) { if (serial === id) warning.textContent = e.message; }
-  }
-  async function label(create) {
-    try {
-      const row = await send("label", create);
-      if (row && token === generation) { selected.set(row.id, row); paint(); }
-    } catch (e) { warning.textContent = e.message; }
-  }
-  try {
-    const data = await send("filter", field);
-    if (token !== generation) return;
-    for (const row of data.selected) selected.set(row.id, row);
-    for (const row of data.rows) base.set(row.id, row);
-    more = data.more;
-    warning.textContent = data.error || "";
-    if (data.manage) actions.append(button(t("newLabel"), () => label(true), "link"), button(t("manage"), () => label(false), "link"));
-    if (!single) actions.append(button(t("cancel"), hide), button(t("ok"), apply, "primary"));
-    if (field !== "kinds") {
-      popup.prepend(input);
-      input.focus();
-      input.oninput = () => {
-        clearTimeout(timer);
-        serial++;
-        rows.clear();
-        more = !input.value.trim() && data.more;
-        page = 1;
-        warning.textContent = "";
-        paint();
-        if (input.value.trim()) timer = setTimeout(() => { if (token === generation) lookup(1); }, 250);
-      };
-    }
-    paint();
-  } catch (e) { warning.textContent = e.message; }
+function targetFilter(el) {
+  el.id = "target-picker";
+  let current;
+  return branchPicker("target", {
+    allLabel: t("all"),
+    current: () => current,
+    async load(page, query) {
+      if (query || page !== 1) return send("lookup", { page, query });
+      const data = await send("filter", "target");
+      current = data.selected[0];
+      return data;
+    },
+    select(branch) {
+      if (current?.name !== branch?.name) void act("apply", branch ? [branch.name] : []);
+    },
+  });
 }
 
-$("requests").addEventListener("scroll", () => {
-  const list = $("requests");
-  if (list.scrollTop > 0 && list.scrollHeight - list.scrollTop - list.clientHeight < 60) {
-    list.querySelector("[data-next]")?.click();
+async function filter(el, field) {
+  const kinds = field === "kinds";
+  const members = field === "author" || field === "reviewer";
+  const selected = new Map();
+  let initial;
+  function apply() {
+    if (!initial) return;
+    const ids = kinds && selected.size === initial.rows.length ? [] : [...selected.keys()];
+    if (kinds && initial.selected.length === ids.length && initial.selected.every(row => ids.includes(row.id))) {
+      hide();
+      return;
+    }
+    void act("apply", ids);
   }
+  if (!show(el, kinds ? apply : null)) return;
+  const token = generation;
+  const input = kinds ? null : pickerSearch(popup, t(field === "label" ? "searchLabels" : "search"));
+  input?.focus();
+  const { start, list, warning, paint } = multiChoices(popup, {
+    input, members, selected, clearLabel: t("all"), apply,
+    load: (page, query) => send("lookup", { page, query }),
+  });
+  const actions = node("div", "popup-actions");
+  popup.append(actions);
+  function labelActions(colors) {
+    const create = button(t("newLabel"), () => editLabel(null, colors, row => {
+      if (token !== generation) return;
+      selected.set(row.id, { ...row, detail: row.description });
+      paint();
+    }, send), "text-action");
+    const manage = button(t("manage"), async () => {
+      try { await send("manageLabels"); }
+      catch (error) { warning.textContent = error.message; }
+    }, "text-action");
+    manage.append(iconNode("external-link"));
+    actions.append(create, manage);
+  }
+  async function initialize() {
+    let data;
+    try {
+      data = await send("filter", field);
+    } catch (error) {
+      if (token !== generation) return;
+      pendingChoices(list, false);
+      warning.textContent = error.message;
+      const retry = button(t("retry"), () => {
+        retry.remove();
+        warning.textContent = "";
+        pendingChoices(list, true);
+        input?.focus();
+        void initialize();
+      }, "text-action");
+      list.append(retry);
+      return;
+    }
+    if (token !== generation) return;
+    initial = data;
+    for (const row of data.selected) selected.set(row.id, row);
+    if (data.colors?.length) labelActions(data.colors);
+    if (kinds) {
+      list.onkeydown = event => {
+        if (event.isComposing || event.key !== "Enter") return;
+        event.preventDefault();
+        el.focus({ preventScroll: true });
+        apply();
+      };
+    } else {
+      appendPickerActions(actions, () => { hide(); el.focus(); }, button(t("confirm"), apply, "primary"));
+    }
+    start(data);
+    if (!input) list.querySelector('[aria-pressed="true"]')?.focus();
+  }
+  await initialize();
+}
+
+const requests = $("requests");
+const quickFind = $("quick-find");
+const onlyMatches = node("button", "text-action");
+onlyMatches.type = "button";
+onlyMatches.setAttribute("aria-pressed", "false");
+const finder = quickSearch(requests, quickFind, "[data-request]", row => row.click(), onlyMatches);
+
+// Auto-fill only while the list is visible and no picker owns the current query.
+let scheduled = false, lastPage;
+function schedulePage() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    if (refreshTicket != null || !quickFind.hidden || document.hidden || document.body.hasAttribute("aria-busy") || !requests.clientHeight ||
+        document.querySelector('[aria-expanded="true"]')) return;
+    const next = requests.querySelector("[data-next]:enabled");
+    if (!next || requests.scrollHeight - requests.scrollTop - requests.clientHeight > 3 * next.offsetHeight) return;
+    // Stop on an empty filtered page or a failed request. The explicit button remains available.
+    const cursor = currentList + ":" + requests.childElementCount;
+    if (lastPage === cursor) return;
+    lastPage = cursor;
+    next.click();
+  });
+}
+requests.addEventListener("scroll", schedulePage);
+new ResizeObserver(schedulePage).observe(requests);
+new MutationObserver(schedulePage).observe(document.body, { subtree: true, attributeFilter: ["aria-expanded"] });
+document.addEventListener("visibilitychange", schedulePage);
+document.addEventListener("visibilitychange", scheduleBackground);
+void act("load").then(() => {
+  ready = true;
+  drainCommands();
 });
-void act("load");

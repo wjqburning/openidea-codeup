@@ -1,6 +1,6 @@
 //! Stable comparison identities are independent of grouping and sort order.
 use crate::ResultOf;
-use crate::model::{Change, Mr, Range};
+use crate::model::{Change, Mr, Range, TextPair};
 use std::collections::{BTreeMap, HashSet};
 
 pub struct Entry {
@@ -13,8 +13,11 @@ pub struct Entry {
 pub struct Files {
     pub changes: Vec<Change>,
     pub keys: Vec<String>,
+    pub selected: Option<String>,
     pub collapsed: HashSet<String>,
     pub flat: bool,
+    // Indices are stable within this immutable comparison, even when grouping changes.
+    previews: Vec<(usize, TextPair)>,
 }
 #[derive(Default)]
 struct Directory<'a> {
@@ -65,10 +68,54 @@ impl Files {
         Ok(Self {
             changes,
             keys,
+            selected: None,
             collapsed: HashSet::new(),
             flat: false,
+            previews: Vec::new(),
         })
     }
+
+    pub fn preview(
+        &mut self,
+        index: usize,
+        load: impl FnOnce(&Change) -> ResultOf<TextPair>,
+    ) -> ResultOf<(&Change, &TextPair)> {
+        const MAX_FILES: usize = 8;
+        const MAX_BYTES: usize = 2 * 1024 * 1024;
+        let change = self.changes.get(index).ok_or_else(crate::actions::stale)?;
+        if let Some(pos) = self.previews.iter().position(|(i, _)| *i == index) {
+            self.previews[pos..].rotate_left(1);
+        } else {
+            // A failed fetch must not displace the last usable preview.
+            let text = load(change)?;
+            self.previews.push((index, text));
+            let mut bytes = 0;
+            let keep = self
+                .previews
+                .iter()
+                .rev()
+                .take(MAX_FILES)
+                .take_while(|(_, text)| {
+                    bytes += text.left.as_ref().map_or(0, String::len)
+                        + text.right.as_ref().map_or(0, String::len);
+                    bytes <= MAX_BYTES
+                })
+                .count()
+                .max(1);
+            self.previews.drain(..self.previews.len() - keep);
+        }
+        Ok((change, self.active_preview(index)?))
+    }
+
+    // A line action must still refer to the last preview, even on a cache hit.
+    pub fn active_preview(&self, index: usize) -> ResultOf<&TextPair> {
+        self.previews
+            .last()
+            .filter(|(i, _)| *i == index)
+            .map(|(_, text)| text)
+            .ok_or_else(crate::actions::stale)
+    }
+
     pub fn rows(&self) -> Vec<Entry> {
         let mut root = Directory::default();
         for (i, c) in self.changes.iter().enumerate() {
@@ -86,11 +133,14 @@ impl Files {
         root.append("", None, &mut rows, &self.keys);
         rows
     }
+    pub fn select_file(&mut self, key: &str) -> Option<usize> {
+        let i = self.keys.iter().position(|k| k == key)?;
+        self.selected = Some(self.keys[i].clone());
+        Some(i)
+    }
     pub fn locate(&mut self, key: &str) -> ResultOf<()> {
         let i = self
-            .keys
-            .iter()
-            .position(|k| k == key)
+            .select_file(key)
             .ok_or("Comparison no longer available")?;
         let name = self.changes[i].name();
         for (j, _) in name.match_indices('/') {

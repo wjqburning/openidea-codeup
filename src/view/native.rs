@@ -1,97 +1,49 @@
-//! Adapter from the editor's revision-bound comparison to OpenIDEA API 1.24.
-use super::{NATIVE, Navigation, detail, inbox};
-use crate::{Codeup, ResultOf, creation, tr};
-use openidea_plugin::{change_review::*, host};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+//! Each embedded file tree is bound to one editor revision.
+use super::{Navigation, detail};
+use crate::{Codeup, ResultOf, creation};
+use openidea_plugin::change_review::*;
 
 openidea_plugin::change_review::export!(Codeup with_types_in openidea_plugin::change_review);
 
-thread_local! {
-    static WINDOWS: RefCell<HashMap<String, inbox::InboxLink>> = RefCell::default();
-}
-
-pub struct Mounted(String);
-
-impl Drop for Mounted {
-    fn drop(&mut self) {
-        WINDOWS.with(|windows| windows.borrow_mut().remove(&self.0));
-    }
-}
-
-// The host routes post_view_message to the invoking window. Neither a project
-// root nor an MR number uniquely identifies a window with a split workspace.
-pub(super) fn bind(token: &str, state: &inbox::InboxState) -> Result<(), openidea_plugin::Error> {
-    WINDOWS.with(|windows| {
-        let mut windows = windows.borrow_mut();
-        let link = windows
-            .get_mut(token)
-            .ok_or(openidea_plugin::Error::Stale)?;
-        if let Some(previous) = link.upgrade() {
-            if !Rc::ptr_eq(&previous, state) {
-                return Err(openidea_plugin::Error::Stale);
-            }
-        } else {
-            *link = Rc::downgrade(state);
-            host::refresh_view(NATIVE);
-        }
-        Ok(())
-    })
+pub struct Mounted {
+    source: super::Target,
+    // The host can auto-preview a file without sending a selection event.
+    preview: std::cell::RefCell<Option<String>>,
 }
 
 impl Guest for Codeup {
     type ReviewView = Mounted;
+
     fn open(view: String, _: &Invocation) -> Result<Option<ReviewView>, Error> {
-        if view != NATIVE {
-            return Ok(None);
-        }
-        let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|e| Error::Failed(e.to_string()))?;
-        let token = format!("{:032x}", u128::from_le_bytes(bytes));
-        WINDOWS.with(|windows| {
-            windows
-                .borrow_mut()
-                .insert(token.clone(), Default::default())
-        });
-        Ok(Some(ReviewView::new(Mounted(token))))
+        Ok(super::Target::from_tab(&view).map(|target| {
+            ReviewView::new(Mounted {
+                source: target,
+                preview: Default::default(),
+            })
+        }))
     }
-}
-
-impl Mounted {
-    fn inbox(&self) -> Option<inbox::InboxState> {
-        WINDOWS.with(|w| w.borrow().get(&self.0)?.upgrade())
-    }
-
-    fn active(&self) -> Result<super::Target, Error> {
-        self.inbox()
-            .and_then(|state| state.borrow().as_ref().ok()?.as_ref()?.active.clone())
-            .ok_or(Error::Stale)
-    }
-}
-
-pub(super) enum DiscussionEvent {
-    Select(String),
-    Button(String),
 }
 
 impl super::Target {
-    fn discussion(&self, event: DiscussionEvent) -> Result<(), Error> {
+    // A refreshed MR must not reopen a Diff with an expired discussion.
+    fn comparison_prefix(&self) -> Option<String> {
         match self {
-            Self::Draft(_, _) => Ok(()),
-            Self::Detail(key, rev) => detail::discussion_event(key, *rev, event)
-                .ok_or(Error::Stale)?
-                .map_err(Error::Failed),
+            Self::Draft(..) => Some(String::new()),
+            Self::Detail(key, rev) => detail::comparison_prefix(key, *rev),
         }
     }
 
-    fn model(&self) -> Option<super::Review> {
-        match self {
+    fn model(&self) -> Option<(super::Review, String)> {
+        let prefix = self.comparison_prefix()?;
+        let model = match self {
             Self::Draft(key, rev) => creation::with_draft(key, *rev, |draft| draft.model()),
-            Self::Detail(key, rev) => detail::with_review(key, *rev, |review, _| {
+            Self::Detail(key, rev) => detail::with_review(key, *rev, |review, api| {
                 let mut model = super::Review::default();
-                review.render(&mut model);
+                review.render(api, &mut model);
                 model
             }),
-        }
+        }?;
+        Some((model, prefix))
     }
 
     fn navigate(&self, event: Navigation) -> Result<(), Error> {
@@ -153,11 +105,11 @@ fn item(t: super::TreeItem) -> TreeItem {
     }
 }
 
-fn row(r: super::Row) -> Row {
+fn row(r: super::Row, prefix: &str) -> Row {
     match r {
         super::Row::Group(t) => Row::Group(item(t)),
         super::Row::File(f) => Row::File(File {
-            comparison_key: f.item.key.clone(),
+            comparison_key: format!("{prefix}{}", f.item.key),
             item: item(f.item),
             file_name: f.path,
             status: f.status.as_str().into(),
@@ -167,51 +119,20 @@ fn row(r: super::Row) -> Row {
 
 impl GuestReviewView for Mounted {
     fn render(&self, _: &Invocation) -> Result<Review, Error> {
-        if self.inbox().is_none() {
-            host::post_view_message(
-                inbox::VIEW,
-                &serde_json::json!({"event":"reviewMounted","key":self.0}).to_string(),
-            )
-            .map_err(|e| Error::Failed(e.to_string()))?;
-        }
-        let model = self
-            .active()
-            .ok()
-            .and_then(|a| a.model())
-            .unwrap_or_else(|| super::Review {
-                rows: vec![super::group(
-                    "empty",
-                    tr(
-                        "Choose Native review in a Files tab",
-                        "请在文件改动中选择「原生评审」",
-                    ),
-                    None,
-                    None,
-                )],
-                ..Default::default()
-            });
-        let mut toolbar = vec![Button {
-            id: "inbox".into(),
-            label: tr("Back to merge requests", "返回列表").into(),
-            icon: Some("arrow-left".into()),
-            enabled: true,
-        }];
-        // Line comments require explicit left/right coordinates from the inline viewer.
-        toolbar.extend(
-            model
+        let (model, prefix) = self.source.model().ok_or(Error::Stale)?;
+        Ok(Review {
+            rows: model.rows.into_iter().map(|r| row(r, &prefix)).collect(),
+            toolbar: model
                 .toolbar
                 .into_iter()
-                .filter(|b| b.id != "add-line-comment")
-                .map(|b| Button {
-                    id: b.id,
-                    label: b.label,
-                    icon: b.icon,
-                    enabled: b.enabled,
-                }),
-        );
-        Ok(Review {
-            rows: model.rows.into_iter().map(row).collect(),
-            toolbar,
+                .filter(|button| button.id == super::ADD_LINE)
+                .map(|button| Button {
+                    id: button.id,
+                    label: button.label,
+                    icon: button.icon,
+                    enabled: button.enabled,
+                })
+                .collect(),
             status: model.status,
             grouping: if model.flat { "flat" } else { "directory" }.into(),
         })
@@ -220,18 +141,48 @@ impl GuestReviewView for Mounted {
     fn handle(&self, event: Event, _: &Invocation) -> Result<(), Error> {
         let navigation = match event {
             Event::Other(_) => return Ok(()),
-            Event::Tree(ViewEvent::Select(row)) => {
-                return self.active()?.discussion(DiscussionEvent::Select(row));
+            Event::Tree(ViewEvent::Button(id)) if id == super::ADD_LINE => {
+                let super::Target::Detail(tab, rev) = &self.source else {
+                    return Err(Error::Stale);
+                };
+                let preview = self.preview.borrow();
+                let row = preview.as_deref().ok_or_else(|| {
+                    Error::Failed(
+                        crate::tr(
+                            "Preview a file before adding a comment.",
+                            "请先预览需要评论的文件。",
+                        )
+                        .into(),
+                    )
+                })?;
+                return detail::comment_preview(tab, *rev, row)
+                    .ok_or(Error::Stale)?
+                    .map_err(Error::Failed);
             }
-            Event::Tree(ViewEvent::Button(id)) if id == "inbox" => {
-                return host::reveal_view(inbox::VIEW).map_err(|e| Error::Failed(e.to_string()));
-            }
-            Event::Tree(ViewEvent::Button(id)) => {
-                return self.active()?.discussion(DiscussionEvent::Button(id));
+            Event::Tree(ViewEvent::Select(key)) => {
+                self.preview.take();
+                if let super::Target::Detail(tab, rev) = &self.source {
+                    detail::with_review(tab, *rev, |review, api| {
+                        if matches!(review.mode, super::Mode::Files)
+                            && let Some(files) = &mut review.files
+                        {
+                            // Directory selection must not replace the last draft target.
+                            if files.selected.as_ref()!=Some(&key) && files.select_file(&key).is_some() {
+                                review.save_selection(api).unwrap_or_else(detail::reading::warn);
+                                let event=serde_json::json!({"event":"selectedFile","revision":rev,"key":key});
+                                if let Err(e)=openidea_plugin::host::post_tab_message(detail::TAB,tab,&event.to_string()) {
+                                    openidea_plugin::host::log(openidea_plugin::LogLevel::Warn,&e.to_string());
+                                }
+                            }
+                        }
+                    })
+                    .ok_or(Error::Stale)?;
+                }
+                return Ok(());
             }
             Event::Tree(ViewEvent::Activate(key)) => {
-                let target = self.active()?;
-                if let super::Target::Detail(tab, rev) = &target
+                let target = &self.source;
+                if let super::Target::Detail(tab, rev) = target
                     && detail::open_review(tab, *rev, &key)
                         .ok_or(Error::Stale)?
                         .map_err(Error::Failed)?
@@ -241,8 +192,11 @@ impl GuestReviewView for Mounted {
                 let (diff, path) = target.diff(&key)?.map_err(Error::Failed)?;
                 return open_diff(
                     &Target {
-                        row_key: key.clone(),
-                        comparison_key: key,
+                        comparison_key: format!(
+                            "{}{key}",
+                            target.comparison_prefix().ok_or(Error::Stale)?
+                        ),
+                        row_key: key,
                     },
                     &diff,
                     Some(&path),
@@ -254,17 +208,27 @@ impl GuestReviewView for Mounted {
             Event::ExpandAll => Navigation::ExpandAll,
             Event::CollapseAll => Navigation::CollapseAll,
             Event::SetGrouping(g) => Navigation::SetGrouping(g == "flat"),
-            Event::Locate(k) => Navigation::Locate(k),
+            Event::Locate(key) => {
+                let prefix = self.source.comparison_prefix().ok_or(Error::Stale)?;
+                Navigation::Locate(key.strip_prefix(&prefix).ok_or(Error::Stale)?.to_owned())
+            }
         };
-        self.active()?.navigate(navigation)
+        self.preview.take();
+        self.source.navigate(navigation)
     }
 
     fn read_preview(&self, target: Target, _: &Invocation) -> Result<Preview, Error> {
-        if target.row_key != target.comparison_key {
+        self.preview.take();
+        let source = &self.source;
+        let prefix = source.comparison_prefix().ok_or(Error::Stale)?;
+        if target.comparison_key.strip_prefix(&prefix) != Some(target.row_key.as_str()) {
             return Err(Error::Stale);
         }
-        let body = match self.active()?.diff(&target.row_key)? {
-            Ok((diff, _)) => PreviewBody::Diff(diff),
+        let body = match source.diff(&target.row_key)? {
+            Ok((diff, _)) => {
+                self.preview.replace(Some(target.row_key.clone()));
+                PreviewBody::Diff(diff)
+            }
             Err(message) => PreviewBody::Message(message),
         };
         Ok(Preview { target, body })

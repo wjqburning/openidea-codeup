@@ -1,17 +1,32 @@
 //! Tool windows own the inbox. Each editor tab owns its comparison and preview.
 mod comparison;
 mod detail;
-pub(crate) use detail::diff_action;
+pub(crate) use detail::{diff_action, end_task};
 pub(crate) mod inbox;
 #[cfg(target_arch = "wasm32")]
 mod native;
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Target {
     Detail(String, u32),
     Draft(String, u32),
 }
-pub(crate) const NATIVE: &str = "changes";
+impl Target {
+    pub(crate) fn from_tab(view: &str) -> Option<Self> {
+        let mut fields = view.strip_prefix("tab:")?.splitn(3, ':');
+        let tab = fields.next()?;
+        let revision = fields.next()?.parse::<u32>().ok()?;
+        let key = fields.next()?;
+        if revision == 0 || key.is_empty() {
+            return None;
+        }
+        match tab {
+            detail::TAB => Some(Self::Detail(key.into(), revision)),
+            creation::TAB => Some(Self::Draft(key.into(), revision)),
+            _ => None,
+        }
+    }
+}
 use crate::{
     Codeup, ResultOf,
     api::{Api, CommentAnchor, Publication},
@@ -27,12 +42,22 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default, Serialize)]
-struct Review {
+pub(crate) struct Review {
     rows: Vec<Row>,
     #[serde(skip_serializing_if = "String::is_empty")]
     search: String,
+    #[serde(rename = "listId", skip_serializing_if = "Option::is_none")]
+    list_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<inbox::Resume>,
+    #[serde(rename = "countTicket", skip_serializing_if = "Option::is_none")]
+    count_ticket: Option<u32>,
+    #[serde(rename = "refreshTicket", skip_serializing_if = "Option::is_none")]
+    refresh_ticket: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    states: Vec<crate::filters::StateTab>,
     toolbar: Vec<Button>,
     status: Option<String>,
     flat: bool,
@@ -71,13 +96,35 @@ struct File {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ReviewCommand {
     Tree,
-    Native,
-    Preview { key: String },
-    Open { key: String },
-    Select { key: String },
-    Line { target: LineComment },
-    Button { id: String, key: Option<String> },
-    Navigate { event: Navigation },
+    Preview {
+        key: String,
+    },
+    Open {
+        key: String,
+    },
+    Select {
+        key: String,
+    },
+    LineOptions {
+        key: String,
+        number: u32,
+    },
+    Line {
+        target: LineComment,
+        publication: Publication,
+        content: String,
+    },
+    Reply {
+        key: String,
+        content: String,
+    },
+    Button {
+        id: String,
+        key: Option<String>,
+    },
+    Navigate {
+        event: Navigation,
+    },
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", content = "key", rename_all = "camelCase")]
@@ -100,8 +147,7 @@ struct ReviewState {
     mr: Mr,
     patches: Vec<Patch>,
     pair: Pair,
-    files: Files,
-    cache: Option<(String, TextPair)>,
+    files: Option<Files>,
     selected_thread: Option<String>,
 }
 
@@ -122,7 +168,7 @@ impl openidea_plugin::views::Views for Codeup {
     ) -> Result<(), openidea_plugin::Error> {
         match view {
             inbox::VIEW => inbox::handle(event, ctx),
-            detail::TAB => detail::handle(event),
+            detail::TAB => detail::handle(event, ctx),
             creation::TAB => creation::handle(event, ctx),
             _ => Ok(()),
         }
@@ -158,32 +204,56 @@ fn mr_key(m: &Mr) -> String {
 impl ReviewState {
     fn new(api: &Api, m: &Mr) -> ResultOf<Self> {
         let _task = api.task(tr("Load merge request details", "加载合并请求详情"));
-        Self::from_detail(api, api.detail(m)?)
+        let mut mr = api.detail(m)?;
+        if mr.state().is_none() {
+            mr.status = m.state().map(str::to_owned);
+        }
+        if mr.labels.is_none() {
+            mr.labels.clone_from(&m.labels);
+        }
+        Self::load_versions(api, mr)
     }
 
-    fn from_detail(api: &Api, mr: Mr) -> ResultOf<Self> {
+    fn load_versions(api: &Api, mr: Mr) -> ResultOf<Self> {
         let patches = api.patches(&mr)?;
+        let review = Self::from_snapshot(mr, patches)?;
+        api.remember_review(&review.mr, Some(&review.patches));
+        Ok(review)
+    }
+
+    fn from_snapshot(mr: Mr, patches: Vec<Patch>) -> ResultOf<Self> {
         let pair = Pair::latest(&patches)?;
-        let files = Files::new(&api.org, &mr, pair.range(), api.tree(&mr, &pair)?)?;
         Ok(Self {
             mode: Mode::Files,
             mr,
             patches,
             pair,
-            files,
-            cache: None,
+            files: None,
             selected_thread: None,
         })
     }
-    fn render(&self, r: &mut Review) {
+    fn load_tree(&mut self, api: &Api) -> ResultOf<()> {
+        if self.files.is_none() {
+            let _task = api.task(tr("Load changed files", "加载文件改动"));
+            self.files = Some(self.fetch_files(api, &self.pair)?);
+        }
+        Ok(())
+    }
+    fn fetch_files(&self, api: &Api, pair: &Pair) -> ResultOf<Files> {
+        let mut files = Files::new(&api.org, &self.mr, pair.range(), api.tree(&self.mr, pair)?)?;
+        files.flat = self.files.as_ref().is_some_and(|f| f.flat);
+        Ok(files)
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn native_ready(&self) -> bool {
+        !matches!(self.mode, Mode::Comments(_)) && self.current_files().is_some()
+    }
+    fn render(&self, api: &Api, r: &mut Review) {
         let files = self.current_files();
-        r.flat = files.flat;
-        if !cfg!(feature = "preview")
-            && matches!(self.mode, Mode::Files)
-            && self.pair.range().review_bases.is_some()
-        {
+        r.flat = files.is_some_and(|f| f.flat);
+        if files.is_some() && matches!(self.mode, Mode::Files) && self.writable(api) {
             r.toolbar.push(button(
-                "add-line-comment",
+                ADD_LINE,
                 tr("Add line comment", "添加行内评论"),
                 Some("review-comment"),
             ));
@@ -227,6 +297,8 @@ impl ReviewState {
                 Some("commit"),
             ));
         }
+        let Some(files) = files else { return };
+        r.selected = files.selected.clone();
         render_files(r, files);
         let (left, right) = self.labels();
         r.status = Some(format!(
@@ -235,11 +307,11 @@ impl ReviewState {
             tr("files", "个文件")
         ));
     }
-    fn current_files(&self) -> &Files {
+    fn current_files(&self) -> Option<&Files> {
         if let Mode::Commit(_, files) = &self.mode {
-            files
+            Some(files)
         } else {
-            &self.files
+            self.files.as_ref()
         }
     }
     fn labels(&self) -> (String, String) {
@@ -261,7 +333,7 @@ impl ReviewState {
             let (_, thread) = d.thread(key)?;
             thread.file
         } else {
-            self.current_files().keys.iter().position(|k| k == key)
+            self.current_files()?.keys.iter().position(|k| k == key)
         }
     }
     fn navigate(&mut self, event: Navigation) -> ResultOf<()> {
@@ -283,26 +355,27 @@ impl ReviewState {
                     let (g, _) = d.thread(&k).ok_or("Outdated comment")?;
                     d.collapsed.remove(&format!("discussion:{g}"));
                 }
-                Navigation::SetGrouping(g) => self.files.flat = g,
+                Navigation::SetGrouping(g) => {
+                    if let Some(files) = &mut self.files {
+                        files.flat = g;
+                    }
+                }
             }
             return Ok(());
         }
         let files = if let Mode::Commit(_, f) = &mut self.mode {
             f
         } else {
-            &mut self.files
+            self.files.as_mut().ok_or_else(crate::actions::stale)?
         };
         file_event(files, event)
     }
     fn compare(&mut self, api: &Api, left: &str, right: &str) -> ResultOf<()> {
         let pair = Pair::select(&self.patches, left, right)?;
         let _task = api.task(tr("Compare merge request versions", "对比合并请求版本"));
-        let mut files = Files::new(&api.org, &self.mr, pair.range(), api.tree(&self.mr, &pair)?)?;
-        files.flat = self.files.flat;
+        self.files = Some(self.fetch_files(api, &pair)?);
         self.pair = pair;
-        self.files = files;
         self.mode = Mode::Files;
-        self.cache = None;
         Ok(())
     }
     fn commit(&mut self, api: &Api, c: Commit) -> ResultOf<()> {
@@ -313,21 +386,18 @@ impl ReviewState {
             range,
             api.exact_changes(&self.mr, range)?,
         )?;
-        files.flat = self.files.flat;
+        files.flat = self.files.as_ref().is_some_and(|f| f.flat);
         self.mode = Mode::Commit(c, files);
-        self.cache = None;
         Ok(())
     }
-    fn load_discussion(&mut self, api: &Api, unresolved: bool) -> ResultOf<()> {
-        let comments = api.comments(&self.mr, unresolved)?;
+    fn set_discussion(&mut self, comments: Vec<Comment>, unresolved: bool) {
         self.selected_thread = None;
         self.mode = Mode::Comments(Discussion::new(
             comments,
             unresolved,
-            &self.files,
+            self.files.as_ref(),
             &self.pair,
         ));
-        Ok(())
     }
 
     fn open_transcript(&self, api: &Api) -> ResultOf<()> {
@@ -411,19 +481,7 @@ fn file_event(files: &mut Files, event: Navigation) -> ResultOf<()> {
 }
 
 impl creation::DraftReview {
-    pub(crate) fn run(&mut self, command: ReviewCommand) -> ResultOf<Value> {
-        use ReviewCommand::*;
-        match command {
-            Preview { key } => return Ok(self.comparison(&key)?.preview()),
-            Open { key } => return self.comparison(&key)?.open(),
-            Navigate { event } => file_event(&mut self.files, event)?,
-            Tree => {}
-            _ => return Err("Unavailable in a draft comparison".into()),
-        }
-        Ok(json!(self.model()))
-    }
-
-    fn model(&self) -> Review {
+    pub(crate) fn model(&self) -> Review {
         let mut review = Review {
             flat: self.files.flat,
             status: Some(self.status.clone()),
@@ -448,18 +506,31 @@ impl ReviewState {
                 d.thread(&key).ok_or("Outdated comment")?;
                 self.selected_thread = Some(key);
             }
-            Line { target } if !api.demo() => wrote = self.line_comment(api, target)?,
-            Button { id, .. } if id == "transcript" => self.open_transcript(api)?,
-            Button { id, key } if id == "open-line" && key == self.selected_thread => {
-                self.open_comment_line(api)?;
+            Line {
+                target,
+                publication,
+                content,
+            } if !api.demo() => wrote = self.line_comment(api, target, publication, &content)?,
+            Reply { key, content }
+                if !api.demo() && self.selected_thread.as_ref() == Some(&key) =>
+            {
+                let anchor = self
+                    .selected_comment()
+                    .ok_or_else(crate::actions::stale)?
+                    .reply_anchor()?;
+                api.post_comment(&self.mr, anchor, &content, Publication::Publish)?;
+                self.refresh_discussion(api, tr("Reply published", "回复已发布"));
+                wrote = true;
             }
+            Button { id, .. } if id == "transcript" => self.open_transcript(api)?,
             Button { id, key }
                 if !api.demo()
                     && key.is_some()
                     && key == self.selected_thread
-                    && matches!(id.as_str(), "reply" | "resolve" | "reopen") =>
+                    && matches!(id.as_str(), "resolve" | "reopen") =>
             {
-                wrote = self.discuss(api, &id)?;
+                self.set_resolved(api, id == "resolve")?;
+                wrote = true;
             }
             _ => return Err("Action unavailable".into()),
         }
@@ -469,12 +540,15 @@ impl ReviewState {
     fn run(&mut self, api: &Api, command: ReviewCommand) -> ResultOf<(Value, bool)> {
         use ReviewCommand::*;
         let wrote = match command {
+            LineOptions { key, number } => {
+                return Ok((self.comment_preview(api, &key, number)?, false));
+            }
             Preview { key } => return Ok((self.comparison(api, &key)?.preview(), false)),
             Open { key } => return Ok((self.comparison(api, &key)?.open()?, false)),
             command => self.apply(api, command)?,
         };
         let mut review = Review::default();
-        self.render(&mut review);
+        self.render(api, &mut review);
         let mut data = json!(review);
         if let Mode::Comments(d) = &self.mode {
             data["discussion"] = json!(true);
@@ -482,16 +556,14 @@ impl ReviewState {
                 && let Some((_, thread)) = d.thread(key)
             {
                 let comment = &d.comments[thread.index];
-                data["line"] = json!(comment.line_number);
-                data["side"] = json!(if comment
-                    .patch
-                    .as_ref()
-                    .is_some_and(|p| p.patch_set_biz_id == self.pair.left.patch_set_biz_id)
-                {
-                    "left"
-                } else {
-                    "right"
-                });
+                if let Some((_, side, line)) = self.selected_position() {
+                    data["line"] = json!(line + 1);
+                    data["side"] = json!(if side == openidea_plugin::ReviewSide::Left {
+                        "left"
+                    } else {
+                        "right"
+                    });
+                }
                 data["transcript"] = json!(crate::report::comments(std::slice::from_ref(comment)));
             }
         }
@@ -499,7 +571,7 @@ impl ReviewState {
     }
 }
 
-fn render_discussion(r: &mut Review, d: &Discussion, files: &Files) {
+fn render_discussion(r: &mut Review, d: &Discussion, files: Option<&Files>) {
     let title = if d.unresolved {
         tr("Unresolved comments", "未解决的评论")
     } else {
@@ -536,14 +608,20 @@ fn render_discussion(r: &mut Review, d: &Discussion, files: &Files) {
                 continue;
             }
             let c = &d.comments[thread.index];
-            let line = c.line_number.map(|n| format!("L{n}  ")).unwrap_or_default();
+            let line = thread.line.map(|n| format!("L{n}  ")).unwrap_or_default();
             let state = match c.resolved {
                 Some(true) => tr("Resolved", "已解决"),
                 Some(false) => tr("Open", "未解决"),
                 None => "",
             };
             let mut text = format!("{line}{}  {state}  {}", c.author.name, c.plain_text());
-            if path.is_some() && thread.file.is_none() {
+            if c.out_dated == Some(true) {
+                text = format!("{} · {text}", tr("Outdated", "已过期"));
+            }
+            if thread.relocated && thread.file.is_some() {
+                text = format!("{} · {text}", tr("Relocated", "已重新定位"));
+            }
+            if files.is_some() && path.is_some() && thread.file.is_none() {
                 let version = c
                     .patch
                     .as_ref()
@@ -572,19 +650,22 @@ fn render_discussion(r: &mut Review, d: &Discussion, files: &Files) {
                 expandable: false,
                 expanded: false,
             };
-            r.rows.push(if let Some(idx) = thread.file {
-                let change = &files.changes[idx];
-                Row::File(File {
-                    item,
-                    path: change.name().to_owned(),
-                    status: change.status(),
-                })
-            } else {
-                Row::Group(item)
-            });
+            r.rows
+                .push(if let (Some(files), Some(idx)) = (files, thread.file) {
+                    let change = &files.changes[idx];
+                    Row::File(File {
+                        item,
+                        path: change.name().to_owned(),
+                        status: change.status(),
+                    })
+                } else {
+                    Row::Group(item)
+                });
         }
     }
 }
+
+const ADD_LINE: &str = "add-line-comment";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -604,9 +685,15 @@ impl ReviewState {
             .map(|n| n.saturating_add(1));
     }
 
-    fn line_comment(&mut self, api: &Api, event: LineComment) -> ResultOf<bool> {
+    fn line_comment(
+        &mut self,
+        api: &Api,
+        event: LineComment,
+        publication: Publication,
+        content: &str,
+    ) -> ResultOf<bool> {
         if !matches!(self.mode, Mode::Files)
-            || self.pair.range().review_bases.is_none()
+            || !self.writable(api)
             || event.row_key != event.comparison_key
         {
             return Err(tr(
@@ -618,46 +705,25 @@ impl ReviewState {
         let index = self
             .index(&event.row_key)
             .ok_or_else(crate::actions::stale)?;
-        self.comparison_at(api, index)?;
         let anchor = self.line_anchor(index, event.side, event.line)?;
-        let (path, line, ..) = anchor.file.ok_or("Missing review file path")?;
-        let publish = tr("Publish line comment", "发布行内评论");
-        let draft = tr("Save line comment as draft", "将行内评论保存为草稿");
-        let options = [
-            openidea_plugin::PickItem::new("publish", publish),
-            openidea_plugin::PickItem::new("draft", draft),
-        ];
-        let (publication, title) = match host::pick(tr("Line comment", "行内评论"), &options)
-            .map_err(|e| e.to_string())?
-            .as_deref()
-        {
-            Some("publish") => (Publication::Publish, publish),
-            Some("draft") => (Publication::Draft, draft),
-            _ => return Ok(false),
-        };
-        let prompt = format!("{title} · !{} · {path}:{line}", self.mr.local_id);
-        if let Some(content) = host::input_multiline(&prompt, None).map_err(|e| e.to_string())? {
-            api.post_comment(&self.mr, anchor, &content, publication)?;
-            if publication == Publication::Draft {
-                host::notify(
-                    NotificationLevel::Info,
-                    "Codeup",
-                    tr(
-                        "Draft saved. Select it when reviewing.",
-                        "草稿已保存，可在评审时勾选提交。",
-                    ),
-                );
-                return Ok(false);
-            }
-            self.record_comment();
-            host::notify(
-                NotificationLevel::Info,
-                "Codeup",
-                tr("Comment published", "评论已发布"),
-            );
-            return Ok(true);
+        let live = crate::actions::current_request(api, &self.mr)?;
+        if !live.active() {
+            return Err(crate::actions::stale());
         }
-        Ok(false)
+        crate::actions::require_latest(api, &live, &self.pair)?;
+        api.post_comment(&self.mr, anchor, content, publication)?;
+        let published = publication == Publication::Publish;
+        let message = if published {
+            self.record_comment();
+            tr("Comment published", "评论已发布")
+        } else {
+            tr(
+                "Draft saved. Select it when reviewing.",
+                "草稿已保存，可在评审时勾选提交。",
+            )
+        };
+        host::notify(NotificationLevel::Info, "Codeup", message);
+        Ok(published)
     }
 
     fn selected_comment(&self) -> Option<&Comment> {
@@ -689,49 +755,53 @@ impl ReviewState {
         }
     }
 
-    fn discuss(&mut self, api: &Api, action: &str) -> ResultOf<bool> {
-        let Some(comment) = self.selected_comment() else {
-            return Err(tr("Select a discussion first", "请先选择一条讨论").into());
+    fn set_resolved(&mut self, api: &Api, resolved: bool) -> ResultOf<()> {
+        let comment = self.selected_comment().ok_or_else(crate::actions::stale)?;
+        if comment.resolved != Some(!resolved) {
+            return Err(crate::actions::stale());
+        }
+        api.edit_comment(
+            &self.mr,
+            &comment.key().ok_or_else(crate::actions::stale)?,
+            false,
+            &crate::api::CommentEdit::Resolve { resolved },
+        )?;
+        let message = if resolved {
+            tr("Discussion resolved", "讨论已解决")
+        } else {
+            tr("Discussion reopened", "讨论已重新打开")
         };
-        let message = match action {
-            "resolve" | "reopen" => {
-                let resolved = action == "resolve";
-                if comment.resolved != Some(!resolved) {
-                    return Err(crate::actions::stale());
-                }
-                api.edit_comment(
-                    &self.mr,
-                    &comment.key().ok_or_else(crate::actions::stale)?,
-                    false,
-                    &crate::api::CommentEdit::Resolve { resolved },
-                )?;
-                if resolved {
-                    tr("Discussion resolved", "讨论已解决")
-                } else {
-                    tr("Discussion reopened", "讨论已重新打开")
-                }
-            }
-            "reply" => {
-                let anchor = comment.reply_anchor()?;
-                let Some(content) = host::input_multiline(tr("Publish reply", "发布回复"), None)
-                    .map_err(|e| e.to_string())?
-                else {
-                    return Ok(false);
-                };
-                api.post_comment(&self.mr, anchor, &content, Publication::Publish)?;
-                tr("Reply published", "回复已发布")
-            }
-            _ => return Err(crate::actions::stale()),
+        self.refresh_discussion(api, message);
+        Ok(())
+    }
+
+    fn replace_discussion(&mut self, mut comments: Vec<Comment>) {
+        let Mode::Comments(previous) = &mut self.mode else {
+            unreachable!()
         };
+        if previous.unresolved {
+            comments.retain(|c| c.resolved != Some(true));
+        }
+        let mut next = Discussion::new(
+            comments,
+            previous.unresolved,
+            self.files.as_ref(),
+            &self.pair,
+        );
+        self.selected_thread = next.restore_selection(previous, self.selected_thread.as_deref());
+        *previous = next;
+    }
+
+    fn refresh_discussion(&mut self, api: &Api, message: &str) {
         self.refresh_counts(api);
-        self.selected_thread = None;
-        let Mode::Comments(d) = &mut self.mode else {
+        let Mode::Comments(d) = &self.mode else {
             unreachable!()
         };
         if let Ok(comments) = api.comments(&self.mr, d.unresolved) {
-            *d = Discussion::new(comments, d.unresolved, &self.files, &self.pair);
+            self.replace_discussion(comments);
             host::notify(NotificationLevel::Info, "Codeup", message);
         } else {
+            self.selected_thread = None;
             self.mode = Mode::Files;
             host::notify(
                 NotificationLevel::Warning,
@@ -745,7 +815,6 @@ impl ReviewState {
                 ),
             );
         }
-        Ok(true)
     }
 }
 

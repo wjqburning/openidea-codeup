@@ -17,7 +17,10 @@ fn native_review_round_trip_checks_the_file_revision_and_thread_before_writing()
         assert!(reply.get("error").is_none(), "{reply}");
         reply["data"].clone()
     };
-    let load = || send(json!({"id":4,"action":"load","revision":0}));
+    let load = || {
+        let data = send(json!({"id":4,"action":"load","revision":0}));
+        send(json!({"id":5,"action":"fileTree","revision":data["revision"]}));
+    };
     load();
     let review = |command| send(json!({"id":5,"action":"review","revision":1,"command":command}));
     let tree = review(json!({"kind":"tree"}));

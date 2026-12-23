@@ -10,12 +10,16 @@
   <script defer src="expui.js"></script>
   <script defer src="icons.js"></script>
   <script defer src="mr-common.js"></script>
+  <script defer src="list-navigation.js"></script>
+  <script defer src="picker-common.js"></script>
   <script defer src="review.js"></script>
   <script defer src="creation-pickers.js"></script>
   <script defer src="comparison-preview.js"></script>
   <script defer src="mr-actions.js"></script>
+  <script defer src="review-compose.js"></script>
   <script defer src="mr-activity.js"></script>
   <script defer src="mr-items.js"></script>
+  <script defer src="mr-reading.js"></script>
   <script defer src="mr-detail.js"></script>
 </head>
 <body>
@@ -25,6 +29,7 @@
       <h1 id="title"></h1>
       <button id="edit-title" class="icon-button" data-label="editTitle" hidden data-ide-icon="edit"></button>
       <div class="actions">
+        <small role="status" class="muted" id="copy-status"></small>
         <button id="refresh" class="icon-button" data-label="refresh" data-ide-icon="refresh"></button>
         <div class="split" id="review-actions" hidden>
           <button id="approve" class="primary" data-text="approve"></button>
@@ -38,6 +43,10 @@
           <button id="more" class="icon-button" data-label="more" aria-controls="more-options" aria-expanded="false" data-ide-icon="more-horizontal"></button>
           <div class="action-menu" id="more-options" hidden>
             <button id="web" data-text="web"></button>
+            <button id="copy-link" data-text="copyLink"></button>
+            <button id="copy-source" data-text="copySource"></button>
+            <button id="copy-target" data-text="copyTarget"></button>
+            <button id="delete-source" data-text="deleteSource" hidden></button>
             <button id="lifecycle"></button>
             <button id="download" data-text="download"></button>
             <button id="wip"></button>
@@ -50,11 +59,11 @@
   </header>
   <div id="notice" role="status" hidden></div>
   <nav id="nav" hidden>
-    <div class="tabs">
-      <button data-page="overview"><span data-text="overview"></span></button>
-      <button data-page="files"><span data-text="files"></span><span class="count" id="file-count"></span></button>
-      <button data-page="commits"><span data-text="commits"></span><span class="count" id="commit-count"></span></button>
-      <button data-page="checks"><span data-text="checks"></span></button>
+    <div class="tabs" role="tablist">
+      <button id="tab-overview" role="tab" aria-controls="overview" data-page="overview"><span data-text="overview"></span></button>
+      <button id="tab-files" role="tab" aria-controls="changes" data-page="files"><span data-text="files"></span><span class="count" id="file-count"></span></button>
+      <button id="tab-commits" role="tab" aria-controls="commits" data-page="commits"><span data-text="commits"></span><span class="count" id="commit-count"></span></button>
+      <button id="tab-checks" role="tab" aria-controls="checks" data-page="checks"><span data-text="checks"></span></button>
     </div>
     <div id="discussion-tools">
       <div class="more">
@@ -76,7 +85,7 @@
       <button id="info-toggle" aria-controls="info-side" data-label="info"><span data-text="info"></span><i data-ide-icon="editor-preview"></i></button>
     </div>
   </nav>
-  <main id="overview" class="panel" hidden>
+  <main id="overview" class="panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0" hidden>
     <aside class="paths" id="tree-side">
       <div class="versions" id="versions">
         <div class="version-pair">
@@ -85,7 +94,19 @@
           <button type="button" id="right" data-label="right"></button>
         </div>
       </div>
+      <div id="reading-tools" hidden>
+        <div class="reading-line">
+          <label class="file-query"><i data-ide-icon="search"></i><input type="search" id="file-search" data-label="searchFiles"></label>
+          <button id="file-filter" data-label="filterFiles"></button>
+        </div>
+        <div class="reading-line">
+          <small class="muted" id="read-progress"></small>
+          <button class="link" id="since-review" data-text="sinceReview" hidden></button>
+          <button class="icon-button" id="checkpoint" data-label="checkpoint" data-ide-icon="check" hidden></button>
+        </div>
+      </div>
       <div id="paths"></div>
+      <p class="muted" id="file-empty" hidden></p>
     </aside>
     <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" data-label="tree"></div>
     <section class="feed">
@@ -119,6 +140,14 @@
       <h2 data-text="info"></h2>
       <div class="fact-heading"><h3 data-text="reviewers"></h3><div id="reviewer-picker" hidden></div></div>
       <div id="reviewers"></div>
+      <section id="subscriber-section" hidden>
+        <div class="fact-heading"><h3 data-text="subscribers"></h3>
+          <div id="subscriber-actions" hidden>
+            <button id="subscribe" class="link"></button>
+          </div>
+        </div>
+        <div id="subscribers"></div>
+      </section>
       <div id="ai-section" hidden>
         <h3 data-text="aiReview"></h3>
         <div class="fact-row"><span data-text="assistant"></span><span id="ai-tip"><button id="ai" data-text="requestReview"></button></span></div>
@@ -128,16 +157,23 @@
       <div id="labels" class="chips"></div>
       <button class="link" id="remove-labels" data-text="removeLabels" hidden></button>
       <div class="fact-heading"><h3 data-text="linkedItems"></h3><button id="add-item" class="icon-button" data-label="manageItem" hidden data-ide-icon="plus"></button></div>
-      <div class="work-item-field" hidden></div>
+      <div class="work-item-field"></div>
       <div id="linked"></div>
       <button class="link" id="view-items" data-text="viewItems"></button>
     </aside>
   </main>
-  <section id="commits" class="panel" hidden></section>
-  <section id="checks" class="panel" hidden><div id="report"></div></section>
-  <section id="changes" class="panel" hidden>
+  <div id="file-navigation" hidden>
+    <button id="file-before" class="icon-button" data-label="fileBefore" data-ide-icon="arrow-up"></button>
+    <button id="file-after" class="icon-button" data-label="fileAfter" data-ide-icon="arrow-down"></button>
+    <button id="mark-selected" class="link"></button>
+  </div>
+  <section id="commits" class="panel" role="tabpanel" aria-labelledby="tab-commits" tabindex="0" hidden></section>
+  <section id="checks" class="panel" role="tabpanel" aria-labelledby="tab-checks" tabindex="0" hidden><div id="report"></div></section>
+  <section id="changes" class="panel" role="tabpanel" aria-labelledby="tab-files" tabindex="0" hidden>
     <div id="comparison"></div>
-    <div id="embedded" class="review-pane"></div>
+    <div id="file-error" hidden></div>
+    <div id="embedded" class="native-review"></div>
+    <div id="discussion-pane" class="review-pane" hidden></div>
   </section>
   <dialog id="operation" aria-labelledby="operation-heading">
     <form>

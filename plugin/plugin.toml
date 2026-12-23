@@ -6,7 +6,7 @@ version = "0.3.0"
 categories = ["vcs"]
 license = "Apache-2.0"
 description = "Review Alibaba Cloud Codeup merge requests with embedded diffs and discussion actions."
-engines.openidea = "^1.24"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:*"]
 
@@ -15,14 +15,14 @@ required = ["project.read", "vcs.read", "storage", "secrets", "net:openapi-rdc.a
 optional = ["clipboard", "process:git", "ide.commands", "editor.read"]
 
 [capabilities.reasons]
-"storage" = "Remember the public OAuth client ID, renewal time, list status and work item IDs."
+"storage" = "Remember the public OAuth client ID, renewal time, list status, work item IDs, local MR drafts and review preferences."
 "process:git" = "Check conflicts and fetch missing commits. After confirmation, switch to the source branch and merge the target locally without committing."
 "ide.commands" = "Refresh Git status and open OpenIDEA's native Resolve Conflicts dialog."
 "editor.read" = "Check for unsaved editors before switching branches or merging."
-"clipboard" = "Copy a commit SHA when you click the copy icon."
+"clipboard" = "Copy a commit SHA, MR link, branch name or file path on request."
 "secrets" = "Store sign-in tokens in the system keychain and use them for Codeup requests and automatic renewal."
 "net:openapi-rdc.aliyuncs.com" = "Read and create Codeup merge requests, look up reviewers, and save labels and review actions on request."
-"vcs.read" = "Identify this project's Codeup remote without changing branches."
+"vcs.read" = "Identify the Codeup remote and read the branch selected for a new merge request."
 
 [[contributes.secrets]]
 name = "token"
@@ -40,11 +40,36 @@ label = "Yunxiao automatic renewal"
 description = "Saved by browser sign-in. Clear both browser credentials to sign out."
 
 [contributes.settings]
+group = "tools"
 schema = "settings.schema.json"
+
+[[contributes.menus]]
+menu = "git.branch.context"
+command = "new-mr"
 
 [[contributes.commands]]
 id = "open"
 title = "Codeup: Merge Requests"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "new-mr"
+title = "Codeup: New merge request"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "pending"
+title = "Codeup: Needs my review"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "mine"
+title = "Codeup: Created by me"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "all"
+title = "Codeup: All merge requests"
 category = "Codeup"
 
 [[contributes.views]]
@@ -53,19 +78,15 @@ title = "Codeup"
 icon = "toolwindow-pull-requests"
 location = "left"
 web = "web/inbox.html"
-group = "codeup"
-
-[[contributes.views]]
-id = "changes"
-title = "Native review"
-icon = "branch"
-location = "left"
-group = "codeup"
-review = true
+header = "none"
 
 [[contributes.menus]]
 menu = "tools"
 command = "open"
+
+[[contributes.toolsSubmenus]]
+command = "open"
+commands = ["new-mr", "pending", "mine", "all"]
 
 [[contributes.webTabs]]
 id = "create-mr"
@@ -73,6 +94,7 @@ title = "New merge request"
 icon = "toolwindow-pull-requests"
 web = "web/create-mr.html"
 keepAlive = true
+review = true
 restorable = false
 
 [[contributes.webTabs]]
@@ -81,4 +103,5 @@ title = "Merge request"
 icon = "toolwindow-pull-requests"
 web = "web/mr-detail.html"
 keepAlive = true
+review = true
 restorable = false

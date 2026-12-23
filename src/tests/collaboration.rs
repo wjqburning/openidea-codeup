@@ -190,6 +190,150 @@ fn own_replies_can_be_edited_and_deleted_and_threads_reopened() {
 }
 
 #[test]
+fn merged_and_closed_requests_allow_metadata_but_keep_lifecycle_guards() {
+    for state in ["MERGED", "CLOSED"] {
+        let (host, api) = wire();
+        let mut raw = sample::response("/changeRequests/42", None).unwrap();
+        raw["status"] = json!(state);
+        let mr: Mr = serde_json::from_value(raw.clone()).unwrap();
+        let patches = api.patches(&mr).unwrap();
+        let pair = Pair::latest(&patches).unwrap();
+        let page = crate::detail::overview(&api, &mr, &patches, &pair, None);
+        assert_eq!(page["canEditMetadata"], true);
+        for flag in ["active", "canApprove", "canReject", "canMerge"] {
+            assert_eq!(page[flag], false);
+        }
+
+        let mut choices = crate::creation::Session::new(api.clone());
+        choices.reviewers.insert("lin".into());
+        choices.labels.insert("fix".into());
+        choices.work_items.extend(["item".into(), "linked".into()]);
+        with_current_user(&host, move |req| {
+            if req.method == "GET" {
+                if req.url.ends_with("/changeRequests/42") {
+                    return Ok(response(raw.clone()));
+                }
+                if req.url.contains("/workitems/linked/") {
+                    return Ok(response(json!([{"projectId":"7","businessId":"42",
+                        "category":"codeupMergeRequest","relationRecordId":"link"}])));
+                }
+                assert!(req.url.ends_with("/labels") || req.url.contains("/workitems/item/"));
+                return Ok(response(json!([])));
+            }
+            if req.url.ends_with("/workitems/item/extRelationRecords") {
+                return Ok(response(json!({"id":"new"})));
+            }
+            Ok(response(json!({"result":true})))
+        });
+        let apply = |change: Change| change.apply(&api, &mr, &pair, &choices);
+        assert!(apply(Change::Close).is_err());
+        if state == "MERGED" {
+            assert!(apply(Change::Reopen).is_err());
+        }
+        assert!(
+            apply(Change::Reviewers {
+                ids: vec!["unknown".into()]
+            })
+            .is_err()
+        );
+        assert!(
+            apply(Change::Labels {
+                ids: vec!["unknown".into()]
+            })
+            .is_err()
+        );
+        assert!(
+            apply(Change::UnlinkWorkItem {
+                id: "linked".into(),
+                relation: "wrong".into()
+            })
+            .is_err()
+        );
+        let mut stale = mr.clone();
+        stale.description = Some("previous description".into());
+        let edit = Change::Description {
+            description: "New summary".into(),
+        };
+        assert!(edit.apply(&api, &stale, &pair, &choices).is_err());
+        stale.status = Some("UNDER_REVIEW".into());
+        assert!(
+            Change::Title {
+                title: "Changed".into()
+            }
+            .apply(&api, &stale, &pair, &choices)
+            .is_err()
+        );
+        assert!(host.requests().iter().all(|req| req.method == "GET"));
+
+        apply(Change::Title {
+            title: "Updated".into(),
+        })
+        .unwrap();
+        apply(edit).unwrap();
+        apply(Change::Reviewers {
+            ids: vec!["lin".into()],
+        })
+        .unwrap();
+        apply(Change::Labels {
+            ids: vec!["fix".into()],
+        })
+        .unwrap();
+        apply(Change::WorkItem { id: "item".into() }).unwrap();
+        apply(Change::UnlinkWorkItem {
+            id: "linked".into(),
+            relation: "link".into(),
+        })
+        .unwrap();
+        let writes: Vec<_> = host
+            .requests()
+            .into_iter()
+            .filter(|req| req.method != "GET")
+            .collect();
+        assert_eq!(writes.len(), 6);
+        for (req, expected) in writes.iter().zip([
+            json!({"title":"Updated"}),
+            json!({"description":"New summary"}),
+        ]) {
+            assert_eq!(req.method, "PUT");
+            assert_eq!(
+                serde_json::from_slice::<Value>(req.body.as_deref().unwrap()).unwrap(),
+                expected
+            );
+        }
+        assert!(writes[2].url.ends_with("/person/REVIEWER"));
+        assert!(writes[3].url.ends_with("/labels"));
+        assert_eq!(writes[5].method, "DELETE");
+        if state == "CLOSED" {
+            apply(Change::Reopen).unwrap();
+        }
+    }
+}
+
+#[test]
+fn unknown_request_status_does_not_enable_metadata_edits() {
+    let (host, api) = wire();
+    let mut raw = sample::response("/changeRequests/42", None).unwrap();
+    raw["status"] = json!("UNKNOWN");
+    let mr: Mr = serde_json::from_value(raw.clone()).unwrap();
+    let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    assert!(!mr.can_edit_metadata());
+    with_current_user(&host, move |_| Ok(response(raw.clone())));
+    assert!(
+        Change::Title {
+            title: "Updated".into()
+        }
+        .apply(
+            &api,
+            &mr,
+            &pair,
+            &crate::creation::Session::new(api.clone())
+        )
+        .is_err()
+    );
+    assert!(host.requests().iter().all(|req| req.method == "GET"));
+}
+
+#[test]
 fn unlink_requires_the_same_work_item_repository_and_mr() {
     let (host, api) = wire();
     let mr = api

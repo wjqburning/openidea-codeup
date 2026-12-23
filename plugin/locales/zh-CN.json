@@ -1,5 +1,4 @@
 {
-  "Native review": "原生评审",
   "Codeup: Merge Requests": "Codeup：合并请求",
   "Yunxiao personal access token": "云效个人访问令牌",
   "Organization ID (optional)": "组织 ID（可选）",
@@ -9,7 +8,8 @@
   "Saved by browser sign-in. Clear both browser credentials to sign out.": "浏览器登录后自动保存。退出登录时请清除两项浏览器凭据。",
   "Saved automatically after login. Clear to use a personal token instead.": "登录后自动保存。清除后可改用个人令牌。",
   "Read Codeup and grant permissions for merge request creation and review actions.": "读取 Codeup。新建合并请求和提交评审操作需要相应权限。",
-  "All merge requests": "全部合并请求",
-  "Needs my review": "待我评审",
-  "Created by me": "我发起的"
+  "Codeup: New merge request": "Codeup：新建合并请求",
+  "Codeup: Needs my review": "Codeup：待我评审",
+  "Codeup: Created by me": "Codeup：我发起的",
+  "Codeup: All merge requests": "Codeup：全部合并请求"
 }

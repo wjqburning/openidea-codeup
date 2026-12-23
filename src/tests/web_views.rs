@@ -70,6 +70,15 @@ fn refresh_discards_the_old_inbox_when_the_repository_is_unlinked() {
     let rows = refreshed["review"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["key"], "no-repository");
+    assert!(
+        refreshed["review"]["toolbar"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == "repository")
+    );
+    inbox_command(&host, json!({"id":5,"action":"button","key":"repository"}));
+    assert_eq!(host.opened_settings(), [Some("#repository".into())]);
     let requests = host.requests().len();
     inbox_command(&host, json!({"id":4, "action":"select", "key":"mr:7:41"}));
     assert!(host.web_tabs().is_empty());
@@ -154,6 +163,7 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
     assert_eq!(host.web_tab_badge_texts()[second], "1");
 
     let resolved = std::cell::Cell::new(false);
+    let replied = std::cell::Cell::new(false);
     let count = std::cell::Cell::new(Some(12_345u64));
     with_current_user(&host, move |req| {
         let path = req
@@ -165,10 +175,21 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
             assert_eq!(req.method, "PUT");
             resolved.set(payload()["resolved"].as_bool().unwrap());
             json!({"result":true})
+        } else if path.ends_with("/comments") {
+            assert_eq!(req.method, "POST");
+            assert_eq!(payload()["parent_comment_biz_id"], "root");
+            assert!(!replied.replace(true));
+            json!({"result":true})
         } else if path.ends_with("/comments/list") {
             let body = payload();
             if body["comment_type"] == "GLOBAL_COMMENT" && body["resolved"] == resolved.get() {
-                json!([{"author":{"name":"Sam"},"comment_biz_id":"root","content":"Question","resolved":resolved.get()}])
+                let mut root = json!({"author":{"name":"Sam"},"comment_biz_id":"root","content":"Question","resolved":resolved.get(),
+                    "related_patchset":{"patchSetBizId":"s2","versionNo":2}});
+                if replied.get() {
+                    root["child_comments_list"] =
+                        json!([{"author":{"name":"Lin"},"content":"Checked"}]);
+                }
+                json!([root])
             } else {
                 json!([])
             }
@@ -187,10 +208,18 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
             body: serde_json::to_vec(&data).unwrap(),
         })
     });
-    let comments = send(
+    let mut comments = send(
         first,
         json!({"id":5,"action":"comments","revision":1,"unresolved":false}),
     );
+    for _ in 1..4 {
+        let ticket = comments["discussionTicket"].as_str().unwrap();
+        comments = send(
+            first,
+            json!({"id":5,"action":"continueDiscussion","revision":1,"ticket":ticket}),
+        );
+    }
+    assert_eq!(comments["revision"], 2);
     let review = |command: Value| {
         send(
             first,
@@ -213,7 +242,26 @@ fn unresolved_badges_follow_discussions_and_stay_scoped_to_their_tab() {
                 .iter()
                 .any(|b| b["id"] == "open-line")
         );
-        review(json!({"kind":"button","id":button,"key":row["key"]}));
+        if button == "resolve" {
+            let reply = review(json!({"kind":"reply","key":row["key"],"content":"Checked"}));
+            assert_eq!(reply["selected"], row["key"]);
+            assert!(reply["transcript"].as_str().unwrap().contains("Checked"));
+        }
+        let refreshed = review(json!({"kind":"button","id":button,"key":row["key"]}));
+        assert!(refreshed["selected"].is_string(), "{refreshed}");
+        assert_ne!(refreshed["selected"], row["key"]);
+        let reverse = if button == "resolve" {
+            "reopen"
+        } else {
+            "resolve"
+        };
+        assert!(
+            refreshed["toolbar"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["id"] == reverse)
+        );
         assert_eq!(
             host.web_tab_badge_texts().get(first).map(String::as_str),
             expected
@@ -276,11 +324,11 @@ fn reopened_request_returns_once_to_the_matching_inbox_without_refresh() {
             .filter(|row| row["key"].as_str().unwrap().starts_with("mr:"))
             .count();
         assert!(
-            review["toolbar"]
+            review["states"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|b| b["label"] == format!("Open {total}"))
+                .any(|tab| tab["label"] == "Open" && tab["count"] == total)
         );
         assert!(
             !host.requests()[before..]
@@ -409,6 +457,17 @@ fn web_inbox_to_revision_bound_review() {
         .find(|r| r["key"] == "mr:7:41")
         .unwrap()["key"]
         .clone();
+    let branches = inbox(json!({"key":"target","action":"filter","id":13}));
+    assert_eq!(
+        branches["rows"][0],
+        json!({"name":"main","defaultBranch":true})
+    );
+    let matches = inbox(json!({"key":{"query":"fix/","page":1},"action":"lookup","id":14}));
+    assert_eq!(matches["rows"][0]["name"], "fix/price-format");
+    inbox(json!({"id":15,"action":"apply","key":["fix/price-format"]}));
+    let selected = inbox(json!({"key":"target","action":"filter","id":16}));
+    assert_eq!(selected["selected"][0]["name"], "fix/price-format");
+    inbox(json!({"id":17,"action":"apply","key":[]}));
     let picker = inbox(json!({"key":"kinds","action":"filter","id":3}));
     assert_eq!(picker["rows"].as_array().unwrap().len(), 2);
     inbox(json!({"id":9,"action":"apply","key":["UNDER_REVIEW"]}));
@@ -436,17 +495,11 @@ fn web_inbox_to_revision_bound_review() {
     };
     let loaded = ask(json!({"action":"load","revision":0,"id":5}));
     assert_eq!(loaded["data"]["revision"], 1, "{loaded}");
+    assert!(ask(json!({"action":"fileTree","revision":1,"id":6}))["data"]["count"].is_number());
     let run = |revision, command: Value| {
         ask(json!({"action":"review","revision":revision,"command":command,"id":6}))
     };
-    assert_eq!(
-        run(1, json!({"kind":"native"})),
-        json!({"id":6,"data":null})
-    );
-    assert_eq!(
-        host.revealed_views().last().map(String::as_str),
-        Some("changes")
-    );
+    assert!(!host.revealed_views().iter().any(|v| v == "changes"));
     let tree = run(1, json!({"kind":"tree"}));
     let file = tree["data"]["rows"]
         .as_array()
@@ -455,16 +508,32 @@ fn web_inbox_to_revision_bound_review() {
         .find(|row| row["path"].is_string())
         .unwrap();
     let key = &file["key"];
+    let located = ask(json!({"id":7,"action":"files","locate":key,"revision":1}));
+    assert_eq!(located["data"]["revision"], 1);
+    assert_eq!(&run(1, json!({"kind":"tree"}))["data"]["selected"], key);
     let preview = run(1, json!({"kind":"preview","key":key}));
     assert_eq!(preview["data"]["path"], file["path"], "{preview}");
     assert!(preview["data"]["hunks"].is_array());
+    let other = tree["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"].is_string() && &row["key"] != key)
+        .unwrap();
+    assert!(run(1, json!({"kind":"preview","key":other["key"]}))["data"]["hunks"].is_array());
+    let reads = host.requests().len();
+    assert_eq!(run(1, json!({"kind":"preview","key":key})), preview);
+    assert_eq!(host.requests().len(), reads);
     assert!(host.opened_diffs().is_empty());
     let open = json!({"kind":"open","key":key});
     assert!(run(1, open.clone()).get("error").is_none());
     assert!(host.opened_diffs().is_empty());
     let opened = host.opened_review_diffs();
     assert_eq!(opened.len(), 1);
-    let (native, _, path, review) = &opened[0];
+    let (native, comparison_key, path, review) = &opened[0];
+    let prefix = located["data"]["comparisonPrefix"].as_str().unwrap();
+    assert!(prefix.ends_with(":1:"));
+    assert_eq!(comparison_key.strip_prefix(prefix), key.as_str());
     assert_eq!(path.as_str(), file["path"].as_str().unwrap());
     assert!(review.can_comment);
     let name = file["path"].as_str().unwrap().rsplit('/').next().unwrap();
@@ -476,11 +545,16 @@ fn web_inbox_to_revision_bound_review() {
     assert!(run(0, open)["error"].is_string());
     assert!(run(1, json!({"kind":"preview","key":"unknown"}))["error"].is_string());
     assert_eq!(host.opened_review_diffs().len(), 1);
-    let invalid = json!({"kind":"line","target":{"rowKey":key,"comparisonKey":key,"line":u32::MAX,"side":"right"}});
+    let invalid = json!({"kind":"line","publication":"publish","content":"Hello","target":{"rowKey":key,"comparisonKey":key,"line":u32::MAX,"side":"right"}});
     assert!(run(1, invalid)["error"].is_string());
-    let discussions = ask(json!({"id":8,"action":"comments","revision":1,"unresolved":false}));
+    let mut discussions = ask(json!({"id":8,"action":"comments","revision":1,"unresolved":false}));
+    for _ in 1..4 {
+        let ticket = discussions["data"]["discussionTicket"].as_str().unwrap();
+        discussions =
+            ask(json!({"id":8,"action":"continueDiscussion","revision":1,"ticket":ticket}));
+    }
     assert_eq!(discussions["data"]["revision"], 2, "{discussions}");
-    assert!(run(1, json!({"kind":"native"}))["error"].is_string());
+    assert!(run(1, json!({"kind":"tree"}))["error"].is_string());
     let tree = run(2, json!({"kind":"tree"}));
     assert_eq!(tree["data"]["discussion"], true);
     let thread = tree["data"]["rows"]
@@ -493,6 +567,7 @@ fn web_inbox_to_revision_bound_review() {
     assert_eq!(selected["data"]["selected"], thread["key"]);
     assert!(!selected["data"]["transcript"].as_str().unwrap().is_empty());
     assert!(run(2, json!({"kind":"button","id":"resolve","key":"wrong"}))["error"].is_string());
+    assert!(run(2, json!({"kind":"reply","key":"wrong","content":"note"}))["error"].is_string());
     let inline = tree["data"]["rows"]
         .as_array()
         .unwrap()
@@ -513,27 +588,1092 @@ fn web_inbox_to_revision_bound_review() {
     assert!(host.opened_diffs().is_empty());
     assert!(run(2, jump).get("error").is_none());
     assert_eq!(
-        host.opened_diff_positions(),
-        [(0, 1, openidea_plugin::ReviewSide::Right)]
+        host.opened_review_diff_positions(),
+        [(1, 1, openidea_plugin::ReviewSide::Right)]
     );
-    assert_eq!(
-        host.opened_diffs()[0].1.as_deref(),
-        Some("src/cart/price.ts")
-    );
+    assert_eq!(host.opened_review_diffs()[1].2, "src/cart/price.ts");
     assert!(
         run(2, json!({"kind":"open","key":inline["key"]}))
             .get("error")
             .is_none()
     );
-    assert_eq!(host.opened_review_diffs().len(), 2);
+    assert_eq!(host.opened_review_diffs().len(), 3);
+    assert_eq!(
+        host.opened_review_diff_positions().last(),
+        Some(&(2, 1, openidea_plugin::ReviewSide::Right))
+    );
     host.set_setting("repository", r#""""#);
     let refreshes = host.refreshed_views().len();
     let unlinked = inbox(json!({"id":7,"action":"button","key":"refresh"}));
     assert_eq!(unlinked["review"]["rows"][0]["key"], "no-repository");
     assert!(
-        host.refreshed_views()[refreshes..]
+        !host.refreshed_views()[refreshes..]
             .iter()
             .any(|view| view == "changes")
     );
-    assert!(run(2, json!({"kind":"native"}))["error"].is_string());
+}
+
+#[test]
+fn host_mount_routes_to_the_exact_tab_and_revision() {
+    use crate::view::Target;
+    assert_eq!(
+        Target::from_tab("tab:mr-detail:3:session:7:41"),
+        Some(Target::Detail("session:7:41".into(), 3))
+    );
+    assert_eq!(
+        Target::from_tab("tab:create-mr:1:new"),
+        Some(Target::Draft("new".into(), 1))
+    );
+    for invalid in [
+        "changes",
+        "tab:unknown:1:key",
+        "tab:create-mr:0:key",
+        "tab:mr-detail:1:",
+        "tab:mr-detail:4294967296:k",
+    ] {
+        assert_eq!(Target::from_tab(invalid), None);
+    }
+}
+
+#[test]
+fn tools_commands_reach_the_same_inbox_and_reject_unknown_actions() {
+    use openidea_plugin::Plugin;
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"action":"load","id":1}));
+    for key in ["pending", "mine", "all", "new-mr"] {
+        Codeup.run_command(key, &host.invocation(), None).unwrap();
+        let mut message: Value =
+            serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(message["event"], "command");
+        assert_eq!(message["key"], key);
+        message["id"] = json!(2);
+        let data = inbox_command(&host, message);
+        if key == "new-mr" {
+            assert!(host.web_tabs().keys().any(|(tab, _)| tab == "create-mr"));
+        } else {
+            assert!(
+                data["scopes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == key && item["selected"] == true)
+            );
+        }
+    }
+    assert!(
+        Codeup
+            .run_command("invalid", &host.invocation(), None)
+            .is_err()
+    );
+    assert_eq!(host.revealed_views(), ["codeup"; 4]);
+}
+
+#[test]
+fn inbox_label_editor_requires_confirmation_and_keeps_the_created_label_selectable() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"action":"load","id":1}));
+    let picker = inbox_command(&host, json!({"action":"filter","key":"label","id":2}));
+    assert_eq!(picker["colors"], json!(crate::api::LABEL_COLORS));
+    let save = json!({"action":"saveLabel","id":3,"key":{
+        "name":" Fix ", "description":"Repair", "color":"#006AD4"
+    }});
+    let before = host.requests().len();
+    host.answer_next_prompt(None);
+    assert!(inbox_command(&host, save.clone()).is_null());
+    assert_eq!(host.requests().len(), before);
+    with_current_user(&host, |req| {
+        assert!(req.url.ends_with("/repositories/7/labels"));
+        let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"label_name":"Fix","label_color":"#006AD4","label_description":"Repair"})
+        );
+        Ok(HttpResponse {
+            status: 201,
+            headers: vec![],
+            body: br##"{"id":"fix","name":"Fix","color":"#006AD4","description":"Repair"}"##
+                .to_vec(),
+        })
+    });
+    host.answer_next_prompt(Some(&["yes"]));
+    let saved = inbox_command(&host, save);
+    assert_eq!(saved["id"], "fix");
+    assert_eq!(saved["color"], "#006AD4");
+    let requests = host.requests();
+    assert_eq!(requests.len(), before + 2);
+    assert!(requests[before].url.ends_with("/platform/user"));
+    assert_eq!(requests[before + 1].method, "POST");
+    with_current_user(&host, |_| {
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: b"[]".to_vec(),
+        })
+    });
+    let result = inbox_command(&host, json!({"action":"apply","id":4,"key":["fix"]}));
+    assert!(
+        result["review"]["toolbar"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["label"] == "Label: Fix")
+    );
+}
+
+#[test]
+fn switching_inbox_scopes_keeps_pages_until_the_list_is_replaced() {
+    let host = web_inbox_host();
+    let inbox = |message| inbox_command(&host, message);
+    inbox(json!({"id":1, "action":"load"}));
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let mut data = sample::response(path, None).unwrap();
+        let mut headers = vec![];
+        if path.contains("/changeRequests?") {
+            headers.push(("X-Total".into(), "21".into()));
+            if path.contains("?page=2&") {
+                data = json!([{
+                    "localId":99,"sourceProjectId":7,"targetProjectId":7,"sourceBranch":"topic",
+                    "targetBranch":"main","title":"Second page","status":"UNDER_REVIEW",
+                    "detailUrl":"https://codeup.aliyun.com/",
+                    "author":{"name":"Sam","userId":"sam"}
+                }]);
+            }
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers,
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    let first = inbox(json!({"id":2,"action":"scope","key":"all"}));
+    let more = inbox(json!({"id":3,"action":"button","key":"openidea.loadMore"}));
+    assert_eq!(
+        more["review"]["rows"].as_array().unwrap().last().unwrap()["key"],
+        "mr:7:99"
+    );
+    let before = host.requests().len();
+    inbox(json!({"id":4,"action":"scope","key":"mine"}));
+    let back = inbox(json!({"id":5,"action":"scope","key":"all"}));
+    assert_eq!(host.requests().len(), before);
+    assert!(first["review"]["listId"].is_number());
+    assert_eq!(back["review"]["listId"], first["review"]["listId"]);
+    assert_eq!(back["review"]["rows"], more["review"]["rows"]);
+    let refreshed = inbox(json!({"id":6,"action":"button","key":"refresh"}));
+    assert_ne!(refreshed["review"]["listId"], first["review"]["listId"]);
+    assert_eq!(refreshed["review"]["rows"], first["review"]["rows"]);
+}
+
+#[test]
+fn status_tabs_share_fresh_totals_and_cache_each_page_until_refresh_or_search() {
+    let host = web_inbox_host();
+    let inbox = |message| inbox_command(&host, message);
+    let button = |key: &str| inbox(json!({"id":2,"action":"button","key":key}))["review"].clone();
+    let first = inbox(json!({"id":1,"action":"load"}));
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let mut data = sample::response(path, None).unwrap();
+        let mut headers = vec![];
+        if path.contains("/changeRequests?") {
+            let total = if path.contains("state=merged") {
+                21
+            } else if path.contains("state=closed") {
+                0
+            } else {
+                1
+            };
+            headers.push(("X-Total".into(), total.to_string()));
+            if path.contains("?page=2&") {
+                data = sample::response("/changeRequests?state=merged", None).unwrap();
+                data[0]["localId"] = json!(99);
+            }
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers,
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    let counts = inbox(json!({"action":"counts","id":3,"key":first["review"]["countTicket"]}));
+    assert_eq!(counts["states"][1]["count"], 21);
+    let before = host.requests().len();
+    let merged = button("openidea.choice.off.merged");
+    assert!(merged["countTicket"].is_null());
+    assert_eq!(merged["states"][3]["count"], counts["states"][3]["count"]);
+    let more = button("openidea.loadMore");
+    assert_eq!(
+        more["rows"].as_array().unwrap().last().unwrap()["key"],
+        "mr:7:99"
+    );
+    assert_eq!(host.requests().len(), before + 2);
+    let opened = button("openidea.choice.off.opened");
+    assert_eq!(opened["listId"], first["review"]["listId"]);
+    let back = button("openidea.choice.off.merged");
+    assert_eq!(back["listId"], merged["listId"]);
+    assert_eq!(back["rows"], more["rows"]);
+    assert!(back["refreshTicket"].is_null() && back["countTicket"].is_null());
+    assert!(inbox(json!({"action":"revalidate","id":4,"key":merged["listId"]})).is_null());
+    assert_eq!(host.requests().len(), before + 2);
+    let refreshed = button("refresh");
+    assert_ne!(refreshed["listId"], merged["listId"]);
+    assert!(refreshed["countTicket"].is_number());
+    assert_ne!(
+        button("openidea.choice.off.opened")["listId"],
+        opened["listId"]
+    );
+    inbox(json!({"action":"search","id":5,"key":"fix"}));
+    let filtered = button("openidea.choice.off.merged");
+    assert_ne!(filtered["listId"], refreshed["listId"]);
+    assert!(host.requests().last().unwrap().url.contains("search=fix"));
+}
+
+#[test]
+fn switching_before_badges_finish_only_queries_the_missing_status() {
+    let host = web_inbox_host();
+    let opened = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let merged = inbox_command(
+        &host,
+        json!({"id":2,"action":"button","key":"openidea.choice.off.merged"}),
+    );
+    let before = host.requests().len();
+    assert!(
+        inbox_command(
+            &host,
+            json!({"id":3,"action":"counts","key":opened["review"]["countTicket"]})
+        )
+        .is_null()
+    );
+    let badges = inbox_command(
+        &host,
+        json!({"id":4,"action":"counts","key":merged["review"]["countTicket"]}),
+    );
+    assert_eq!(host.requests().len(), before + 1);
+    assert!(host.requests().last().unwrap().url.contains("state=closed"));
+    assert_eq!(badges["states"][2]["count"], 0);
+}
+
+#[test]
+fn badge_requests_cannot_cross_scope_or_window() {
+    let host = web_inbox_host();
+    let first = inbox_command(&host, json!({"action":"load","id":1}));
+    let ticket = first["review"]["countTicket"].as_u64().unwrap();
+    let next = inbox_command(&host, json!({"action":"scope","key":"all","id":2}));
+    let next_ticket = next["review"]["countTicket"].as_u64().unwrap();
+    let before = host.requests().len();
+    assert!(inbox_command(&host, json!({"action":"counts","id":3,"key":ticket})).is_null());
+    let other = json!({"action":"counts","id":4,"key":next_ticket,"window":[4,3,2,1]});
+    Codeup
+        .handle(
+            "codeup",
+            ViewEvent::Message(other.to_string()),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert_eq!(host.requests().len(), before);
+    host.on_fetch(|req| {
+        assert!(req.url.contains("perPage=1"));
+        assert!(!req.url.contains("authorIds="));
+        let total = if req.url.contains("state=merged") {
+            "3"
+        } else {
+            assert!(req.url.contains("state=closed"));
+            "4"
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("X-Total".into(), total.into())],
+            body: b"[]".to_vec(),
+        })
+    });
+    let result = inbox_command(&host, json!({"action":"counts","id":5,"key":next_ticket}));
+    let states = &result["states"];
+    assert_eq!(states[0]["label"], "Open");
+    assert_eq!(states[0]["count"], 2);
+    assert_eq!(states[0]["selected"], true);
+    assert_eq!(states[3]["label"], "All");
+    assert_eq!(states[3]["count"], 9);
+    assert_eq!(next["review"]["states"][0], states[0]);
+    assert!(result.get("review").is_none());
+    assert_eq!(host.requests().len(), before + 2);
+}
+
+fn editor_message(host: &MockHost, tab: &str, key: &str, request: Value) -> Value {
+    let event = ViewEvent::from_tab_message(key, request.to_string());
+    Codeup.handle(tab, event, &host.invocation()).unwrap();
+    serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap()
+}
+
+fn load_all_requests(host: &MockHost) {
+    inbox_command(host, json!({"id":1,"action":"load"}));
+    inbox_command(host, json!({"id":2,"action":"scope","key":"all"}));
+}
+
+// Drop the Wasm-owned maps while keeping the host's mounted view and tab key.
+fn release_sessions(host: &MockHost, key: &str) {
+    Codeup
+        .handle(
+            "mr-detail",
+            ViewEvent::from_tab_closed(key),
+            &host.invocation(),
+        )
+        .unwrap();
+    inbox_command(host, json!({"id":90,"action":"release"}));
+}
+
+#[test]
+fn reclaimed_inbox_resumes_the_visible_query_and_first_click() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let list = inbox_command(&host, json!({"id":3,"action":"search","key":"金额"}));
+    let resume = &list["review"]["resume"];
+    assert!(resume.is_object());
+    inbox_command(&host, json!({"id":4,"action":"select","key":"mr:7:42"}));
+    let (_, key) = host.web_tabs().into_keys().next().unwrap();
+    release_sessions(&host, &key);
+    let start = host.requests().len();
+    assert!(inbox_command(&host, json!({"id":5,"action":"counts","key":3})).is_null());
+    assert_eq!(host.requests().len(), start);
+    let result = inbox_command(
+        &host,
+        json!({"id":6,"action":"select","key":"mr:7:42","resume":resume}),
+    );
+    assert_eq!(result["review"]["selected"], "mr:7:42");
+    assert_eq!(result["review"]["search"], "金额");
+    assert_eq!(result["review"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(result["scopes"][2]["selected"], true);
+    assert_eq!(host.web_tabs().len(), 1);
+    assert_eq!(host.web_tabs().keys().next().unwrap().1, key);
+    let requests = host.requests();
+    assert_eq!(
+        requests[start..]
+            .iter()
+            .filter(|r| r.url.contains("/changeRequests?"))
+            .count(),
+        1
+    );
+
+    // The same repository in a different project must not inherit the old query or click.
+    host.set_project_root(Some("/other"));
+    let other = inbox_command(
+        &host,
+        json!({"id":7,"action":"select","key":"mr:7:42","resume":resume}),
+    );
+    assert!(other["review"]["selected"].is_null());
+    assert!(other["review"]["search"].is_null());
+    assert_eq!(host.web_tabs().len(), 1);
+}
+
+#[test]
+fn replacement_review_frame_takes_the_first_navigation_once() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    release_sessions(&host, &key);
+    let before = host.requests().len();
+    let send = |event| editor_message(&host, &tab, &key, event);
+    let files = json!({"id":7,"action":"files","revision":6,"locate":"old-row","window":[1,2,3,4]});
+    let mount = json!({"id":1,"action":"load","revision":0,"window":[1,2,3,4],"visible":true});
+    assert_eq!(send(files.clone())["restore"], true);
+    assert!(
+        send(json!({"id":8,"action":"load","revision":6,"window":[1,2,3,4]}))["data"]["remount"]
+            .is_null()
+    );
+    assert_eq!(
+        send(mount.clone())["data"]["remount"],
+        json!({"page":"files"})
+    );
+    assert!(send(mount.clone())["data"]["remount"].is_null());
+    release_sessions(&host, &key);
+    assert_eq!(send(files)["restore"], true);
+    release_sessions(&host, &key);
+    assert!(send(mount.clone())["data"]["remount"].is_null());
+    release_sessions(&host, &key);
+    let interrupted = send(json!({
+        "id":9,"action":"comment","revision":3,"window":[1,2,3,4],
+        "publication":"publish","patch":"s2","content":"review again"
+    }));
+    assert_eq!(interrupted["restore"], true);
+    assert_eq!(
+        send(mount)["data"]["remount"],
+        json!({"interrupted":true,"draft":"review again","patch":"s2"})
+    );
+    assert!(host.requests()[before..].iter().all(|r| r.method == "GET"));
+}
+
+#[test]
+fn reclaimed_tab_reconnects_before_the_inbox_without_replaying_a_write() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let opened = inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let load = json!({"id":4,"action":"load","revision":7,"window":[1,2,3,4],"visible":true});
+    release_sessions(&host, &key);
+    let before = host.requests().len();
+    let stale = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({
+            "id":5,"action":"comment","revision":7,"window":[1,2,3,4],"content":"do not publish","patch":"s2","publication":"publish"
+        }),
+    );
+    assert_eq!(stale["restore"], true);
+    assert_eq!(host.requests().len(), before);
+    let restored = editor_message(&host, &tab, &key, load.clone());
+    assert_eq!(restored["data"]["revision"], 8, "{restored}");
+    assert_eq!(restored["data"]["overview"]["number"], "41");
+    assert_eq!(
+        host.requests()[before..]
+            .iter()
+            .filter(|r| r.url.ends_with("/changeRequests/41"))
+            .count(),
+        1
+    );
+    let wake: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(wake, json!({"event":"restore","window":[1,2,3,4]}));
+    let inbox = inbox_command(
+        &host,
+        json!({"id":6,"action":"load","resume":opened["review"]["resume"]}),
+    );
+    assert_eq!(inbox["review"]["selected"], "mr:7:41");
+    let old = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":7,"action":"files","revision":7}),
+    );
+    assert!(old["error"].is_string());
+    let current = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":8,"action":"files","revision":8}),
+    );
+    assert!(current["data"]["comparisonPrefix"].is_string());
+    assert!(host.requests()[before..].iter().all(|r| r.method == "GET"));
+
+    release_sessions(&host, &key);
+    let before = host.requests().len();
+    let mut wrong_window = load.clone();
+    wrong_window["window"] = json!([1, 2, 3, 5]);
+    assert!(editor_message(&host, &tab, &key, wrong_window)["error"].is_string());
+    host.set_setting("repository", r#""8""#);
+    assert!(editor_message(&host, &tab, &key, load.clone())["error"].is_string());
+    host.set_setting("repository", r#""7""#);
+    host.set_setting("organization", r#""different""#);
+    assert!(editor_message(&host, &tab, &key, load)["error"].is_string());
+    assert!(
+        !host.requests()[before..]
+            .iter()
+            .any(|r| r.url.contains("/changeRequests/"))
+    );
+}
+
+#[test]
+fn timeline_only_copies_the_current_merge_result_without_loading_commits() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let host = host.with_capabilities(&["secrets", "net:openapi-rdc.aliyuncs.com", "clipboard"]);
+    let sha = "d".repeat(40);
+    let load = |status: &'static str, revision: String| {
+        host.on_fetch(move |req| {
+            let path = req
+                .url
+                .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+                .unwrap();
+            let mut body = sample::response(path, None).unwrap();
+            if path.ends_with("/changeRequests/41") {
+                body["status"] = json!(status);
+                body["mergedRevision"] = json!(revision);
+                body["updateTime"] = json!("2026-10-07T15:00:00Z");
+            }
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+        });
+        let reply = editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":4,"action":"load","revision":0}),
+        );
+        assert!(reply["data"]["revision"].is_number(), "{reply}");
+        reply["data"].clone()
+    };
+    let copy = |page: &Value, sha: &str| {
+        editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":5,"action":"copySha","revision":page["revision"],"sha":sha}),
+        )
+    };
+    let merged = load("MERGED", sha.clone());
+    assert_eq!(merged["overview"]["updatedAt"], "2026-10-07T15:00:00Z");
+    assert_eq!(merged["overview"]["mergedRevision"], sha);
+    let before = host.requests().len();
+    assert!(copy(&merged, &"b".repeat(40))["error"].is_string());
+    assert_eq!(host.clipboard(), None);
+    assert!(copy(&merged, &sha).get("error").is_none());
+    assert_eq!(host.clipboard(), Some(sha.clone()));
+    assert_eq!(host.requests().len(), before);
+    let closed = load("CLOSED", sha.clone());
+    assert!(closed["overview"]["mergedRevision"].is_null());
+    assert!(copy(&merged, &sha)["error"].is_string());
+    assert!(copy(&closed, &sha)["error"].is_string());
+    assert!(load("MERGED", "not a SHA".into())["overview"]["mergedRevision"].is_null());
+}
+
+#[test]
+fn reopening_uses_the_complete_review_but_refresh_forces_both_reads() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let open = || inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    open();
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let load = || {
+        let reply = editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":4,"action":"load","revision":0}),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["data"]["overview"].clone()
+    };
+    let close = || {
+        Codeup
+            .handle(&tab, ViewEvent::from_tab_closed(&key), &host.invocation())
+            .unwrap()
+    };
+    let start = host.requests().len();
+    let first = load();
+    assert!(first["versions"].as_array().unwrap().len() >= 2);
+    assert_eq!(host.requests().len(), start + 2);
+    close();
+    open();
+    assert_eq!(load(), first);
+    assert_eq!(host.requests().len(), start + 2);
+    assert_eq!(load(), first);
+    assert_eq!(host.requests().len(), start + 4);
+    close();
+    inbox_command(&host, json!({"id":5,"action":"button","key":"refresh"}));
+    let before = host.requests().len();
+    open();
+    assert_eq!(load(), first);
+    assert_eq!(host.requests().len(), before + 2);
+}
+
+#[test]
+fn direct_number_reuses_detail_and_a_failed_patch_read_is_not_cached() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let start = host.requests().len();
+    inbox_command(&host, json!({"id":3,"action":"search","key":"!41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let load = || {
+        editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":4,"action":"load","revision":0}),
+        )
+    };
+    let fail = std::cell::Cell::new(true);
+    host.on_fetch(move |req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let data = if path.ends_with("/diffs/patches") && fail.replace(false) {
+            json!([])
+        } else {
+            sample::response(path, None).unwrap()
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    assert!(load()["error"].is_string());
+    let reads = host.requests();
+    assert_eq!(reads.len(), start + 2);
+    assert!(reads[start].url.ends_with("/changeRequests/41"));
+    assert!(reads[start + 1].url.ends_with("/41/diffs/patches"));
+    assert!(load()["data"]["overview"]["versions"].is_array());
+    assert_eq!(host.requests().len(), start + 4);
+}
+
+#[test]
+fn oversized_change_tree_does_not_block_overview_or_commits() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let ask = |action, revision| {
+        editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":4,"action":action,"revision":revision}),
+        )
+    };
+    let fail = std::cell::Cell::new(true);
+    with_current_user(&host, move |req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        if path.contains("/diffs/changeTree?") && fail.replace(false) {
+            return Ok(HttpResponse {
+                status: 413,
+                headers: vec![],
+                body: vec![],
+            });
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&sample::response(path, None).unwrap()).unwrap(),
+        })
+    });
+    let data = ask("load", 0);
+    assert!(data["data"]["overview"]["title"].is_string(), "{data}");
+    assert!(data["data"]["overview"]["tree"].is_null());
+    assert!(
+        ask("fileTree", 1)["error"]
+            .as_str()
+            .unwrap()
+            .contains("HTTP 413")
+    );
+    let history = ask("commits", 1);
+    assert!(history["data"].is_array(), "{history}");
+    let retry = ask("fileTree", 1);
+    assert!(retry["data"]["count"].as_u64().unwrap() > 0);
+    let reads = host.requests().len();
+    assert_eq!(ask("fileTree", 1), retry);
+    assert_eq!(ask("commits", 1), history);
+    assert_eq!(host.requests().len(), reads);
+}
+
+#[test]
+fn embedded_reviews_are_isolated_and_reject_closed_or_stale_revisions() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let select = |id| {
+        inbox_command(
+            &host,
+            json!({"action":"select","id":4,"key":format!("mr:7:{id}")}),
+        )
+    };
+    select(41);
+    select(42);
+    let tabs = host.web_tabs();
+    let tab = |suffix: &str| {
+        &tabs
+            .keys()
+            .find(|(_, key)| key.ends_with(suffix))
+            .unwrap()
+            .1
+    };
+    let first = tab(":41");
+    let second = tab(":42");
+    let ask = |key: &str, action, revision| {
+        editor_message(
+            &host,
+            "mr-detail",
+            key,
+            json!({"id":1,"action":action,"revision":revision}),
+        )
+    };
+    assert_eq!(ask(first, "load", 0)["data"]["revision"], 1);
+    assert!(ask(first, "fileTree", 1)["data"]["count"].is_number());
+    assert!(ask(first, "files", 1).get("error").is_none());
+    assert_eq!(ask(second, "load", 0)["data"]["revision"], 1);
+    assert!(ask(second, "fileTree", 1)["data"]["count"].is_number());
+    Codeup
+        .handle(
+            "mr-detail",
+            ViewEvent::from_tab_closed(first),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert!(ask(first, "files", 1)["error"].is_string());
+    assert!(ask(second, "files", 1).get("error").is_none());
+    assert_eq!(ask(second, "load", 1)["data"]["revision"], 2);
+    assert!(ask(second, "fileTree", 1)["error"].is_string());
+    assert!(ask(second, "fileTree", 2)["data"]["count"].is_number());
+    assert!(host.revealed_views().iter().all(|view| view != "changes"));
+}
+
+#[test]
+fn creation_review_tracks_confirmed_branch_choices_and_current_revision() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":4,"action":"button","key":"new-mr"}));
+    let (_, key) = host.web_tabs().into_keys().next().unwrap();
+    let ask = |value| editor_message(&host, "create-mr", &key, value);
+    let source = "fix/price-format";
+    let results = ask(json!({"id":5,"action":"branches","page":1,"query":""}));
+    let select = |name: &str| {
+        let branch = results["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap();
+        ask(json!({"id":6,"action":"selectBranch","name":name,"sha":branch["commit"]["id"]}))
+    };
+    for name in ["main", source] {
+        let picked = select(name);
+        assert!(picked.get("error").is_none(), "{picked}");
+    }
+    let compare = ask(
+        json!({"id":7,"action":"compare","source":source,"target":"main","list":"files","offset":0}),
+    );
+    assert_eq!(compare["data"]["revision"], 1, "{compare}");
+    let ready = |revision| crate::creation::with_draft(&key, revision, |_| ()).is_some();
+    assert!(ready(1));
+    assert!(!ready(2));
+    let search = ask(json!({"id":10,"action":"branches","page":1,"query":"main"}));
+    assert!(search.get("error").is_none(), "{search}");
+    for name in ["main", "unknown"] {
+        let invalid = ask(json!({"id":10,"action":"selectBranch","name":name,"sha":"not-a-tip"}));
+        assert!(invalid.get("error").is_some());
+    }
+    assert!(ready(1));
+    assert!(select("main").get("error").is_none());
+    assert!(!ready(1));
+    let again = ask(
+        json!({"id":12,"action":"compare","source":source,"target":"main","list":"files","offset":0}),
+    );
+    assert_eq!(again["data"]["revision"], 2);
+    assert!(ready(2));
+    Codeup
+        .handle(
+            "create-mr",
+            ViewEvent::from_tab_closed(&key),
+            &host.invocation(),
+        )
+        .unwrap();
+    assert!(!ready(2));
+}
+
+#[test]
+fn discussion_progress_survives_calls_and_stops_on_cancel_refresh_and_close() {
+    use openidea_plugin::Plugin;
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let ask = |action, revision, ticket: &str| {
+        editor_message(
+            &host,
+            &tab,
+            &key,
+            json!({"id":4,"action":action,"revision":revision,"ticket":ticket}),
+        )
+    };
+    let start = |rev| {
+        ask("activity", rev, "")["data"]["discussionTicket"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(ask("load", 0, "")["data"]["revision"], 1);
+    let first = start(1);
+    assert!(host.timers().contains_key(&first));
+    let progress = host.tasks().pop().unwrap();
+    assert!(!progress.ended);
+    assert_eq!(progress.reports, [(1, Some(4), None)]);
+    let before = host.requests().len();
+    host.cancel_tasks();
+    assert!(ask("continueDiscussion", 1, &first).get("error").is_some());
+    assert_eq!(host.requests().len(), before);
+    assert!(host.tasks().last().unwrap().ended);
+    assert!(host.timers().is_empty());
+    let second = start(1);
+    assert!(ask("continueDiscussion", 1, &first).get("error").is_some());
+    assert!(host.timers().contains_key(&second));
+    for _ in 1..3 {
+        assert_eq!(
+            ask("continueDiscussion", 1, &second)["data"]["discussionTicket"],
+            second
+        );
+    }
+    assert_eq!(
+        ask("continueDiscussion", 1, &second)["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(host.tasks().last().unwrap().ended);
+    assert!(host.timers().is_empty());
+    let third = start(1);
+    Codeup.handle_events(&[openidea_plugin::Event::Timer(third)], &host.invocation());
+    assert!(host.tasks().last().unwrap().ended);
+    let cancelled = start(1);
+    Codeup.handle_events(
+        &[openidea_plugin::Event::Other {
+            kind: "task-cancelled".into(),
+            data: json!(cancelled).to_string(),
+        }],
+        &host.invocation(),
+    );
+    assert!(host.tasks().last().unwrap().ended);
+    assert!(!host.timers().contains_key(&cancelled));
+    let activity = start(1);
+    assert_eq!(ask("files", 1, "")["data"]["revision"], 1);
+    assert!(!host.timers().contains_key(&activity));
+    let before = host.requests().len();
+    assert!(
+        ask("continueDiscussion", 1, &activity)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(host.requests().len(), before);
+    let old = start(1);
+    assert_eq!(ask("load", 1, "")["data"]["revision"], 2);
+    assert!(!host.timers().contains_key(&old));
+    let last = start(2);
+    Codeup
+        .handle(&tab, ViewEvent::from_tab_closed(&key), &host.invocation())
+        .unwrap();
+    assert!(!host.timers().contains_key(&last));
+    assert!(host.tasks().iter().all(|task| task.ended));
+}
+
+fn branch_host(roots: &[&str], name: &str, remote: bool) -> MockHost {
+    use openidea_plugin::{GitActionBranch, GitActionContext, RepositoryInfo};
+    let host = web_inbox_host().with_git_action_context(GitActionContext {
+        repositories: roots.iter().map(|s| s.to_string()).collect(),
+        branch: Some(GitActionBranch {
+            name: name.into(),
+            full_ref: format!("refs/{}/{name}", if remote { "remotes" } else { "heads" }),
+            remote,
+        }),
+    });
+    host.set_project_root(Some("/demo"));
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/demo".into(),
+        ..Default::default()
+    }]);
+    host.set_vcs_remotes(&[("team/upstream", "git@codeup.aliyun.com:sample/cart.git")]);
+    host
+}
+
+#[test]
+fn git_branch_preselects_an_exact_source_and_preserves_the_plain_draft() {
+    use openidea_plugin::Plugin;
+    for (name, remote) in [
+        ("fix/price-format", false),
+        ("team/upstream/fix/price-format", true),
+    ] {
+        let host = branch_host(&["/demo"], name, remote);
+        Codeup
+            .run_command("new-mr", &host.invocation(), None)
+            .unwrap();
+        let mut cmd: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(cmd["action"], "fromBranch");
+        inbox_command(&host, json!({"id":1,"action":"load"}));
+        inbox_command(&host, json!({"id":2,"action":"button","key":"new-mr"}));
+        cmd["id"] = json!(3);
+        inbox_command(&host, cmd.clone());
+        inbox_command(&host, cmd);
+        let tabs = host.web_tabs();
+        assert_eq!(tabs.len(), 2);
+        let ((_, key), _) = tabs
+            .iter()
+            .find(|(_, tab)| {
+                let params: Value = serde_json::from_str(tab.params.as_ref().unwrap()).unwrap();
+                params["source"]["name"] == "fix/price-format"
+            })
+            .unwrap();
+        assert!(
+            host.requests()
+                .iter()
+                .any(|req| req.url.ends_with("/branches/fix%2Fprice-format"))
+        );
+        editor_message(
+            &host,
+            "create-mr",
+            key,
+            json!({"id":4,"action":"branches","page":1,"query":"main"}),
+        );
+        let result = editor_message(
+            &host,
+            "create-mr",
+            key,
+            json!({"id":5,"action":"compare","source":"fix/price-format","target":"main","list":"files","offset":0}),
+        );
+        assert_eq!(result["data"]["revision"], 1, "{result}");
+    }
+}
+
+#[test]
+fn git_branch_rejects_ambiguous_or_unrelated_repositories() {
+    use openidea_plugin::Plugin;
+    for roots in [vec!["/demo", "/other"], vec!["/other"]] {
+        let host = branch_host(&roots, "feature/checkout", false);
+        assert!(
+            Codeup
+                .run_command("new-mr", &host.invocation(), None)
+                .is_err()
+        );
+        assert!(host.view_messages().is_empty());
+    }
+    let (host, api) = wire();
+    let remotes = [
+        (
+            "team".into(),
+            "git@codeup.aliyun.com:sample/cart.git".into(),
+        ),
+        (
+            "team/fork".into(),
+            "git@codeup.aliyun.com:sample/other.git".into(),
+        ),
+    ];
+    assert!(
+        api.selected_branch(&remotes, "team/fork/main", true)
+            .is_err()
+    );
+    assert!(api.selected_branch(&remotes, "other/main", true).is_err());
+    assert!(api.selected_branch(&remotes[1..], "main", false).is_err());
+    assert!(
+        !host
+            .requests()
+            .iter()
+            .any(|req| req.url.contains("/branches/"))
+    );
+}
+
+#[test]
+fn git_branch_requires_a_published_exact_match() {
+    for status in [404, 200] {
+        let (host, api) = wire();
+        host.on_fetch(move |req| {
+            let (status, body) = if req.url.ends_with("/repositories/7") {
+                (
+                    200,
+                    json!({"id":7,"webUrl":"https://codeup.aliyun.com/sample/cart"}),
+                )
+            } else {
+                assert!(req.url.ends_with("/branches/feature%2Fnew"));
+                (status, json!({"name":"feature/newer"}))
+            };
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+        });
+        let remotes = [(
+            "origin".into(),
+            "git@codeup.aliyun.com:sample/cart.git".into(),
+        )];
+        assert!(api.selected_branch(&remotes, "feature/new", false).is_err());
+    }
+}
+
+#[test]
+fn local_form_survives_tab_close_and_only_restores_offered_choices() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let open = || {
+        inbox_command(&host, json!({"id":4,"action":"button","key":"new-mr"}));
+        host.web_tabs().into_keys().next().unwrap()
+    };
+    let (tab, key) = open();
+    let ask = |value| editor_message(&host, &tab, &key, value);
+    assert!(ask(json!({"id":5,"action":"localForm"}))["data"].is_null());
+    let mut form = json!({"source":"fix/price-format","target":"main","title":"Work","description":"**body**",
+        "reviewers":[{"id":"not-offered","name":"A"}],"labels":[],"items":[]});
+    assert!(
+        ask(json!({"id":6,"action":"saveForm","form":form}))
+            .get("error")
+            .is_some()
+    );
+    form["reviewers"] = json!([]);
+    assert!(
+        ask(json!({"id":7,"action":"saveForm","form":form}))
+            .get("error")
+            .is_none()
+    );
+    Codeup
+        .handle(&tab, ViewEvent::from_tab_closed(&key), &host.invocation())
+        .unwrap();
+    let (tab, key) = open();
+    let ask = |value| editor_message(&host, &tab, &key, value);
+    assert_eq!(ask(json!({"id":8,"action":"localForm"}))["data"], form);
+    assert!(
+        ask(json!({"id":9,"action":"saveForm","form":null}))
+            .get("error")
+            .is_none()
+    );
+    assert!(ask(json!({"id":10,"action":"localForm"}))["data"].is_null());
+}
+
+#[test]
+fn reading_is_local_and_rejects_stale_file_keys() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let ask = |value| editor_message(&host, &tab, &key, value);
+    let initial = ask(json!({"id":4,"action":"load","revision":0}));
+    let tree = ask(json!({"id":5,"action":"fileTree","revision":1}));
+    let file = tree["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.get("file").is_some())
+        .unwrap()["key"]
+        .clone();
+    let save = |update| ask(json!({"id":6,"action":"saveReading","revision":1,"update":update}));
+    let before = host.requests().len();
+    assert!(
+        save(json!({"kind":"mark","key":"other","read":true}))
+            .get("error")
+            .is_some()
+    );
+    assert!(
+        save(json!({"kind":"mark","key":file,"read":true}))
+            .get("error")
+            .is_none()
+    );
+    assert!(save(json!({"kind":"checkpoint"})).get("error").is_none());
+    let layout =
+        json!({"width":305,"tree":true,"info":false,"filter":"unread","activity":"compact"});
+    assert!(
+        save(json!({"kind":"layout","layout":layout}))
+            .get("error")
+            .is_none()
+    );
+    assert_eq!(host.requests().len(), before);
+    let next = ask(json!({"id":7,"action":"load","revision":1}));
+    assert_eq!(
+        next["data"]["overview"]["reading"]["baseline"],
+        initial["data"]["overview"]["right"]
+    );
+    assert_eq!(next["data"]["overview"]["reading"]["layout"], layout);
+    let tree = ask(json!({"id":8,"action":"fileTree","revision":2}));
+    assert_eq!(tree["data"]["read"], json!([file]));
+    assert!(
+        save(json!({"kind":"mark","key":file,"read":false}))
+            .get("error")
+            .is_some()
+    );
 }

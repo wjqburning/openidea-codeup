@@ -6,7 +6,8 @@ use crate::{
     model::{Choice, Filter, ListQuery, ListState},
     tr,
 };
-use openidea_plugin::{PickItem, host};
+use openidea_plugin::host;
+use std::collections::{HashMap, HashSet};
 
 fn kinds() -> [(&'static str, &'static str); 2] {
     [
@@ -43,16 +44,16 @@ fn field_label(id: &str, value: Option<&str>) -> String {
     label
 }
 
-impl RequestList {
-    fn state_label(&self, state: ListState) -> String {
-        let label = caption(state.key());
-        match self.counts[state as usize] {
-            Some(n) if n > 99 => format!("{label} 99+"),
-            Some(n) => format!("{label} {n}"),
-            None => label.to_owned(),
-        }
-    }
+#[derive(serde::Serialize)]
+pub(crate) struct StateTab {
+    pub id: String,
+    pub label: &'static str,
+    pub count: Option<usize>,
+    pub selected: bool,
+    pub enabled: bool,
+}
 
+impl RequestList {
     fn state_id(&self, state: ListState) -> String {
         let mode = if self.query.state == state {
             "on"
@@ -94,27 +95,34 @@ impl RequestList {
         fields
     }
 
-    pub fn controls(&self) -> Vec<(String, String, bool)> {
-        let q = &self.query;
-        let mut buttons = vec![];
-        for state in ListState::OPTIONS {
-            if q.scope != Filter::Pending || state == ListState::Opened {
-                buttons.push((
-                    self.state_id(state),
-                    self.state_label(state),
-                    q.scope != Filter::Pending,
-                ));
-            }
-        }
-        for (id, value) in self.fields() {
-            buttons.push((
-                format!("openidea.filter.{id}"),
-                field_label(id, value.as_deref()),
-                true,
-            ));
-        }
-        if *q != ListQuery::opened(q.scope) {
-            buttons.push(("reset".into(), tr("Reset", "重置").into(), true));
+    pub fn state_tabs(&self) -> Vec<StateTab> {
+        let enabled = self.query.scope != Filter::Pending;
+        ListState::OPTIONS
+            .into_iter()
+            .filter(|&state| enabled || state == ListState::Opened)
+            .map(|state| StateTab {
+                id: self.state_id(state),
+                label: caption(state.key()),
+                count: self.counts[state as usize],
+                selected: self.query.state == state,
+                enabled,
+            })
+            .collect()
+    }
+
+    pub fn filter_controls(&self) -> Vec<(String, String)> {
+        let mut buttons = self
+            .fields()
+            .into_iter()
+            .map(|(id, value)| {
+                (
+                    format!("openidea.filter.{id}"),
+                    field_label(id, value.as_deref()),
+                )
+            })
+            .collect::<Vec<_>>();
+        if self.query != ListQuery::opened(self.query.scope) {
+            buttons.push(("reset".into(), tr("Reset filters", "重置筛选").into()));
         }
         buttons
     }
@@ -154,7 +162,7 @@ impl RequestList {
 #[derive(Default)]
 pub(crate) struct Picker {
     field: String,
-    known: std::collections::HashMap<String, Choice>,
+    known: HashMap<String, Choice>,
 }
 
 impl Picker {
@@ -202,8 +210,27 @@ impl Picker {
         }
         let field = self.field.as_str();
         let query = query.trim();
+        if field == "target" {
+            let branches = api.branches(page, query)?;
+            let more = branches.len() == PAGE;
+            let mut rows = Vec::with_capacity(branches.len());
+            for branch in branches {
+                let name = branch.name;
+                if !name.is_empty() {
+                    rows.push(json!({"name":name,"defaultBranch":branch.default_branch}));
+                    self.known.insert(
+                        name.clone(),
+                        Choice {
+                            id: name.clone(),
+                            name,
+                        },
+                    );
+                }
+            }
+            return Ok(json!({"rows":rows,"more":more}));
+        }
         let mut rows = vec![];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut error = None;
         let mut more = false;
         let mut append = |c: Candidate| {
@@ -242,7 +269,7 @@ impl Picker {
                 Err(e) => error = Some(e),
             }
         }
-        Ok(json!({"rows":rows,"more":more,"error":error,"manage":field=="label" && !api.demo()}))
+        Ok(json!({"rows":rows,"more":more,"error":error}))
     }
 
     pub fn initial(&mut self, api: &Api) -> ResultOf<serde_json::Value> {
@@ -253,12 +280,15 @@ impl Picker {
             .collect();
         let mut page = self.page(api, "", 1)?;
         page["selected"] = serde_json::json!(selected);
+        if self.field == "label" && !api.demo() {
+            page["colors"] = serde_json::json!(crate::api::LABEL_COLORS);
+        }
         Ok(page)
     }
 
     pub fn apply(&self, list: &RequestList, ids: &[String]) -> ResultOf<Option<ListQuery>> {
         let mut q = list.query.clone();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let values = ids
             .iter()
             .filter(|id| seen.insert(*id))
@@ -273,7 +303,7 @@ impl Picker {
             "author" => q.authors = values,
             "reviewer" => q.reviewers = values,
             "label" => q.labels = values,
-            "target" if values.len() <= 1 => q.target = values.into_iter().next().map(|v| v.name),
+            "target" if ids.len() <= 1 => q.target = values.into_iter().next().map(|v| v.name),
             "kinds" => {
                 q.kinds = if values.len() == kinds().len() {
                     vec![]
@@ -286,24 +316,52 @@ impl Picker {
         Ok((q != list.query).then_some(q))
     }
 
-    pub fn label_action(&mut self, api: &Api, create: bool) -> ResultOf<serde_json::Value> {
-        if self.field != "label" {
+    pub fn manage_labels(&self, api: &Api) -> ResultOf<()> {
+        if self.field != "label" || api.demo() {
             return Err("Action unavailable".into());
         }
-        if create {
-            if let Some(c) = new_label(api)? {
-                let row = serde_json::json!({"id":c.id,"name":c.name});
-                self.known.insert(c.id.clone(), c);
-                return Ok(row);
-            }
-        } else {
-            let url = format!(
-                "https://codeup.aliyun.com/{}/settings/labels",
-                api.repository_path()?
-            );
-            host::open_url(&url).map_err(|e| e.to_string())?;
+        let url = format!(
+            "https://codeup.aliyun.com/{}/settings/labels",
+            api.repository_path()?
+        );
+        host::open_url(&url).map_err(|e| e.to_string())
+    }
+
+    pub fn create_label(
+        &mut self,
+        api: &Api,
+        name: &str,
+        description: &str,
+        color: &str,
+    ) -> ResultOf<serde_json::Value> {
+        if self.field != "label" || api.demo() || !crate::api::LABEL_COLORS.contains(&color) {
+            return Err("Action unavailable".into());
         }
-        Ok(serde_json::Value::Null)
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 50 {
+            return Err(tr(
+                "Enter a label name of 1–50 characters.",
+                "请输入 1 至 50 个字符的类标名称。",
+            )
+            .into());
+        }
+        if !host::confirm(
+            tr("Create repository label", "新建仓库类标"),
+            &format!("{name} · {color}\n{description}"),
+        )
+        .map_err(|e| e.to_string())?
+        {
+            return Ok(serde_json::Value::Null);
+        }
+        let tag = api.save_label(None, name, description, color)?;
+        self.known.insert(
+            tag.id.clone(),
+            Choice {
+                id: tag.id.clone(),
+                name: tag.name.clone(),
+            },
+        );
+        Ok(serde_json::json!(tag))
     }
 }
 
@@ -342,57 +400,6 @@ fn candidates(api: &Api, field: &str, page: usize, text: &str) -> ResultOf<Vec<C
                 detail: tag.description,
             })
             .collect(),
-        "target" => api
-            .branches(page, text)?
-            .into_iter()
-            .map(|b| Candidate {
-                color: None,
-                choice: Choice {
-                    id: b.name.clone(),
-                    name: b.name,
-                },
-                detail: None,
-            })
-            .collect(),
         _ => unreachable!(),
     })
-}
-
-fn new_label(api: &Api) -> ResultOf<Option<Choice>> {
-    let Some(name) = host::input(tr("Label name", "类标名称"), None).map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 50 {
-        return Err(tr(
-            "Enter a label name of 1–50 characters.",
-            "请输入 1 至 50 个字符的类标名称。",
-        )
-        .into());
-    }
-    let Some(description) =
-        host::input(tr("Label description", "类标描述"), None).map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
-    let colors = crate::api::LABEL_COLORS.map(|color| PickItem::new(color, color));
-    let Some(color) =
-        host::pick(tr("Label color", "类标颜色"), &colors).map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
-    if !host::confirm(
-        tr("Create repository label", "新建仓库类标"),
-        &format!("{name} · {color}\n{description}"),
-    )
-    .map_err(|e| e.to_string())?
-    {
-        return Ok(None);
-    }
-    let tag = api.save_label(None, name, &description, &color)?;
-    Ok(Some(Choice {
-        id: tag.id,
-        name: tag.name,
-    }))
 }

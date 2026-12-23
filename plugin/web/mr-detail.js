@@ -3,8 +3,9 @@
 const strings = {
   ...pickerStrings, ...actionStrings, ...mrStrings,
   previous: ["Previous thread", "上一条讨论"], next: ["Next thread", "下一条讨论"],
+  restored: ["Request refreshed. Review it before trying again.", "合并请求已刷新，请核对后重新操作。"],
   tree: ["File tree", "文件树"], filter: ["Filter activity", "筛选动态"],
-  ...activityStrings,
+  ...activityStrings, ...readingStrings,
   versions: ["Versions", "版本动态"], allActivity: ["All activity", "全部动态"],
   noActivity: ["No matching activity", "暂无相关动态"],
   emptyComment: ["No comment yet", "暂无评论内容"],
@@ -12,8 +13,9 @@ const strings = {
   unavailable: ["Merge status not confirmed", "尚未确认可合并"],
   back: ["Back to requests", "返回合并请求列表"], refresh: ["Refresh", "刷新"],
   approve: ["Approve", "通过"],
-  overview: ["Overview", "概览"], files: ["Files", "文件改动"],
-  commits: ["Commits", "提交改动"], checks: ["Automated checks", "自动化检查"],
+  overview: ["Overview", "概览"],
+  openCheck: ["Build details", "构建详情"],
+  checks: ["Automated checks", "自动化检查"],
   comments: ["Comments", "全部评论"], unresolved: ["Unresolved", "待解决"],
   activity: ["Activity", "动态"],
   left: ["Compare from", "起始版本"], right: ["Compare to", "对比版本"],
@@ -24,6 +26,9 @@ const strings = {
   behind: ["Behind", "落后"], ahead: ["Ahead", "领先"],
   noDescription: ["No description", "暂无描述"], noLabels: ["No labels", "暂无类标"],
   nobody: ["No reviewers", "暂无评审人"], noCommits: ["No commits", "暂无提交"],
+  filesFailed: ["Could not load changed files", "文件改动加载失败"],
+  commitsFailed: ["Could not load commits", "提交记录加载失败"],
+  aiNeedsFiles: ["File statistics unavailable", "暂时无法获取文件统计"],
   noFiles: ["No changed files", "暂无文件改动"], version: ["Version ", "版本"],
   base: ["Target ", "目标版本"], changed: ["Updated target branch", "更新目标分支"],
   added: ["Added", "新增"],
@@ -33,6 +38,7 @@ const strings = {
 };
 
 let revision = 0;
+let recovering;
 let current;
 let busy = false;
 let pendingNavigation;
@@ -42,7 +48,14 @@ let page;
 let commitRequest;
 let threadFilter = "unresolved";
 let discussions = [];
-const ask = (action, args) => request(action, { ...args, revision });
+async function ask(action, args) {
+  const snapshot = revision;
+  let data = await request(action, { ...args, revision: snapshot });
+  while (data?.discussionTicket) {
+    data = await request("continueDiscussion", { ticket: data.discussionTicket, revision: snapshot });
+  }
+  return data;
+}
 
 function notice(message, error = false) {
   const box = $("notice");
@@ -65,7 +78,6 @@ async function run(task) {
   busy = true;
   $("publish").querySelector(".primary").disabled = $("save-draft").disabled = true;
   $("left").disabled = $("right").disabled = true;
-  notice("");
   document.body.setAttribute("aria-busy", "true");
   try {
     await task();
@@ -83,13 +95,6 @@ async function run(task) {
     pendingNavigation = undefined;
     if (next && !savedNeedsRefresh) void navigate(next.name, next.args);
   }
-}
-
-function count(id, n) {
-  const badge = $(id);
-  badge.hidden = n == null;
-  badge.textContent = n > 99 ? "99+" : n;
-  badge.title = n == null ? "" : String(n);
 }
 
 function ref(value) {
@@ -144,8 +149,78 @@ function compare(left, right, destination = "files") {
   });
 }
 
+function loadFailure(title, message, retry) {
+  const panel = node("div", "load-failure");
+  panel.setAttribute("role", "status");
+  const actions = node("div", "actions");
+  actions.append(button(t("retry"), retry));
+  if (!sample) actions.append(button(t("web"), () => run(() => ask("web")), "link"));
+  panel.append(node("strong", "", t(title)), node("span", "muted", message), actions);
+  return panel;
+}
+
+// A response belongs to the overview that requested it, even when the same MR is refreshed.
+async function loadTree(m) {
+  const root = $("paths");
+  root.inert = true;
+  root.setAttribute("aria-busy", "true");
+  $("ai").disabled = true;
+  try {
+    const tree = await ask("fileTree");
+    if (current !== m) return;
+    m.tree = tree;
+    m.treeError = null;
+  } catch (error) {
+    if (current !== m) return;
+    m.treeError = error.message;
+  }
+  renderTree(m);
+}
+
+function treeFailure() {
+  return loadFailure("filesFailed", current.treeError, () => run(async () => {
+    const data = current;
+    await loadTree(data);
+    if (current !== data) return;
+    // File anchors in the activity feed depend on the loaded tree.
+    if (data.tree) data.activityUntil = 0;
+    if (page === "files") await show("files");
+    else if (data.tree && page === "overview") void activity();
+  }));
+}
+
+function renderTree(m) {
+  const tree = m.tree;
+  setCount($("file-count"), tree?.count);
+  const totals = $("change-totals");
+  totals.replaceChildren();
+  totals.hidden = !!m.treeError || (!!tree && !tree.totals);
+  if (tree?.totals) totals.append(node("strong", "plus", "+" + tree.totals.added), node("strong", "minus", "−" + tree.totals.deleted));
+  updateAiLimit(m);
+  const root = $("paths");
+  root.inert = false;
+  root.removeAttribute("aria-busy");
+  $("reading-tools").hidden = !tree?.count;
+  $("file-empty").hidden = true;
+  if (tree) {
+    readKeys = new Set(tree.read);
+    selectedFile = tree.selected;
+    paths(tree);
+    filterTree();
+  } else if (m.treeError) {
+    selectedFile = undefined;
+    readKeys.clear();
+    visibleFiles = [];
+    updateProgress();
+    root.replaceChildren(treeFailure());
+  }
+}
+
 function paths(data) {
   const root = $("paths");
+  const top = $("tree-side").scrollTop;
+  const collapsed = new Set(Array.from(root.querySelectorAll("details")).filter(el =>
+    el.hasAttribute("data-expanded") ? el.dataset.expanded === "false" : !el.open).map(el=>el.dataset.key));
   root.replaceChildren();
   const folders = new Map([[null, { parent: root, depth: 0 }]]);
   for (const entry of data.files) {
@@ -154,7 +229,8 @@ function paths(data) {
     const label = node("span", "name", entry.label);
     if (!file) {
       const folder = node("details");
-      folder.open = true;
+      folder.dataset.key = entry.key;
+      folder.open = !collapsed.has(entry.key);
       const heading = node("summary", "path folder");
       heading.style.setProperty("--indent", 6 + 15 * depth + "px");
       heading.append(iconNode("chevron-right"), iconNode("folder"), label);
@@ -163,20 +239,32 @@ function paths(data) {
       folders.set(entry.key, { parent: folder, depth: depth + 1 });
       continue;
     }
-    const row = button("", () => navigate("files", { initialComparisonKey: entry.key }), "path");
+    const row = button("", () => navigate("files", { rowKey: entry.key }), "path");
     row.style.setProperty("--indent", 28 + 15 * depth + "px");
     row.title = file.path;
     row.append(changeIcon(file.path, file.status), label);
     if (file.added) row.append(node("small", "plus", "+" + file.added));
     if (file.deleted) row.append(node("small", "minus", "−" + file.deleted));
-    parent.append(row);
+    parent.append(decorateFile(entry, row));
   }
+  $("tree-side").scrollTop = top;
   if (!data.count) root.append(node("p", "muted", t("noFiles")));
+}
+
+// A keyed editor belongs to one MR. Reuse only the presentation of an
+// unchanged snapshot, never its row keys for actions in the next revision.
+function sameSnapshot(m) {
+  return current && current.number === m.number && current.state === m.state &&
+    current.left === m.left && current.right === m.right && current.base === m.base &&
+    current.versions.length === m.versions.length && m.versions.every(({id, sha}, i) =>
+      sha && current.versions[i].id === id && current.versions[i].sha === sha);
 }
 
 function render(result) {
   revision = result.revision;
   const m = result.overview;
+  const retain = sameSnapshot(m);
+  const totals = retain ? $("change-totals") : node("span");
   if (current?.right !== m.right) {
     const input = $("content");
     if (current) {
@@ -186,10 +274,22 @@ function render(result) {
     input.value = commentDrafts.get(m.right) || "";
     showPreview(false);
   }
+  if (!current) {
+    prepareReading(m.reading?.layout);
+    prepareActivityFilter(m.reading?.layout?.activity || "all");
+  }
+  if (!retain) {
+    discussions = [];
+    selectedFile = undefined;
+    visibleFiles = [];
+    readKeys.clear();
+  }
   current = m;
+  baseline = m.reading?.baseline;
   $("nav").hidden = false;
   $("title").textContent = $("title").title = document.title = m.title;
   displayActions(m);
+  clearTimeout(checkTimer);
   const state = node("span", "state", m.stateLabel);
   state.dataset.state = m.state;
   const meta = $("meta");
@@ -201,7 +301,8 @@ function render(result) {
     divergence.title = t("behind") + " " + m.behind + " · " + t("ahead") + " " + m.ahead;
     meta.append(divergence);
   }
-  if (m.totals) meta.append(node("strong", "plus", "+" + m.totals.added), node("strong", "minus", "−" + m.totals.deleted));
+  totals.id = "change-totals";
+  meta.append(totals);
   const conditions = $("conditions");
   conditions.replaceChildren();
   if (m.conflicts !== "HAS_CONFLICT") resolvingLocally = false;
@@ -214,16 +315,22 @@ function render(result) {
   }
   if (m.conflicts !== "HAS_CONFLICT" && m.requirements != null) conditions.append(node("span", "", t(m.requirements ? "passed" : "unmet")));
   conditions.hidden = !conditions.childElementCount || ["MERGED","CLOSED"].includes(m.state);
-  count("file-count", m.count);
   updateDiscussionTools();
   $("reviewers").replaceChildren(...m.reviewers.map(p => person(p.name,
-    t(p.status === "PASS" ? "pass" : p.status === "NOT_PASS" ? "reject" : "pending"))));
+    t(p.status === "PASS" ? "pass" : p.status === "NOT_PASS" ? "reject" :
+      p.commented ? "commented" : p.commented === false ? "notCommented" : "pending"))));
   if (!m.reviewers.length) $("reviewers").append(node("span", "muted", t("nobody")));
   const description = $("markdown-preview");
+  const expanded = retain && description.nextElementSibling?.matches(".fold-button[aria-expanded=true]");
+  if (description.nextElementSibling?.matches(".fold-button")) description.nextElementSibling.remove();
+  description.classList.remove("folded");
   if (m.description.html) description.innerHTML = m.description.html;
   else description.replaceChildren(node("div", "plain", m.description.text || t("noDescription")));
+  if (description.textContent.length > 900 || description.querySelectorAll("p,li,pre,tr").length > 16) foldMarkdown(description, expanded);
   description.classList.toggle("empty", !m.description.text && !m.description.html);
-  paths(m);
+  if (!retain) $("paths").replaceChildren();
+  if (m.tree || m.treeError || !retain) renderTree(m);
+  if (!m.tree && !m.treeError) m.pendingTree = loadTree(m);
   setVersions();
   const patch = m.versions.find(p => p.id === m.right);
   $("draft-panel").hidden = sample;
@@ -231,13 +338,14 @@ function render(result) {
   $("comment-version").textContent = patch?.source ? t("version") + patch.version : "";
 }
 
+const draftLoads = new WeakMap();
 async function loadDrafts(target, selecting) {
   const list = node("div");
-  target.replaceChildren(list);
-  list.setAttribute("aria-busy", "true");
+  draftLoads.set(target, list);
+  target.inert = true;
+  target.setAttribute("aria-busy", "true");
   try {
     const drafts = await ask("drafts");
-    if (!list.isConnected) return;
     if (!drafts.length) list.append(node("small", "muted", t("noDrafts")));
     else if (selecting) list.append(node("strong", "", t("includeDrafts")));
     for (const c of drafts) {
@@ -255,7 +363,12 @@ async function loadDrafts(target, selecting) {
   } catch (error) {
     list.append(node("span", "error", error.message), button(t("retry"), () => loadDrafts(target, selecting)));
   } finally {
-    list.removeAttribute("aria-busy");
+    if (draftLoads.get(target) === list) {
+      draftLoads.delete(target);
+      target.inert = false;
+      target.removeAttribute("aria-busy");
+      if (selecting || $("draft-panel").open) target.replaceChildren(list);
+    }
   }
 }
 
@@ -265,11 +378,16 @@ async function activity() {
   const target = $("discussion");
   const token = ++activityRequest;
   const data = current;
-  target.replaceChildren();
   if (data.comments === 0) {
+    target.replaceChildren();
     target.removeAttribute("aria-busy");
     discussions = [];
+    filterTree();
     return renderTimeline();
+  }
+  if (data.activityUntil > Date.now()) {
+    if ($("activity-filter").value === "file") renderTimeline();
+    return;
   }
   // Keep this request's existing comments in place until the refresh completes.
   target.setAttribute("aria-busy", "true");
@@ -277,53 +395,106 @@ async function activity() {
   try {
     const list = await ask("activity");
     if (current !== data || token !== activityRequest) return;
+    target.replaceChildren();
     discussions = list;
+    data.activityUntil = Date.now() + 30_000;
   } catch (error) {
     if (current === data && token === activityRequest) target.replaceChildren(node("span","error", error.message), button(t("retry"), activity));
   } finally {
     if (token === activityRequest) {
       target.removeAttribute("aria-busy");
-      if (current === data) renderTimeline();
+      if (current === data) { renderTimeline(); filterTree(); }
     }
   }
 }
 
+function rememberFile(key) {
+  if (!current.tree || !key) return;
+  selectedFile = current.tree.selected = key;
+  filterTree();
+}
+
 function onTabEvent(message) {
+  if (message.event === "composeLine" && message.revision === revision && page === "files" && !$("embedded").hidden) {
+    composeReview({key:message.key, path:message.preview.path, preview:message.preview,
+      send: command => request("review", {revision:message.revision, command})});
+    return;
+  }
+  if (message.event === "selectedFile" && current?.tree && message.revision === revision) {
+    closeComposer();
+    rememberFile(message.key);
+    return;
+  }
   if (message.event === "reconnected" && !current) return load();
+  if (message.event === "restore" && current && !recovering && !$("operation").open) return load();
   if (message.event !== "discussionChanged" || !current || message.revision !== revision) return;
+  current.activityUntil = 0;
   current.comments = message.comments;
   current.unresolved = message.unresolved;
   updateDiscussionTools();
-  if (page === "overview") void activity();
+  if (page === "overview") {
+    activityPending = true;
+    loadVisibleSections();
+  }
 }
 
 function updateDiscussionTools() {
-  count("comment-count", current.comments);
-  count("pending-count", current.unresolved);
+  setCount($("comment-count"), current.comments);
+  setCount($("pending-count"), current.unresolved);
   const n = current[threadFilter];
   $("discussion-label").textContent = t(threadFilter) + (n == null ? "" : " " + (n > 99 ? "99+" : n));
   $("previous").disabled = $("next").disabled = n === 0;
   $("discussion-filter").classList.toggle("selected", page === threadFilter);
 }
 
+let checkTimer;
+function scheduleChecks() {
+  clearTimeout(checkTimer);
+  if (!tabVisible || page !== "checks" || !current?.checks?.running) return;
+  checkTimer = setTimeout(() => {
+    if (busy || $("operation").open) scheduleChecks();
+    else void navigate("checks");
+  }, Math.max(1000,current.checks.until - Date.now()));
+}
+
+async function loadChecks() {
+  const data = current;
+  if (data.checks?.until > Date.now()) return;
+  const report = await ask("checks");
+  if (current !== data) return;
+  const running = report.running || report.tasks.some(task => !task.invalid && /^(pending|queued|in_progress|processing|running|waiting|created)$/i.test(task.state));
+  data.checks = report.error ? null : {running,until:Date.now() + (running ? 15_000 : report.tasks.length ? 120_000 : 15_000)};
+  renderChecks(report);
+}
+
 function renderChecks(report) {
   const root = $("report");
+  const expanded = new Set([...root.querySelectorAll("details[open]")].map(el=>el.dataset.check));
+  const top = $("checks").scrollTop;
   root.replaceChildren(node("div", "check-summary", report.summary));
   if (report.error) {
     root.append(node("p", "error", report.error), button(t("retry"), () => navigate("checks")));
   }
   for (const task of report.tasks) {
     const details = node(task.details ? "details" : "div", "check-task");
+    details.dataset.check = JSON.stringify([task.name,task.tag]);
+    if (expanded.has(details.dataset.check)) details.open = true;
     const row = node(task.details ? "summary" : "div", "check-row");
     const state = task.state.toLowerCase();
-    const [icon, tone] = ["pass", "success", "passed"].includes(state) ? ["success", "plus"] :
-      ["fail", "failed", "error"].includes(state) ? ["error", "error"] : ["clock", "muted"];
+    const [icon, tone] = task.invalid ? ["clock", "muted"] : ["pass", "success", "passed"].includes(state) ? ["success", "plus"] :
+      ["fail", "failed", "failure", "error"].includes(state) ? ["error", "error"] : ["clock", "muted"];
     row.append(iconNode(icon), node("strong", "", task.name), node("span", "muted", task.tag), node("span", tone, task.state));
+    if (Number.isInteger(task.link)) {
+      const link = button(t("openCheck"), () => void run(() => ask("openCheck", { index: task.link })), "link");
+      link.addEventListener("click", e => e.preventDefault());
+      row.append(link);
+    }
     if (task.details) row.append(iconNode("chevron-right"));
     details.append(row);
     if (task.details) details.append(node("div", "plain muted", task.details));
     root.append(details);
   }
+  $("checks").scrollTop = top;
 }
 
 // Branch divergence changes after a merge. The badge and list use the same patch history.
@@ -332,10 +503,11 @@ function loadCommits() {
     const pending = ask("commits");
     commitRequest = pending;
     pending.then(rows => {
-      if (pending === commitRequest) count("commit-count", rows.length);
+      if (pending === commitRequest) setCount($("commit-count"), rows.length);
     }, error => {
       if (pending !== commitRequest) return;
       commitRequest = undefined;
+      setCount($("commit-count"), null);
       console.warn("Could not load MR commits", error.message);
     });
   }
@@ -345,53 +517,182 @@ function loadCommits() {
 async function show(name, args) {
   const reviewing = ["files", "comments", "unresolved", "commit"].includes(name);
   const selected = name === "commit" ? "commits" : reviewing ? "files" : name;
-  if (name === "commits" && !$("commits").childElementCount) {
-    const commits = await loadCommits();
-    const list = new CommitListPreview($("commits"), ask, commit => navigate("commit", commit));
-    list.append(commits);
-    if (!commits.length) $("commits").append(node("p","muted", t("noCommits")));
+  if (name === "commits" && $("commits").inert) {
+    const root = $("commits");
+    try {
+      const commits = await loadCommits();
+      const fragment = document.createDocumentFragment();
+      const list = new CommitListPreview(fragment, ask, commit => navigate("commit", commit));
+      list.append(commits);
+      if (!commits.length) fragment.append(node("p","muted", t("noCommits")));
+      root.replaceChildren(fragment);
+    } catch (error) {
+      root.replaceChildren(loadFailure("commitsFailed", error.message, () => {
+        root.inert = true;
+        navigate("commits");
+      }));
+    } finally {
+      root.inert = false;
+    }
   } else if (name === "checks") {
-    renderChecks(await ask("checks"));
+    await loadChecks();
   } else if (name === "commit") {
     revision = (await ask("commit", { sha: args.id })).revision;
   } else if (name === "comments" || name === "unresolved") {
     revision = (await ask(args ? "stepThread" : "comments", { unresolved: name === "unresolved", ...args })).revision;
     threadFilter = name;
   }
-  if (!reviewing || name === "files") {
-    revision = (await ask("files", { locate: args?.initialComparisonKey })).revision;
+  if (name === "files") await current.pendingTree;
+  let comparisonPrefix;
+  // The overview starts in Files mode. Asking the host to reset it again
+  // would queue first paint behind the tree and history requests.
+  const resetReview = !reviewing && ["commit", "comments", "unresolved"].includes(page);
+  if (resetReview || name === "files" || (page === "files" && !reviewing)) {
+    const result = await ask("files", { locate: args?.rowKey });
+    ({ revision, comparisonPrefix } = result);
+    rememberFile(result.selected ?? args?.rowKey ?? selectedFile);
   }
+  closeComposer();
   page = name;
+  scheduleChecks();
   updateDiscussionTools();
   $("side-tools").hidden = name !== "overview";
   actionVisibility(current, name);
-  for (const tab of document.querySelectorAll("[data-page]")) tab.setAttribute("aria-selected", String(tab.dataset.page === selected));
+  selectTab(selected);
+  $("changes").setAttribute("aria-labelledby", name === "commit" ? "tab-commits" : "tab-files");
+  $("tab-commits").setAttribute("aria-controls", name === "commit" ? "changes" : "commits");
   for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== (reviewing ? "changes" : name);
   const comparison = $("comparison");
   document.querySelector(".paths").prepend($("versions"));
+  const nav = $("file-navigation");
+  nav.hidden = name !== "files" || !current.tree?.count;
+  $("changes").append(nav);
   comparison.replaceChildren();
-  if (name === "files") comparison.append($("versions"));
+  if (name === "files") comparison.append($("versions"),nav);
   if (name === "commit") {
-    const back = button(t("commitBack"), () => navigate("commits"), "link");
-    back.prepend(iconNode("arrow-left"));
+    const back = commitBackButton(navigate);
     comparison.append(back);
+    back.focus();
   }
-  // Hiding the panel keeps the file tree, selection and Diff scroll position mounted.
-  if (reviewing) await showReview($("embedded"), revision, args?.initialComparisonKey);
-  if (name === "overview") void activity();
+  const native = $("embedded");
+  const discussion = $("discussion-pane");
+  $("file-error").hidden = true;
+  if (reviewing) {
+    const threads = name === "comments" || name === "unresolved";
+    const unavailable = name === "files" && !current.tree;
+    native.hidden = threads || unavailable;
+    discussion.hidden = !threads;
+    discussion.replaceChildren();
+    if (unavailable) {
+      await openidea.tab.review(null);
+      $("file-error").replaceChildren(treeFailure());
+      $("file-error").hidden = false;
+    } else if (threads) {
+      await openidea.tab.review(null);
+      await showDiscussion(discussion, revision);
+    } else {
+      const mount = rowKey => openidea.tab.review(native, revision, rowKey && comparisonPrefix + rowKey);
+      await mount(args?.rowKey ?? (name === "files" ? selectedFile : undefined));
+      if (name === "files" && current.active && current.base && current.latest && !sample) {
+        const toggle = button(reviewLabel("draft"), () => run(async () => {
+          closeComposer();
+          if (discussion.hidden) {
+            native.hidden = true;
+            discussion.hidden = false;
+            toggle.textContent = reviewLabel("back");
+            await showDiscussion(discussion, revision, selectedFile);
+          } else {
+            const selected = discussion.querySelector('.rv-row[aria-pressed="true"]')?.dataset.key;
+            discussion.hidden = true;
+            discussion.replaceChildren();
+            native.hidden = false;
+            toggle.textContent = reviewLabel("draft");
+            rememberFile(selected);
+            await mount(selectedFile);
+          }
+        }), "text-action");
+        comparison.append(toggle);
+      }
+    }
+  }
+  if (name === "overview") {
+    if (selectedFile && current.tree) {
+      const row = $("paths").querySelector(".file-entry.selected");
+      if (row && !row.hidden) row.scrollIntoView({block:"nearest"});
+    }
+    activityPending = true;
+    loadVisibleSections();
+  }
+}
+
+let tabVisible = true;
+let activityPending = false;
+let factsPending = false;
+let historyPending = false;
+
+function loadVisibleSections() {
+  if (!tabVisible || !current) return;
+  if (historyPending) {
+    historyPending = false;
+    void loadCommits();
+  }
+  if (page !== "overview") return;
+  if (activityPending) {
+    activityPending = false;
+    void activity();
+  }
+  loadVisibleFacts();
+}
+
+function loadVisibleFacts() {
+  if (!tabVisible || !factsPending || page !== "overview" || $("info-side").hidden) return;
+  factsPending = false;
+  void displayLabels();
+  if (!sample) void displayItems();
 }
 
 async function reloadPage() {
-  const data = await ask("load");
+  const data = await ask("load", { visible: tabVisible });
   savedNeedsRefresh = false;
   commitRequest = undefined;
-  $("commits").replaceChildren();
-  count("commit-count", null);
+  $("commits").inert = true;
+  if (!sameSnapshot(data.overview)) {
+    $("commits").replaceChildren();
+    setCount($("commit-count"), null);
+  }
+  // Retire requests for the preceding snapshot even when this sidebar is hidden.
+  factsPending = true;
+  ++labelRequest;
+  ++itemRequest;
+  $("linked").inert = true;
   render(data);
-  await show(page === "commit" ? "commits" : page || "overview");
-  void displayLabels();
-  if (!sample) void displayItems();
-  void loadCommits();
+  const { remount } = data;
+  if (remount?.draft) {
+    if (current.right === remount.patch) $("content").value = remount.draft;
+    else commentDrafts.set(remount.patch, remount.draft);
+  }
+  const destination = remount?.page || (page === "commit" ? "commits" : page || "overview");
+  historyPending = destination !== "commits";
+  await show(destination);
+  if (destination !== "overview") loadVisibleSections();
+  if (remount?.interrupted) throw new Error(t("restored"));
+}
+
+// Several reads can arrive together after idle reclamation. Recover once and
+// only resume navigation that does not rely on stale rows or write decisions.
+async function recoverRequest(action, payload) {
+  const previous = current;
+  recovering ??= reloadPage().finally(() => { recovering = undefined; });
+  await recovering;
+  if (["checks", "comments", "compare", "files", "description", "drafts", "markdown"].includes(action)) {
+    if (action === "files") {
+      await current.pendingTree;
+      if (payload.locate && !sameSnapshot(previous)) throw new Error(t("restored"));
+    }
+    return request(action, { ...payload, revision });
+  }
+  if (action === "commits") return loadCommits();
+  throw new Error(t("restored"));
 }
 
 function load() {
@@ -410,6 +711,7 @@ function prepareLayout() {
     const hasInfo = !$("info-side").hidden;
     tree.setAttribute("aria-expanded", String(hasTree));
     info.setAttribute("aria-expanded", String(hasInfo));
+    if (hasInfo) loadVisibleFacts();
     splitter.hidden = !hasTree || narrow.matches;
     const max = Math.min(540, innerWidth - (hasInfo && !compact.matches ? 690 : 390));
     const width = Math.max(215, Math.min(max, preferred));
@@ -418,15 +720,32 @@ function prepareLayout() {
     splitter.setAttribute("aria-valuemax", Math.max(215, max));
     splitter.setAttribute("aria-valuenow", width);
   }
+  let showTree = true, showInfo = true;
+  restoreLayout = settings => {
+    if (!settings) return;
+    preferred = settings.width;
+    showTree = settings.tree;
+    showInfo = settings.info;
+    resetLayout();
+  };
+  saveLayout = () => {
+    if (!current) return;
+    const layout = {width:Math.round(preferred),tree:showTree,info:showInfo,
+      filter:$("file-filter").value,activity:$("activity-filter").value};
+    void saveReading({kind:"layout",layout}).catch(e=>notice(e.message,true));
+  };
   function resetLayout() {
-    $("tree-side").hidden = narrow.matches;
-    $("info-side").hidden = compact.matches;
+    $("tree-side").hidden = narrow.matches || !showTree;
+    $("info-side").hidden = compact.matches || !showInfo;
     layout();
   }
   for (const toggle of [tree, info]) {
     toggle.onclick = () => {
       const side = $(toggle.getAttribute("aria-controls"));
       side.hidden = !side.hidden;
+      if (toggle === tree && !narrow.matches) showTree = !side.hidden;
+      if (toggle === info && !compact.matches) showInfo = !side.hidden;
+      saveLayout();
       if (!side.hidden && narrow.matches) $(toggle === tree ? "info-side" : "tree-side").hidden = true;
       layout();
     };
@@ -435,6 +754,7 @@ function prepareLayout() {
     preferred = Math.max(215, Math.min(Number(splitter.getAttribute("aria-valuemax")), px));
     layout();
   }
+  splitter.onlostpointercapture = () => saveLayout();
   splitter.onpointerdown = event => splitter.setPointerCapture(event.pointerId);
   splitter.onpointermove = event => {
     if (splitter.hasPointerCapture(event.pointerId)) resize(event.clientX);
@@ -443,16 +763,20 @@ function prepareLayout() {
     if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
       event.preventDefault();
       resize(Number(splitter.getAttribute("aria-valuenow")) + (event.key === "ArrowLeft" ? -12 : 12));
+      saveLayout();
     }
   };
-  splitter.ondblclick = () => resize(270);
+  splitter.ondblclick = () => { resize(270); saveLayout(); };
   narrow.onchange = compact.onchange = resetLayout;
   window.addEventListener("resize", layout);
   resetLayout();
 }
 
 async function start() {
-  await initTab(onTabEvent);
+  const tab = await initTab(onTabEvent);
+  inboxWindow = tab.window;
+  tabVisible = tab.visible;
+  restoreSession = recoverRequest;
   for (const el of document.querySelectorAll("[data-text]")) el.textContent = t(el.dataset.text);
   for (const el of document.querySelectorAll("[data-label]")) {
     el.title = t(el.dataset.label);
@@ -463,14 +787,27 @@ async function start() {
   $("back").onclick = () => openidea.tab.close();
   $("refresh").onclick = load;
   $("web").onclick = () => run(() => ask("web"));
+  openidea.tab.onChange(({ visible }) => {
+    tabVisible = visible;
+    scheduleChecks();
+    if (visible && page === "overview" && current?.activityUntil <= Date.now()) activityPending = true;
+    if (!visible) return;
+    if (resolvingLocally && !busy && !$("operation").open) void load();
+    else loadVisibleSections();
+  });
   prepareActions();
   prepareLayout();
-  actionMenu("discussion-filter");
   $("previous").onclick = () => navigate(threadFilter, { backward: true });
   $("next").onclick = () => navigate(threadFilter, { backward: false });
-  prepareActivityFilter("all");
+  $("file-search").placeholder = t("searchFiles");
+  for (const id of ["file-before","file-after","previous","next"]) {
+    $(id).title += " · Alt+" + (["previous","next"].includes(id) ? "Shift+" : "") + (["file-before","previous"].includes(id) ? "↑" : "↓");
+  }
   showPreview = markdownControls($("content"), $("comment-preview"), ask, t("emptyComment"));
-  for (const tab of document.querySelectorAll("[data-page]")) tab.onclick = () => navigate(tab.dataset.page);
+  bindTabs(navigate);
+  for (const option of $("discussion-options").querySelectorAll("[data-page]")) {
+    option.onclick = () => navigate(option.dataset.page);
+  }
   $("content").placeholder = t("commentHint");
   $("draft-panel").ontoggle = () => {
     if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
@@ -486,6 +823,7 @@ async function start() {
         $("content").value = "";
         showPreview(false);
       }
+      if (!result.overview.tree) result.overview.treeError = current.treeError;
       render(result);
       if (publication === "draft") {
         if ($("draft-panel").open) void loadDrafts($("draft-list"), false);

@@ -1,35 +1,33 @@
 "use strict";
 
-// Both creation and detail tabs send only revision-bound commands. Source text
-// is fetched on selection, never from the checkout or an external web service.
+// Codeup discussions and draft line comments need controls outside the read-only host surface.
 const reviewText = {
   expand: ["Expand all", "全部展开"], collapse: ["Collapse all", "全部折叠"],
   flat: ["Flat list", "平铺列表"], folders: ["Group by directory", "按目录分组"],
   locate: ["Locate file", "定位文件"], files: ["Files", "文件"],
   prev: ["Previous change", "上一处改动"], next: ["Next change", "下一处改动"],
   inline: ["Unified", "统一视图"], split: ["Side by side", "并排视图"],
-  toolWindow: ["Native review", "原生评审"],
+  draft: ["Line comment / draft", "行评与草稿"],
+  back: ["Back to native review", "返回原生评审"],
   native: ["Open in IDE Diff", "在 IDE Diff 中打开"], empty: ["Empty file", "空文件"],
   line: ["Add line comment", "添加行内评论"], retry: ["Retry", "重试"],
+  reply: ["Publish reply", "发布回复"], number: ["Line number", "行号"],
+  left: ["Left", "左侧"], right: ["Right", "右侧"],
+  missingLine: ["Line not found in this file", "当前文件中没有这一行"],
   newline: ["No newline at end of file", "文件末尾无换行"],
 };
 const reviewLabel = key => reviewText[key][language];
 
-async function showReview(slot, revision, initialKey) {
-  if (slot.dataset.revision === String(revision) && slot.childElementCount && !initialKey) return;
+async function showDiscussion(slot, revision, initialKey) {
   const pane = new ReviewPane(slot, revision);
-  slot.dataset.revision = revision;
   await pane.load(initialKey);
 }
 
 class ReviewPane {
   constructor(slot, revision) {
-    this.slot = slot;
     this.revision = revision;
     this.tree = node("div", "rv-list");
     this.tools = node("div", "rv-tools");
-    this.native = button(reviewLabel("toolWindow"), () => this.action("native"), "rv-tool rv-native");
-    this.tools.append(this.native);
     this.heading = node("div", "rv-tools");
     this.message = node("div", "rv-message");
     this.message.setAttribute("role", "alert");
@@ -39,7 +37,10 @@ class ReviewPane {
     this.selection = 0;
     this.split = slot.clientWidth >= 920;
     const side = node("div", "rv-side");
-    side.append(this.tools, this.tree);
+    const search = node("output", "rv-search");
+    side.append(this.tools, this.tree, search);
+    this.finder = quickSearch(this.tree, search, "button.rv-row", row => this.activate(row));
+    this.tree.addEventListener("keydown", event => this.treeKey(event));
     const main = node("div", "rv-main");
     main.append(this.heading, this.message, this.transcript, this.body);
     slot.replaceChildren(side, main);
@@ -60,6 +61,7 @@ class ReviewPane {
       const data = await this.send("tree");
       if (!this.tree.isConnected) return;
       this.render(data);
+      if (!data.discussion && data.selected) key = data.selected;
       const first = key || data.selected || data.rows.find(row => row.path || this.isThread(row))?.key;
       if (first) {
         if (key) await this.navigate("locate", key);
@@ -73,6 +75,25 @@ class ReviewPane {
   error(error, retry) {
     this.message.replaceChildren(node("span", "", error.message));
     if (retry) this.message.append(button(reviewLabel("retry"), retry, "link"));
+  }
+
+  activate(element) {
+    const key = element.dataset.key;
+    const row = this.data.rows.find(item => item.key === key);
+    if (!row?.path) return element.click();
+    return this.open(key);
+  }
+
+  treeKey(event) {
+    if (event.isComposing || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const row = this.data.rows.find(item => item.key === event.target.dataset.key);
+    if (!row) return;
+    event.preventDefault();
+    const right = event.key === "ArrowRight";
+    if (row.expandable && Boolean(row.expanded) !== right) return event.target.click();
+    const key = right ? this.data.rows.find(item => item.parent === row.key)?.key : row.parent;
+    this.treeRows.get(key)?.focus();
   }
 
   async navigate(kind, key) {
@@ -93,8 +114,9 @@ class ReviewPane {
   }
 
   render(data) {
+    const focusKey = this.tree.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     this.data = data;
-    this.tools.replaceChildren(this.native);
+    this.tools.replaceChildren();
     if (!data.discussion) this.tools.append(
       iconButton(reviewLabel(data.flat ? "folders" : "flat"), data.flat ? "folder" : "list", () => this.navigate("setGrouping", !data.flat))
     );
@@ -115,15 +137,19 @@ class ReviewPane {
       if (depth == null) continue;
       if (row.expanded) children.set(row.key, depth + 1);
       const actionable = row.path || this.isThread(row);
-      const el = row.expandable || actionable ? button("", () => row.expandable ?
-        this.navigate(row.expanded ? "collapse" : "expand", row.key) : this.select(row.key), "rv-row") :
+      const el = row.expandable || actionable ? button("", event => {
+        if (event.detail > 1 || this.writing) return;
+        if (row.expandable) return this.navigate(row.expanded ? "collapse" : "expand", row.key);
+        if (row.key !== this.key) void this.select(row.key);
+      }, "rv-row") :
         node("div", "rv-row");
       el.style.setProperty("--row-indent", 7 + depth * 13 + "px");
       el.title = row.path || row.label;
       if (row.expandable) el.setAttribute("aria-expanded", String(row.expanded));
+      el.dataset.key = row.key;
       if (actionable) {
         el.setAttribute("aria-pressed", String(row.key === this.key));
-        if (row.path) el.ondblclick = () => this.open(row.key);
+        if (row.path) el.ondblclick = () => this.activate(el);
       }
       if (row.expandable) {
         el.append(iconNode(row.expanded ? "chevron-down" : "chevron-right"), iconNode("folder"));
@@ -134,12 +160,14 @@ class ReviewPane {
       } else if (expui.has(row.icon)) {
         el.append(iconNode(row.icon));
       }
-      el.append(node("span", "rv-name", row.label));
+      el.append(node("span", "rv-name find-text", row.label));
       if (row.detail) el.append(node("span", "rv-detail", row.detail));
       this.treeRows.set(row.key, el);
       fragment.append(el);
     }
     this.tree.replaceChildren(fragment);
+    this.finder.refresh();
+    if (focusKey) this.treeRows.get(focusKey)?.focus({ preventScroll: true });
   }
 
   reveal() {
@@ -159,10 +187,8 @@ class ReviewPane {
       const data = await this.send(kind, args);
       if (ticket !== this.selection || !this.tree.isConnected) return;
       this.message.replaceChildren();
-      if (kind === "button" && ["reply", "resolve", "reopen"].includes(args.id)) {
-        this.render(data);
-        const next = data.selected || data.rows.find(row => this.isThread(row) || row.path)?.key;
-        await this.select(next);
+      if (kind === "button" && ["resolve", "reopen"].includes(args.id)) {
+        await this.refreshDiscussion(data);
       }
     } catch (error) {
       if (ticket === this.selection) this.error(error);
@@ -171,8 +197,34 @@ class ReviewPane {
     }
   }
 
+  compose(key, target) {
+    const row = this.data.rows.find(r => r.key === key);
+    if (!row || this.writing || key !== this.key) return;
+    composeReview({key, target, path:row.path, reply:!target, send: async command => {
+      if (key !== this.key || !this.tree.isConnected || this.writing) throw new Error(t("editStale"));
+      this.writing = true;
+      try {
+        const result = await this.send(command.kind, command);
+        if (command.kind === "reply") await this.refreshDiscussion(result);
+      } finally { this.writing = false; }
+    }});
+  }
+
+  async refreshDiscussion(data) {
+    if (!this.tree.isConnected) return;
+    if (!data.discussion) {
+      // The write succeeded but the host fell back to Files. Retry only the read.
+      this.draw = null;
+      for (const el of [this.tree, this.tools, this.heading, this.transcript, this.body]) el.replaceChildren();
+      this.error(new Error(t("savedReload")), () => navigate(page));
+      return;
+    }
+    this.render(data);
+    await this.select(data.selected || data.rows.find(row => this.isThread(row) || row.path)?.key);
+  }
+
   async select(key) {
-    if (this.writing && key !== this.data.selected && this.data.selected) return;
+    closeComposer();
     const ticket = ++this.selection;
     this.treeRows.get(this.key)?.setAttribute("aria-pressed", "false");
     this.key = key;
@@ -189,17 +241,23 @@ class ReviewPane {
       if (this.isThread(row)) {
         const data = await this.send("select", { key });
         if (ticket !== this.selection) return;
-        this.render(data);
+        // Selection updates the transcript and actions, not the tree. Keep the
+        // actual button alive for the second click of a double-click.
+        this.data = data;
         this.transcript.textContent = data.transcript || row.label;
         this.transcript.scrollTop = 0;
         for (const action of data.toolbar) {
-          this.heading.append(button(action.label, () => this.action("button", { id: action.id, key }), "rv-tool"));
+          const activate = action.id === "reply" ? () => this.compose(key) : () => this.action("button", { id: action.id, key });
+          this.heading.append(button(action.label, activate, "rv-tool"));
         }
       }
       if (!row.path) return;
       const name = node("span", "rv-caption", row.path);
       name.title = row.path;
-      this.heading.append(name, iconButton(reviewLabel("native"), "diff", () => this.open(key)));
+      this.heading.append(name);
+      if (!this.data.toolbar.some(action => action.id === "open-line")) {
+        this.heading.append(iconButton(reviewLabel("native"), "diff", () => this.open(key)));
+      }
       const file = await this.send("preview", { key });
       if (ticket !== this.selection || !this.body.isConnected) return;
       const layout = button("", () => {
@@ -315,8 +373,8 @@ class ReviewPane {
     if (line == null) return node("span", "rv-number");
     if (!this.allowLine) return node("span", "rv-number", line + 1);
     const key = this.key;
-    const el = button(line + 1, () => this.action("line", {
-      target: { rowKey: key, comparisonKey: key, side, line },
+    const el = button(line + 1, () => this.compose(key, {
+      rowKey: key, comparisonKey: key, side, line,
     }), "rv-number");
     el.prepend(iconNode("plus"));
     el.title = reviewLabel("line") + " · " + side + " " + (line + 1);

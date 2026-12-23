@@ -8,7 +8,7 @@ case "${1-}" in
     out=target/preview/plugin
     mkdir -p "$out"
     cp -R plugin/locales plugin/web "$out/"
-    # Isolated sample package, with no network, project or secret capabilities.
+    # Drop connected-only settings and the Git branch menu along with their permissions.
     awk '/^\[capabilities\]/{print; print "required = [\"storage\"]"; skip=1}
          /^\[\[contributes.commands\]\]/{skip=0} !skip' plugin/plugin.toml |
       sed 's/wjqburning.codeup"/wjqburning.codeup-preview"/; s/name = "Codeup"/name = "Codeup Preview"/' > "$out/plugin.toml"

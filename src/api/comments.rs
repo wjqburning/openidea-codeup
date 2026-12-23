@@ -57,6 +57,46 @@ fn text(value: &str) -> ResultOf<&str> {
 impl Api {
     const DISCUSSIONS: &[&str] = &["INLINE_COMMENT", "GLOBAL_COMMENT"];
 
+    fn discussion_page(
+        &self,
+        m: &Mr,
+        state: &str,
+        kind: &str,
+        resolved: bool,
+    ) -> ResultOf<Vec<Comment>> {
+        let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
+        let body = json!({"state":state,"comment_type":kind,"resolved":resolved}).to_string();
+        request(&url, Some(&body), self.connection)
+    }
+
+    pub(crate) fn published_pages(unresolved: bool) -> impl Iterator<Item = (&'static str, bool)> {
+        Self::discussion_pages(Self::DISCUSSIONS, unresolved)
+    }
+
+    fn discussion_pages<'a>(
+        kinds: &'a [&'a str],
+        unresolved: bool,
+    ) -> impl Iterator<Item = (&'a str, bool)> {
+        // Without a comment type Codeup can return only the global discussion.
+        kinds.iter().flat_map(move |&kind| {
+            [false, true]
+                .into_iter()
+                .take(if unresolved { 1 } else { 2 })
+                .map(move |resolved| (kind, resolved))
+        })
+    }
+
+    pub(crate) fn published_page(
+        &self,
+        m: &Mr,
+        kind: &str,
+        resolved: bool,
+    ) -> ResultOf<Vec<Comment>> {
+        let mut rows = self.discussion_page(m, "OPENED", kind, resolved)?;
+        Self::retain_published(&mut rows);
+        Ok(rows)
+    }
+
     fn discussion_rows(
         &self,
         m: &Mr,
@@ -64,19 +104,19 @@ impl Api {
         unresolved: bool,
         kinds: &[&str],
     ) -> ResultOf<Vec<Comment>> {
-        let _task = self.task(tr("Load Codeup discussions", "加载云效讨论"));
-        let url = format!("{}/{}/comments/list", self.root(), Self::mr(m));
+        let task = (!self.demo()).then(|| {
+            openidea_plugin::host::begin_task(tr("Load Codeup discussions", "加载云效讨论"), true)
+        });
+        let pages: Vec<_> = Self::discussion_pages(kinds, unresolved).collect();
+        let total = pages.len() as u32;
         let mut rows = Vec::new();
-        // Without a comment type Codeup can return only the global discussion.
-        for kind in kinds {
-            for resolved in [false, true] {
-                if unresolved && resolved {
-                    break;
-                }
-                let body =
-                    json!({"state":state,"comment_type":kind,"resolved":resolved}).to_string();
-                let page: Vec<Comment> = request(&url, Some(&body), self.connection)?;
-                rows.extend(page);
+        for (index, (kind, resolved)) in pages.into_iter().enumerate() {
+            if task.as_ref().is_some_and(|t| t.is_cancelled()) {
+                return Err(tr("Discussion loading cancelled", "已取消加载讨论").into());
+            }
+            rows.extend(self.discussion_page(m, state, kind, resolved)?);
+            if let Some(task) = &task {
+                task.report(index as u32 + 1, Some(total), None);
             }
         }
         Ok(rows)
@@ -187,6 +227,12 @@ impl Api {
         unresolved: bool,
         kinds: &[&str],
     ) -> ResultOf<Vec<Comment>> {
+        let mut rows = self.discussion_rows(m, "OPENED", unresolved, kinds)?;
+        Self::retain_published(&mut rows);
+        Ok(rows)
+    }
+
+    fn retain_published(rows: &mut Vec<Comment>) {
         fn published(c: &mut Comment) -> bool {
             if c.is_deleted || c.state.as_deref() == Some("DRAFT") {
                 return false;
@@ -196,9 +242,7 @@ impl Api {
             }
             true
         }
-        let mut rows = self.discussion_rows(m, "OPENED", unresolved, kinds)?;
         rows.retain_mut(published);
-        Ok(rows)
     }
 
     fn write(&self, m: &Mr, method: &str, endpoint: &str, body: Value) -> ResultOf<()> {

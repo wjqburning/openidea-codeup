@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>New merge request</title>
   <link rel="stylesheet" href="create-mr.css">
-  <link rel="stylesheet" href="review.css">
   <script defer src="expui.js"></script>
   <script defer src="icons.js"></script>
   <script defer src="mr-common.js"></script>
-  <script defer src="review.js"></script>
+  <script defer src="list-navigation.js"></script>
+  <script defer src="picker-common.js"></script>
   <script defer src="comparison-preview.js"></script>
   <script defer src="creation-pickers.js"></script>
+  <script defer src="branch-picker.js"></script>
   <script defer src="description-templates.js"></script>
+  <script defer src="creation-draft.js"></script>
   <script defer src="create-mr.js"></script>
 </head>
 <body>
@@ -37,20 +39,24 @@
           </svg>
           <div class="branch-row">
             <span id="source-label" class="branch-label" data-text="source">Source branch</span>
-            <div id="source-picker"></div>
+            <button type="button" id="source-picker" class="choice-trigger" aria-labelledby="source-label source-value" aria-haspopup="dialog" aria-expanded="false">
+              <i data-ide-icon="branch"></i><span class="picker-value" id="source-value" data-text="chooseBranch"></span><i data-ide-icon="toolbar-expand"></i>
+            </button>
             <div id="source-head" class="branch-head"></div>
           </div>
           <div class="branch-row">
             <span id="target-label" class="branch-label" data-text="target">Target branch</span>
-            <div id="target-picker"></div>
+            <button type="button" id="target-picker" class="choice-trigger" aria-labelledby="target-label target-value" aria-haspopup="dialog" aria-expanded="false">
+              <i data-ide-icon="branch"></i><span class="picker-value" id="target-value" data-text="chooseBranch"></span><i data-ide-icon="toolbar-expand"></i>
+            </button>
             <div id="target-head" class="branch-head"></div>
           </div>
         </section>
         <section class="details">
           <div class="tabs" role="tablist" aria-label="Merge request details">
-            <button type="button" role="tab" id="tab-info" aria-selected="true" aria-controls="info"><span data-text="info">Basic information</span></button>
-            <button type="button" role="tab" id="tab-commits" aria-selected="false" aria-controls="commits" tabindex="-1"><span data-text="commits">Commits</span><span class="count" hidden></span></button>
-            <button type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="files" tabindex="-1"><span data-text="files">Changed files</span><span class="count" hidden></span></button>
+            <button type="button" role="tab" id="tab-info" data-page="info" aria-selected="true" aria-controls="info"><span data-text="info">Basic information</span></button>
+            <button type="button" role="tab" id="tab-commits" data-page="commits" aria-selected="false" aria-controls="commits" tabindex="-1"><span data-text="commits">Commits</span><span class="count" hidden></span></button>
+            <button type="button" role="tab" id="tab-files" data-page="files" aria-selected="false" aria-controls="files" tabindex="-1"><span data-text="files">Changed files</span><span class="count" hidden></span></button>
           </div>
           <section id="info" role="tabpanel" aria-labelledby="tab-info">
             <fieldset id="fields">
@@ -135,6 +141,10 @@
     </div>
     <footer>
       <div class="workspace footer-content">
+        <div class="draft-actions">
+          <small id="draft-state" role="status" class="muted"></small>
+          <button id="discard-local" type="button" class="text-action" data-text="discardLocal" hidden></button>
+        </div>
         <p id="status" class="muted" role="status"></p>
         <div class="actions">
           <button type="button" id="retry-labels" data-text="retryLabels" hidden>Retry labels</button>
@@ -145,17 +155,12 @@
       </div>
     </footer>
   </form>
-  <template id="picker-template">
-    <details class="picker">
-      <summary>
-        <i data-ide-icon="branch"></i>
-        <span class="picker-value"></span><i data-ide-icon="toolbar-expand"></i>
-      </summary>
-      <div class="picker-menu">
-        <input type="search" autocomplete="off">
-        <div class="picker-results"></div>
-      </div>
-    </details>
-  </template>
+  <dialog id="discard-confirm" aria-labelledby="discard-question">
+    <p id="discard-question" data-text="confirmDiscard"></p>
+    <form method="dialog" class="actions">
+      <button value="cancel" data-text="cancel" autofocus></button>
+      <button value="discard" class="primary" data-text="discardLocal"></button>
+    </form>
+  </dialog>
 </body>
 </html>

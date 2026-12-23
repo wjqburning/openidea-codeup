@@ -1,5 +1,4 @@
 {
-  "Native review": "Native review",
   "Codeup: Merge Requests": "Codeup: Merge Requests",
   "Yunxiao personal access token": "Yunxiao personal access token",
   "Organization ID (optional)": "Organization ID (optional)",
@@ -9,7 +8,8 @@
   "Saved by browser sign-in. Clear both browser credentials to sign out.": "Saved by browser sign-in. Clear both browser credentials to sign out.",
   "Saved automatically after login. Clear to use a personal token instead.": "Saved automatically after login. Clear to use a personal token instead.",
   "Read Codeup and grant permissions for merge request creation and review actions.": "Read Codeup and grant permissions for merge request creation and review actions.",
-  "All merge requests": "All merge requests",
-  "Needs my review": "Needs my review",
-  "Created by me": "Created by me"
+  "Codeup: New merge request": "Codeup: New merge request",
+  "Codeup: Needs my review": "Codeup: Needs my review",
+  "Codeup: Created by me": "Codeup: Created by me",
+  "Codeup: All merge requests": "Codeup: All merge requests"
 }

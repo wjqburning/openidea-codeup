@@ -22,10 +22,20 @@
   scrollbar-width: thin;
 }
 .rv-tool, .rv-row, .rv-number { background: transparent; border: 0; min-height: var(--small-control); }
-.rv-tools .rv-native { color: var(--link); }
 .rv-tool { min-width: var(--small-control); padding: 0 5px; white-space: nowrap; color: var(--muted); }
 .rv-name, .rv-detail, .rv-caption { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-caption { flex: 1; font-size: .94em; color: var(--muted); padding-inline: 4px; }
+.rv-search {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 4px 8px;
+  color: var(--link);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rv-search.no-match { color: var(--danger); }
+.rv-row:focus-visible { outline-offset: -2px; }
 .rv-list { flex: 1; overflow: auto; padding: 4px; }
 .rv-row { padding-inline-start: var(--row-indent); display: flex; width: 100%; align-items: center; gap: 6px; height: var(--picker-row); padding-right: 5px; text-align: left; }
 .rv-row[aria-pressed=true], .rv-row[aria-pressed=true]:hover { background: var(--selection); }

@@ -70,6 +70,9 @@ impl Api {
         if mr.local_id == 0 || mr.target_project_id != self.repo {
             return Err(invalid_reference());
         }
+        if !by_id {
+            self.remember_review(&mr, None);
+        }
         Ok(Some(mr))
     }
 

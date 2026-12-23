@@ -36,8 +36,11 @@ pub(crate) enum Change {
     },
     Merge {
         strategy: Strategy,
+        #[serde(default, rename = "removeSourceBranch")]
+        remove_source_branch: bool,
         message: String,
     },
+    DeleteSource,
     Close,
     Reopen,
     Title {
@@ -45,6 +48,9 @@ pub(crate) enum Change {
     },
     Description {
         description: String,
+    },
+    Subscribers {
+        ids: Vec<String>,
     },
     Reviewers {
         ids: Vec<String>,
@@ -102,8 +108,8 @@ fn selected(ids: &[String], options: &HashSet<String>) -> bool {
     ids.len() == ids.iter().collect::<HashSet<_>>().len()
         && ids.iter().all(|id| !id.is_empty() && options.contains(id))
 }
-fn existing_reviewers(m: &Mr) -> ResultOf<HashSet<String>> {
-    m.reviewers
+fn existing_people(people: &Option<Vec<crate::model::Person>>) -> ResultOf<HashSet<String>> {
+    people
         .as_ref()
         .ok_or_else(stale)?
         .iter()
@@ -127,6 +133,18 @@ impl Change {
                 opinion: Opinion::NotPass,
                 ..
             } => tr("Request changes", "评审不通过"),
+            Self::Subscribers { .. } => tr("Update MR subscribers?", "确认更新合并请求订阅人？"),
+            Self::DeleteSource => tr(
+                "Delete remote source branch permanently?",
+                "确认删除远程源分支？",
+            ),
+            Self::Merge {
+                remove_source_branch: true,
+                ..
+            } => tr(
+                "Merge and delete remote source branch?",
+                "确认合并并删除远程源分支？",
+            ),
             Self::Merge { .. } => tr("Merge and keep source branch", "合并并保留源分支"),
             Self::Close => tr("Close merge request", "关闭合并请求"),
             Self::Reopen => tr("Reopen merge request", "重新打开合并请求"),
@@ -157,7 +175,10 @@ impl Change {
         let _task =
             openidea_plugin::host::begin_task(tr("Update merge request", "更新合并请求"), false);
         let live = current_request(api, shown)?;
-        if matches!(self, Self::Review { .. } | Self::Merge { .. }) {
+        if matches!(
+            self,
+            Self::Review { .. } | Self::Merge { .. } | Self::DeleteSource
+        ) {
             require_latest(api, &live, pair)?;
         }
         let allowed = match self {
@@ -170,7 +191,10 @@ impl Change {
                     Opinion::NotPass => live.can_review(&api.uid, "NOT_PASS"),
                 }
             }
-            Self::Merge { strategy, message } => {
+            Self::DeleteSource => live.state() == Some("MERGED"),
+            Self::Merge {
+                strategy, message, ..
+            } => {
                 api::validate_description(message)?;
                 live.can_merge()
                     && (!matches!(strategy, Strategy::FfOnly)
@@ -183,29 +207,41 @@ impl Change {
                 if live.title != shown.title {
                     return Err(stale());
                 }
-                live.active() && live.title != title.trim()
+                live.can_edit_metadata() && live.title != title.trim()
             }
             Self::Description { description } => {
                 api::validate_description(description)?;
                 if live.description != shown.description {
                     return Err(stale());
                 }
-                live.active() && live.description.as_deref().unwrap_or("") != description
+                live.can_edit_metadata() && live.description.as_deref().unwrap_or("") != description
             }
-            Self::Reviewers { ids } => {
-                let mut current = existing_reviewers(&live)?;
-                if current != existing_reviewers(shown)? {
+            Self::Reviewers { ids } | Self::Subscribers { ids } => {
+                let subscribing = matches!(self, Self::Subscribers { .. });
+                let (before, now) = if subscribing {
+                    (&shown.subscribers, &live.subscribers)
+                } else {
+                    (&shown.reviewers, &live.reviewers)
+                };
+                let mut current = existing_people(now)?;
+                if current != existing_people(before)? {
                     return Err(stale());
                 }
                 let changed = current != ids.iter().cloned().collect();
                 current.extend(choices.reviewers.iter().cloned());
-                live.active() && changed && selected(ids, &current)
+                if subscribing {
+                    current.insert(api.uid.clone());
+                }
+                live.can_edit_metadata() && changed && selected(ids, &current)
             }
             Self::Labels { ids } => {
-                live.active() && !ids.is_empty() && selected(ids, &choices.labels)
+                live.can_edit_metadata() && !ids.is_empty() && selected(ids, &choices.labels)
             }
             Self::WorkItem { id } | Self::UnlinkWorkItem { id, .. } => {
-                if !live.active() || !choices.work_items.contains(id) || !api::valid_id(id) {
+                if !live.can_edit_metadata()
+                    || !choices.work_items.contains(id)
+                    || !api::valid_id(id)
+                {
                     return Err(stale());
                 }
                 let expected = if let Self::UnlinkWorkItem { relation, .. } = self {
@@ -225,6 +261,16 @@ impl Change {
                 "操作不可用，请刷新并检查选择。",
             )
             .into());
+        }
+        if matches!(
+            self,
+            Self::DeleteSource
+                | Self::Merge {
+                    remove_source_branch: true,
+                    ..
+                }
+        ) {
+            api.check_source_for_deletion(&live, pair)?;
         }
         api.change_request(&live, self)?;
         match self {

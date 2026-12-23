@@ -1,7 +1,7 @@
 "use strict";
 
 const strings = {
-  ...pickerStrings, ...mrStrings,
+  ...draftStrings, ...pickerStrings, ...mrStrings, ...branchStrings,
   heading: ["New merge request", "新建合并请求"],
   conflicts: ["Merge conflicts detected. You can still create the merge request.", "代码存在冲突，仍可创建合并请求。"],
   unchecked: ["Conflicts not checked", "未检测冲突"],
@@ -10,13 +10,8 @@ const strings = {
   source: ["Source branch", "来源"],
   target: ["Target branch", "目标"],
   branches: ["Branches", "分支"],
-  details: ["Merge request details", "合并请求详情"],
   chooseBranch: ["Choose a branch", "选择分支"],
-  branchSearch: ["Search branches", "搜索分支"],
   noHead: ["No commit details", "无提交信息"],
-  defaultBranch: ["Default branch", "默认分支"],
-  commits: ["Commits", "提交列表"],
-  files: ["Changed files", "文件改动"],
   title: ["Title", "标题"],
   titleHint: ["Summarize the change", "简要概括本次改动"],
   descriptionHint: ["Summarize the change and how you tested it. Markdown is supported.", "直接输入描述或选择描述模板，支持 Markdown"],
@@ -43,72 +38,10 @@ const strings = {
   chooseBoth: ["Choose a source and target branch to preview the changes.", "选择源分支和目标分支后查看变更。"],
   sameBranch: ["Source and target must be different.", "源分支和目标分支必须不同。"],
   none: ["No changes in this comparison.", "这两个分支之间没有改动。"],
-  titleLength: ["Use a title of at most 256 characters.", "标题最多 256 个字符。"],
-  descriptionLength: ["Use a description of at most 10,000 characters.", "描述最多 10,000 个字符。"],
   created: ["Created merge request", "已创建合并请求"],
   unconfirmed: ["Creation could not be confirmed. Check Created by me before trying again.", "未能确认是否已创建。请先检查「我发起的」，再决定是否重试。"],
   broken: ["Could not open this form. Close the tab and reopen it from Codeup.", "表单加载失败。请关闭标签页，再从 Codeup 打开。"],
 };
-
-function picker(container, labelId, placeholder, searchLabel, load, display, onChoose) {
-  const root = $("picker-template").content.firstElementChild.cloneNode(true);
-  container.append(root);
-  const summary = root.querySelector("summary");
-  const value = root.querySelector(".picker-value");
-  value.id = container.id + "-value";
-  summary.setAttribute("aria-labelledby", labelId + " " + value.id);
-  const search = root.querySelector("input");
-  search.placeholder = searchLabel;
-  search.setAttribute("aria-label", searchLabel);
-  const results = root.querySelector(".picker-results");
-  const setValue = (name) => {
-    value.textContent = name || placeholder;
-    value.title = name || "";
-  };
-  setValue();
-  const pages = pagedChoices(results, load, (item) => {
-    const [name, detail] = display(item);
-    if (!name) return;
-    const option = button(name, () => {
-      onChoose(item);
-      root.open = false;
-      summary.focus();
-    }, "option");
-    option.title = name;
-    if (detail) option.append(node("small", "", detail));
-    return option;
-  });
-  root.addEventListener("toggle", () => {
-    if (root.open) {
-      search.focus();
-      pages.search("");
-    } else {
-      pages.clear();
-      search.value = "";
-    }
-  });
-  search.addEventListener("input", () => pages.search(search.value, 250));
-  root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && root.open) {
-      event.stopPropagation();
-      root.open = false;
-      summary.focus();
-    } else if (event.key === "Enter" && event.target === search) {
-      event.preventDefault();
-      results.querySelector(".option")?.click();
-    } else if (event.key === "ArrowDown" && event.target === search) {
-      event.preventDefault();
-      results.querySelector("button")?.focus();
-    }
-  });
-  document.addEventListener("pointerdown", (event) => {
-    if (root.open && !root.contains(event.target)) root.open = false;
-  });
-  root.addEventListener("focusout", (event) => {
-    if (event.relatedTarget && !root.contains(event.relatedTarget)) root.open = false;
-  });
-  return { setValue };
-}
 
 const branches = { source: null, target: null };
 const reviewers = new Map();
@@ -116,8 +49,8 @@ let recentReviewers = [];
 const labels = new Map();
 const workItems = new Map();
 let lookingUpWorkItem = false;
-let addingCommitNotes = false;
-const tabs = ["info", "commits", "files"];
+let selectingBranch = false;
+let insertingDescription = false;
 const loaded = new Set();
 let active = "info";
 let comparisonVersion = 0;
@@ -127,7 +60,6 @@ let commitScroll = 0;
 let sending = false;
 let locked = false;
 let titleEdited = false;
-let initialBranches;
 
 function info(text, error = false) {
   $("status").textContent = text;
@@ -138,6 +70,7 @@ function setWip(enabled) {
   const title = $("title");
   title.value = (enabled ? "[WIP]" : "") + title.value.trimStart().replace(wipPrefix, "");
   updateSubmit();
+  editedForm();
 }
 
 let aiReviewState;
@@ -158,16 +91,15 @@ function updateSubmit() {
   const wip = wipPrefix.test(title);
   $("wip").checked = wip;
   $("toggle-wip").textContent = t(wip ? "cancelWip" : "markWip");
-  const tooLong = [...title].length > 256;
-  const longDescription = [...$("description").value].length > 10_000;
+  const tooLong = validateMrText($("title"), "title");
+  const longDescription = validateMrText($("description"), "description");
   const same = branches.source && branches.target && branches.source.name === branches.target.name;
-  $("title").setCustomValidity(tooLong ? t("titleLength") : "");
-  $("description").setCustomValidity(longDescription ? t("descriptionLength") : "");
-  $("submit").disabled = sample || sending || locked || lookingUpWorkItem ||
+  $("source-picker").disabled = $("target-picker").disabled = selectingBranch;
+  $("submit").disabled = sample || sending || locked || selectingBranch || insertingDescription || lookingUpWorkItem ||
     !branches.source || !branches.target || same || !title.replace(wipPrefix, "") || tooLong || longDescription ||
     ($("ai-review").checked && $("ai-review").disabled);
   for (const option of document.querySelectorAll("[data-commit-notes]")) {
-    option.disabled = addingCommitNotes || !branches.source || !branches.target || same;
+    option.disabled = insertingDescription || selectingBranch || !branches.source || !branches.target || same;
   }
   if (!sending && !locked) {
     const message = same ? t("sameBranch") : tooLong ? t("titleLength") : longDescription ? t("descriptionLength") : "";
@@ -211,7 +143,7 @@ async function checkConflicts() {
     showCheck("unchecked", t("missingTip"));
     return;
   }
-  showCheck("");
+  $("retry-check").disabled = true;
   $("branches").setAttribute("aria-busy", "true");
   try {
     const result = await request("checkConflicts", { ...pair(), sourceSha, targetSha });
@@ -219,14 +151,18 @@ async function checkConflicts() {
   } catch (error) {
     if (version === comparisonVersion) showCheck("unchecked", error.message);
   } finally {
-    if (version === comparisonVersion) $("branches").removeAttribute("aria-busy");
+    if (version === comparisonVersion) {
+      $("retry-check").disabled = false;
+      $("branches").removeAttribute("aria-busy");
+    }
   }
 }
 
-function setBranch(side, branch, pick) {
+function setBranch(side, branch) {
   branches[side] = branch;
   descriptionStatus("");
-  pick.setValue(branch.name);
+  const value = $(side + "-value");
+  value.textContent = value.title = branch.name;
   if (side === "source" && !titleEdited) {
     const title = branch.commit?.title || "";
     $("title").value = $("wip").checked && !wipPrefix.test(title) ? "[WIP]" + title : title;
@@ -235,7 +171,9 @@ function setBranch(side, branch, pick) {
   const canCompare = branches.source && branches.target && branches.source.name !== branches.target.name;
   setAiReview(canCompare ? "loading" : "chooseBoth");
   comparisonVersion++;
+  if (active !== "commit" && document.querySelector(".native-review[data-revision]")) void openidea.tab.review(null).catch(e => info(e.message, true));
   clearTimeout(conflictTimer);
+  $("retry-check").disabled = false;
   $("branches").removeAttribute("aria-busy");
   showCheck("");
   if (!sample && canCompare) {
@@ -246,7 +184,7 @@ function setBranch(side, branch, pick) {
   comparisonCommits = undefined;
   commitScroll = 0;
   for (const list of ["commits", "files"]) {
-    $("tab-" + list).querySelector(".count").hidden = true;
+    setCount($("tab-" + list).querySelector(".count"), null);
     $(list).removeAttribute("aria-busy");
     $(list).replaceChildren();
   }
@@ -257,21 +195,27 @@ function setBranch(side, branch, pick) {
   }
 }
 
-function changeTab(next, focus = false) {
+async function mountComparison(slot, revision) {
+  slot.dataset.revision = revision;
+  if (slot.isConnected && !slot.closest("[hidden]")) await openidea.tab.review(slot, revision);
+}
+
+function changeTab(next) {
   if (active === "commits") commitScroll = document.querySelector(".scroll").scrollTop;
   if (active === "commit") {
+    if ($("commit").querySelector(".native-review[data-revision]")) void openidea.tab.review(null).catch(e => info(e.message, true));
     $("commit").replaceChildren();
   }
   active = next;
-  $("commit").hidden = next !== "commit";
-  for (const name of tabs) {
-    const tab = $("tab-" + name);
-    const selected = (next === "commit" ? "commits" : next) === name;
-    tab.setAttribute("aria-selected", String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    $(name).hidden = next !== name;
+  selectTab(next === "commit" ? "commits" : next);
+  $("tab-commits").setAttribute("aria-controls", next === "commit" ? "commit" : "commits");
+  for (const panel of document.querySelectorAll(".details > [role=tabpanel]")) {
+    panel.hidden = panel.id !== next;
   }
-  if (focus) $("tab-" + next).focus();
+  if (next === "files") {
+    const slot = $("files").querySelector(".native-review[data-revision]");
+    if (slot) void mountComparison(slot, Number(slot.dataset.revision)).catch(e => info(e.message, true));
+  }
   if (next === "commits" && comparisonCommits) document.querySelector(".scroll").scrollTop = commitScroll;
   if (next !== "info" && next !== "commit" && !loaded.has(next)) void renderComparison(next);
 }
@@ -279,9 +223,8 @@ function changeTab(next, focus = false) {
 async function previewCommit(refs, commit) {
   const panel = $("commit");
   const nav = node("div", "commit-nav");
-  const slot = node("div", "review-pane");
-  const back = button(t("commitBack"), () => changeTab("commits", true), "text-action");
-  back.prepend(iconNode("arrow-left"));
+  const slot = node("div", "review-pane native-review");
+  const back = commitBackButton(changeTab);
   nav.append(back, node("code", "", commit.id.slice(0, 8)));
   const web = button(t("web"), async () => {
     try {
@@ -299,7 +242,7 @@ async function previewCommit(refs, commit) {
   try {
     const result = await request("previewCommit", { ...refs, sha: commit.id });
     if (!nav.isConnected) return;
-    await showReview(slot, result.revision);
+    await mountComparison(slot, result.revision);
   } catch (error) {
     if (!nav.isConnected) return;
     slot.replaceWith(node("p", "message error", error.message));
@@ -318,7 +261,7 @@ async function renderComparison(list, offset = 0) {
   }
   if (!offset) loaded.add(list);
   const feedback = offset ? comparisonCommits.more : panel;
-  const slot = list === "files" ? node("div", "review-pane") : null;
+  const slot = list === "files" ? node("div", "review-pane native-review") : null;
   if (slot) panel.append(slot);
   const owner = slot || feedback;
   owner.setAttribute("aria-busy", "true");
@@ -327,15 +270,11 @@ async function renderComparison(list, offset = 0) {
     if (version !== comparisonVersion || !owner.isConnected) return;
     if (!offset) setAiReview(result.aiReviewLimit ? "limited" : "ready", result.aiReviewLimit);
     for (const name of ["commits", "files"]) {
-      const count = $("tab-" + name).querySelector(".count");
-      count.textContent = result[name] > 99 ? "99+" : result[name];
-      count.title = String(result[name]);
-      count.setAttribute("aria-label", count.title);
-      count.hidden = false;
+      setCount($("tab-" + name).querySelector(".count"), result[name]);
     }
     if (slot) {
       if (result.files) {
-        await showReview(slot, result.revision);
+        await mountComparison(slot, result.revision);
       } else {
         slot.replaceWith(node("p", "message muted", t("none")));
       }
@@ -368,26 +307,19 @@ async function renderComparison(list, offset = 0) {
   }
 }
 
-function renderChips(container, items, label, focus, color, onRemove) {
-  $(container).replaceChildren(...[...items.entries()].map(([id, item]) => {
-    const name = label(item);
-    const remove = button(name, () => {
-      items.delete(id);
-      renderChips(container, items, label, focus, color, onRemove);
-      onRemove?.();
-      focus().focus();
-    }, "chip");
-    remove.append(iconNode("close"));
-    remove.setAttribute("aria-label", language ? "移除 " + name : "Remove " + name);
-    const tint = color?.(item);
-    if (/^#[0-9a-f]{6}$/i.test(tint || "")) remove.style.borderInlineStart = "3px solid " + tint;
-    return remove;
-  }));
+function renderChips(container, items, render, focus, onRemove) {
+  editedForm();
+  $(container).replaceChildren(...[...items.entries()].map(([id, item]) => render(item, () => {
+    items.delete(id);
+    renderChips(container, items, render, focus, onRemove);
+    onRemove?.();
+    focus().focus();
+  })));
 }
 
 function renderReviewers() {
-  renderChips("selected-reviewers", reviewers, (row) => row.name,
-    () => $("reviewer-picker").querySelector("button"), undefined, renderRecentReviewers);
+  renderChips("selected-reviewers", reviewers, (row, remove) => mrChip(row.name, remove),
+    () => $("reviewer-picker").querySelector(".add-choice"), renderRecentReviewers);
   renderRecentReviewers();
 }
 
@@ -400,7 +332,7 @@ function renderRecentReviewers() {
     const pick = button(person.name, () => {
       reviewers.set(person.userId, person);
       renderReviewers();
-      $("reviewer-picker").querySelector("button").focus();
+      $("reviewer-picker").querySelector(".add-choice").focus();
     });
     section.append(pick);
   }
@@ -432,12 +364,13 @@ function descriptionStatus(message, error = false) {
 function appendDescription(text) {
   const description = $("description");
   const tail = description.value.trim() && !text.startsWith("\n") ? "\n\n" : "";
-  if ([...description.value + tail + text].length > 10_000) {
+  if ([...description.value + tail + text].length > mrLimits.description) {
     descriptionStatus(t("descriptionLength"), true);
     return;
   }
   showMarkdownPreview(false);
   description.setRangeText(tail + text, description.value.length, description.value.length, "end");
+  editedForm();
   description.focus();
   descriptionStatus("");
   updateSubmit();
@@ -476,41 +409,50 @@ function prepareDescription() {
     notes.dataset.commitNotes = "";
     notes.disabled = $("commit-notes").disabled;
     options.append(notes);
-    document.addEventListener("pointerdown", (event) => {
-      if (menu.open && !menu.contains(event.target)) menu.open = false;
-    });
-    menu.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && menu.open) {
-        menu.open = false;
-        menu.querySelector("summary").focus();
-      }
-    });
+    bindMenu(menu.querySelector("summary"), menu.querySelector(".picker-menu"));
   }
   const repository = $("repository-templates");
   let loadedTemplates = false;
+  // Don't submit a partial description while the requested text is in flight.
+  async function insertDescription(file) {
+    if (sending || locked || insertingDescription) return;
+    const version = comparisonVersion;
+    insertingDescription = true;
+    repository.inert = true;
+    updateSubmit();
+    descriptionStatus("");
+    try {
+      if (file) {
+        const { text } = await request("templateText", { path: file.path });
+        appendDescription(text);
+      } else {
+        const { text } = await request("commitNotes", pair());
+        if (version !== comparisonVersion) return;
+        if (text) appendDescription("## " + t("commits") + "\n\n" + text);
+        else descriptionStatus(t("noCommitNotes"));
+      }
+    } catch (error) {
+      if (file) loadedTemplates = false;
+      if (file || version === comparisonVersion) descriptionStatus(error.message, true);
+    } finally {
+      insertingDescription = false;
+      repository.inert = repository.hasAttribute("aria-busy");
+      updateSubmit();
+    }
+  }
   const loadTemplates = async () => {
     if (loadedTemplates || repository.hasAttribute("aria-busy")) return;
     repository.setAttribute("aria-busy", "true");
-    repository.replaceChildren();
+    repository.inert = true;
     try {
       const { reference, files } = await request("listTemplates");
       $("repository-section").hidden = !files.length;
       if (files.length) {
         repository.replaceChildren(...files.map((file) => {
           const name = file.path.split("/").at(-1);
-          const option = button(name, async () => {
+          const option = button(name, () => {
             templateMenu.open = false;
-            descriptionStatus("");
-            option.disabled = true;
-            try {
-              const { text } = await request("templateText", { path: file.path });
-              appendDescription(text);
-            } catch (error) {
-              loadedTemplates = false;
-              descriptionStatus(error.message, true);
-            } finally {
-              option.disabled = false;
-            }
+            void insertDescription(file);
           });
           option.title = reference + " · " + file.path;
           option.append(node("small", "", file.path));
@@ -522,40 +464,30 @@ function prepareDescription() {
       $("repository-section").hidden = false;
       repository.replaceChildren(node("p", "error", error.message), button(t("retry"), () => void loadTemplates()));
     } finally {
+      repository.inert = insertingDescription;
       repository.removeAttribute("aria-busy");
     }
   };
   templateMenu.addEventListener("toggle", () => {
     if (templateMenu.open) void loadTemplates();
   });
-  $("commit-notes").addEventListener("click", async () => {
-    const version = comparisonVersion;
-    addingCommitNotes = true;
-    updateSubmit();
-    descriptionStatus("");
-    try {
-      const { text } = await request("commitNotes", pair());
-      if (version !== comparisonVersion) return;
-      if (text) appendDescription("## " + t("commits") + "\n\n" + text);
-      else descriptionStatus(t("noCommitNotes"));
-    } catch (error) {
-      if (version === comparisonVersion) descriptionStatus(error.message, true);
-    } finally {
-      addingCommitNotes = false;
-      updateSubmit();
-    }
-  });
+  $("commit-notes").onclick = () => insertDescription();
 }
 
 function selectWorkItem(item) {
   workItems.set(item.id, item);
+  renderWorkItems();
+}
+
+function renderWorkItems() {
   renderChips("selected-work-items", workItems,
-    (row) => [row.serialNumber, row.subject].filter(Boolean).join(" · "), () => $("work-item"));
+    (row, remove) => mrChip([row.serialNumber, row.subject].filter(Boolean).join(" · "), remove), () => $("work-item"));
 }
 
 function setFormDisabled(disabled) {
   $("fields").disabled = disabled;
   $("branches").inert = disabled;
+  $("discard-local").disabled = sending || locked;
   $("cancel").disabled = sending;
   $("back").disabled = sending;
   $("cancel").textContent = locked ? t("close") : t("cancel");
@@ -565,6 +497,7 @@ function setFormDisabled(disabled) {
 function displayReceipt(result) {
   const created = Boolean(result.created);
   locked = created || Boolean(result.unconfirmed);
+  if (locked) { $("discard-local").hidden = true; draftNotice(""); }
   $("submit").hidden = created;
   $("retry-labels").hidden = !result.labelError;
   $("open-created").hidden = !created || (!result.labelError && !result.wipUnconfirmed);
@@ -579,12 +512,14 @@ function displayReceipt(result) {
 }
 
 async function write(action, payload) {
+  if (sending) return;
   sending = true;
   setFormDisabled(true);
   $("retry-labels").disabled = true;
   $("open-created").disabled = true;
   $("creation").setAttribute("aria-busy", "true");
   try {
+    if (action === "submit" && !await flushForm()) return;
     let result = await request(action, payload);
     if (action === "submit" && result.labelsPending && !result.labelError) {
       locked = true;
@@ -627,10 +562,50 @@ function submit() {
   });
 }
 
+// Opening the menu during initialization can share the default-branch request.
+let firstBranchPage;
+function loadBranches(page, query) {
+  if (page !== 1 || query) return request("branches", { page, query });
+  return firstBranchPage ??= request("branches", { page, query }).finally(() => {
+    firstBranchPage = undefined;
+  });
+}
+
+async function selectBranch(side, branch) {
+  if (selectingBranch || sending || locked) return;
+  const current = branches[side];
+  if (current?.name === branch.name && current.commit?.id === branch.commit?.id) return;
+  const trigger = $(side + "-picker");
+  selectingBranch = true;
+  updateSubmit();
+  try {
+    await request("selectBranch", { name: branch.name, sha: branch.commit?.id });
+    selectingBranch = false;
+    setBranch(side, branch);
+    editedForm();
+  } catch (error) {
+    selectingBranch = false;
+    updateSubmit();
+    info(error.message, true);
+  }
+  if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
+}
+
 function preparePickers() {
-  multiPicker("reviewers", reviewers, renderReviewers);
-  multiPicker("labels", labels, () => renderChips("selected-labels", labels, row => row.name,
-    () => $("label-picker").querySelector("button"), row => row.color));
+  editMembers("reviewer-menu", t("membersChange"), $("reviewer-picker"), () => [...reviewers.values()], request, (selected, close) => {
+    reviewers.clear();
+    for (const [userId, person] of selected) {
+      reviewers.set(userId, { userId, name: person.name, username: person.detail });
+    }
+    close();
+    renderReviewers();
+  });
+  reviewerPicker(request, () => reviewers.keys(), (members, close) => {
+    for (const member of members) reviewers.set(member.userId, member);
+    close();
+    renderReviewers();
+  });
+  labelPicker(labels, renderLocalLabels);
   prepareResources(request, selectWorkItem, busy => {
     lookingUpWorkItem = busy;
     updateSubmit();
@@ -638,8 +613,14 @@ function preparePickers() {
 }
 
 async function start() {
-  for (const id of ["back", "cancel"]) $(id).addEventListener("click", () => void openidea.tab.close());
-  await initTab();
+  for (const id of ["back", "cancel"]) $(id).addEventListener("click", () => void closeForm(false));
+  const dialog = $("discard-confirm");
+  $("discard-local").onclick = () => {
+    dialog.returnValue = "";
+    dialog.showModal();
+  };
+  dialog.onclose = () => { if (dialog.returnValue === "discard") void closeForm(true); };
+  const { source } = await initTab();
   document.title = t("heading");
   $("back").title = t("back");
   $("back").setAttribute("aria-label", t("back"));
@@ -647,32 +628,17 @@ async function start() {
   for (const element of document.querySelectorAll("[data-text]")) element.textContent = t(element.dataset.text);
   $("title").placeholder = t("titleHint");
   $("description").placeholder = t("descriptionHint");
-  $("work-item").placeholder = t("workItemHint");
   prepareDescription();
   $("branches").setAttribute("aria-label", t("branches"));
-  document.querySelector(".tabs").setAttribute("aria-label", t("details"));
-  function loadBranches(page, query) {
-    if (page === 1 && query === "") {
-      initialBranches ??= request("branches", { page, query }).catch((error) => {
-        initialBranches = undefined;
-        throw error;
-      });
-      return initialBranches;
-    }
-    return request("branches", { page, query });
-  }
-
-  const branchPickers = {};
+  bindTabs(changeTab);
   for (const side of ["source", "target"]) {
     renderHead(side);
-    branchPickers[side] = picker($(side + "-picker"), side + "-label", t("chooseBranch"),
-      t("branchSearch"), loadBranches, (row) => [row.name, row.defaultBranch ? t("defaultBranch") : ""],
-      (row) => setBranch(side, row, branchPickers[side]));
+    branchPicker(side, {
+      current: () => branches[side],
+      load: loadBranches,
+      select: branch => selectBranch(side, branch),
+    });
   }
-  void loadBranches(1, "").then(({ rows }) => {
-    const defaultBranch = rows.find((row) => row.defaultBranch && row.name !== branches.source?.name);
-    if (defaultBranch && !branches.target) setBranch("target", defaultBranch, branchPickers.target);
-  }).catch(() => {});
   preparePickers();
   void loadRecentReviewers();
   $("retry-labels").addEventListener("click", () => void write("retryLabels"));
@@ -684,6 +650,17 @@ async function start() {
   };
   const option = $("ai-option");
   setAiReview("chooseBoth");
+  $("fields").inert = true;
+  const restored = await restoreForm(source);
+  $("fields").inert = false;
+  if (!restored) {
+    if (source) setBranch("source", source);
+    void loadBranches(1, "").then(({ rows }) => {
+      const defaultBranch = rows.find(row => row.defaultBranch && row.name !== branches.source?.name);
+      if (defaultBranch && !branches.target) setBranch("target", defaultBranch);
+    }).catch(error => info(error.message, true));
+  }
+  for (const id of ["title","description"]) $(id).addEventListener("input",editedForm);
   const reveal = () => option.classList.remove("dismissed");
   option.onpointerenter = reveal;
   option.addEventListener("focusin", reveal);
@@ -701,16 +678,6 @@ async function start() {
     }
   };
 
-  tabs.forEach((name, index) => {
-    $("tab-" + name).addEventListener("click", () => changeTab(name));
-    $("tab-" + name).addEventListener("keydown", (event) => {
-      const target = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
-        Home: 0, End: tabs.length - 1 }[event.key];
-      if (target === undefined) return;
-      event.preventDefault();
-      changeTab(tabs[target], true);
-    });
-  });
   $("title").addEventListener("input", () => {
     titleEdited = true;
     updateSubmit();

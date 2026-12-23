@@ -16,20 +16,22 @@ fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Person {
     pub name: String,
     pub user_id: Option<String>,
+    pub has_commented: Option<bool>,
     pub has_reviewed: Option<bool>,
     pub review_opinion_status: Option<String>,
     pub review_time: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Mr {
     pub create_time: Option<String>,
+    pub update_time: Option<String>,
     pub local_id: u64,
     pub ahead: Option<u64>,
     pub behind: Option<u64>,
@@ -42,6 +44,9 @@ pub struct Mr {
     pub detail_url: String,
     pub description: Option<String>,
     pub reviewers: Option<Vec<Person>>,
+    pub subscribers: Option<Vec<Person>>,
+    pub has_reverted: Option<bool>,
+    pub can_revert_or_cherry_pick: Option<bool>,
     pub labels: Option<Vec<LabelRef>>,
     pub conflict_check_status: Option<String>,
     // ListChangeRequests returns state, GetChangeRequest returns status.
@@ -77,6 +82,10 @@ impl Mr {
     }
     pub fn active(&self) -> bool {
         ListState::of(self) == Some(ListState::Opened)
+    }
+    pub(crate) fn can_edit_metadata(&self) -> bool {
+        // Codeup keeps metadata editable after merge or close. Unknown states stay read-only.
+        ListState::of(self).is_some()
     }
     pub fn can_approve(&self, user: &str) -> bool {
         self.can_review(user, "PASS")
@@ -305,7 +314,26 @@ pub struct CommentPatch {
     pub version_no: u32,
 }
 #[derive(Deserialize, Debug)]
+pub struct CommentLocation {
+    pub can_located: Option<bool>,
+    pub located_file_path: Option<String>,
+    pub located_line_number: Option<i64>,
+    pub located_patch_set_biz_id: Option<String>,
+}
+#[derive(Deserialize, Debug)]
+pub struct Reaction {
+    pub emoji: Option<String>,
+    pub reply_user_list: Option<Vec<ReactionUser>>,
+}
+#[derive(Deserialize, Debug)]
+pub struct ReactionUser {
+    pub reply_user: Option<Person>,
+}
+#[derive(Deserialize, Debug)]
 pub struct Comment {
+    pub expression_reply_list: Option<Vec<Reaction>>,
+    pub out_dated: Option<bool>,
+    pub location: Option<CommentLocation>,
     pub state: Option<String>,
     pub comment_time: Option<String>,
     pub last_edit_time: Option<String>,
@@ -333,12 +361,42 @@ pub struct Ci {
     pub item_count: Option<u64>,
     pub status: Option<String>,
     pub check_list: Option<Vec<Check>>,
+    pub check_runs: Option<CheckRuns>,
+    pub latest: Option<bool>,
     pub check_stat_info: Option<CheckStats>,
     pub commit_statuses: Option<Vec<Check>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CheckRuns {
+    pub tiled_check_runs: Option<Vec<CheckRun>>,
+    pub grouped_check_runs: Option<Vec<CheckSuite>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckSuite {
+    pub name: Option<String>,
+    pub check_runs: Option<Vec<CheckRun>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckRun {
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    pub details_url: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct TriggerUser {
+    pub name: Option<String>,
+    pub username: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Check {
+    pub build_url: Option<String>,
+    pub trigger_user: Option<TriggerUser>,
+    pub invalid: Option<bool>,
     pub task_name: Option<String>,
     pub context: Option<String>,
     pub required: Option<bool>,
@@ -353,7 +411,7 @@ pub struct Check {
     pub state: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub enum Filter {
     Pending,
     Mine,
@@ -470,7 +528,7 @@ impl Commit {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ListState {
     Opened,
     Merged,
@@ -501,14 +559,60 @@ impl ListState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListOrder {
+    #[default]
+    UpdatedDesc,
+    UpdatedAsc,
+    CreatedDesc,
+    CreatedAsc,
+}
+impl ListOrder {
+    pub fn params(self) -> (&'static str, &'static str) {
+        match self {
+            Self::UpdatedDesc => ("updated_at", "desc"),
+            Self::UpdatedAsc => ("updated_at", "asc"),
+            Self::CreatedDesc => ("created_at", "desc"),
+            Self::CreatedAsc => ("created_at", "asc"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListOptions {
+    pub order: ListOrder,
+    pub from: Option<String>,
+    pub through: Option<String>,
+}
+impl ListOptions {
+    pub fn validate(&self) -> ResultOf<()> {
+        let parse = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map_err(|_| tr("Invalid creation date", "无效的创建日期").to_owned())
+        };
+        let from = self.from.as_deref().map(parse).transpose()?;
+        let through = self.through.as_deref().map(parse).transpose()?;
+        if from.zip(through).is_some_and(|(a, b)| a > b) {
+            return Err(tr("End date precedes start date", "结束日期不能早于开始日期").into());
+        }
+        Ok(())
+    }
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ListQuery {
+    #[serde(default, skip_serializing_if = "ListOptions::is_default")]
+    pub options: ListOptions,
     pub scope: Filter,
     pub state: ListState,
     pub search: String,
@@ -529,10 +633,7 @@ impl ListQuery {
     }
 
     pub fn local_filter(&self) -> bool {
-        self.scope == Filter::Pending
-            || self.target.is_some()
-            || !self.kinds.is_empty()
-            || !self.labels.is_empty()
+        self.scope == Filter::Pending || self.target.is_some() || !self.kinds.is_empty()
     }
 
     pub fn matches_basic(&self, mr: &Mr, uid: &str) -> bool {
@@ -557,19 +658,21 @@ impl ListQuery {
         self.kinds.is_empty() || self.kinds.iter().any(|k| mr.state() == Some(k))
     }
 
+    pub fn matches_labels(&self, mr: &Mr) -> bool {
+        self.labels.is_empty()
+            || mr
+                .labels
+                .iter()
+                .flatten()
+                .any(|tag| self.labels.iter().any(|l| tag.id == l.id))
+    }
+
     pub fn matches(&self, mr: &Mr, uid: &str) -> bool {
-        self.matches_basic(mr, uid)
-            && self.matches_kind(mr)
-            && (self.labels.is_empty()
-                || mr
-                    .labels
-                    .iter()
-                    .flatten()
-                    .any(|tag| self.labels.iter().any(|l| tag.id == l.id)))
+        self.matches_basic(mr, uid) && self.matches_kind(mr) && self.matches_labels(mr)
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct LabelRef {
     pub id: String,
 }

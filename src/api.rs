@@ -1,4 +1,5 @@
 //! Fixed-origin Codeup API, with review writes scoped to an explicit merge request.
+mod cache;
 mod comments;
 mod links;
 mod templates;
@@ -123,7 +124,7 @@ fn lookup<T: DeserializeOwned>(
             .map(Some)
             .map_err(|e| e.to_string());
     }
-    decode(send(path, json, connection)?, json.is_some())
+    decode(send(path, json, connection, Intent::Read)?, json.is_some())
 }
 
 fn decode<T: DeserializeOwned>(res: HttpResponse, write: bool) -> ResultOf<Option<T>> {
@@ -153,6 +154,7 @@ fn decode<T: DeserializeOwned>(res: HttpResponse, write: bool) -> ResultOf<Optio
             "请检查云效令牌和读取权限",
         ),
         404 => return Ok(None),
+        413 => tr("Data exceeds Codeup's size limit", "数据量超出云效接口限制"),
         429 => tr("Rate limit reached. Retry later.", "请求频繁，请稍后重试"),
         _ => tr("Codeup request failed", "云效请求失败"),
     };
@@ -160,14 +162,14 @@ fn decode<T: DeserializeOwned>(res: HttpResponse, write: bool) -> ResultOf<Optio
 }
 
 pub(crate) enum SendError {
-    Auth(String),
+    BeforeSend(String),
     Transport(openidea_plugin::Error),
 }
 
 impl SendError {
     fn write_error(self, uncertain: impl FnOnce() -> String) -> String {
         match self {
-            Self::Auth(reason) => reason,
+            Self::BeforeSend(reason) => reason,
             Self::Transport(_) => uncertain(),
         }
     }
@@ -176,16 +178,43 @@ impl SendError {
 impl From<SendError> for String {
     fn from(error: SendError) -> Self {
         match error {
-            SendError::Auth(reason) => reason,
+            SendError::BeforeSend(reason) => reason,
             SendError::Transport(error) => error.to_string(),
         }
     }
+}
+
+enum Intent {
+    Read,
+    Write,
+}
+
+const HTTP_TIMEOUT_MS: u32 = 10_000;
+
+fn read_timeout_ms() -> Result<u32, SendError> {
+    // Leave time to decode the response and deliver it to the host.
+    let budget = host::call_budget();
+    let remaining = budget
+        .interrupt_ms
+        .min(budget.answer_ms.unwrap_or(u32::MAX));
+    let available = remaining.saturating_sub(250);
+    if available == 0 {
+        return Err(SendError::BeforeSend(
+            tr(
+                "Not enough time left to load Codeup data. Refresh to retry.",
+                "本次调用剩余时间不足，请刷新重试。",
+            )
+            .into(),
+        ));
+    }
+    Ok(available.min(HTTP_TIMEOUT_MS))
 }
 
 fn send(
     path: &str,
     json: Option<(&str, &str)>,
     connection: Connection,
+    intent: Intent,
 ) -> Result<HttpResponse, SendError> {
     let url = format!("{ROOT}{path}");
     let mut req = HttpRequest::get(&url);
@@ -199,16 +228,23 @@ fn send(
     }
     req = match connection {
         #[cfg(any(test, feature = "preview"))]
-        Connection::Sample => return Err(SendError::Auth("Sample is read-only".into())),
+        Connection::Sample => return Err(SendError::BeforeSend("Sample is read-only".into())),
         Connection::Browser => req.header("Authorization", "Bearer {{secret:oauth_access}}"),
         Connection::Personal => req.header("x-yunxiao-token", "{{secret:token}}"),
     }
     .header("Accept", "application/json");
-    req.timeout_ms = Some(10000);
+    // OAuth renewal consumes time too. Measure again before each actual read.
+    let mut fetch = || {
+        req.timeout_ms = Some(match intent {
+            Intent::Read => read_timeout_ms()?,
+            Intent::Write => HTTP_TIMEOUT_MS,
+        });
+        host::fetch(&req).map_err(SendError::Transport)
+    };
     if connection == Connection::Browser {
-        return crate::auth::send(&req);
+        return crate::auth::send(fetch);
     }
-    host::fetch(&req).map_err(SendError::Transport)
+    fetch()
 }
 
 #[test]
@@ -233,6 +269,7 @@ fn user_text_cannot_expand_secrets_and_an_uncertain_write_is_never_replayed() {
         "/example",
         Some(("POST", r#""{{secret:oauth_refresh}}""#)),
         Connection::Browser,
+        Intent::Write,
     );
     assert!(matches!(result, Err(SendError::Transport(_))));
     assert_eq!(h.requests().len(), 1);
@@ -277,6 +314,11 @@ pub fn commit_body<'a>(title: Option<&str>, message: Option<&'a str>) -> &'a str
     }
 }
 
+// A missing side can be encoded as an all-zero object ID.
+pub(crate) fn has_blob_identity(id: &str) -> bool {
+    is_full_sha(id) && id.bytes().any(|b| b != b'0')
+}
+
 pub fn is_full_sha(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -289,14 +331,14 @@ pub struct BranchComparison {
 
 // Prefer recent merge parents. Bound remote reads on merge-heavy histories.
 pub(crate) fn boundary_parents<'a>(
-    newest_first: impl Iterator<Item = &'a CommitSummary> + Clone,
+    newest_first: impl Iterator<Item = (&'a str, &'a [String])> + Clone,
     left: &'a str,
     right: &'a str,
 ) -> Vec<String> {
-    let mut seen: HashSet<_> = newest_first.clone().map(|c| c.id.as_str()).collect();
+    let mut seen: HashSet<_> = newest_first.clone().map(|(id, _)| id).collect();
     seen.extend([left, right, ""]);
     newest_first
-        .flat_map(|c| c.parent_ids.iter().rev())
+        .flat_map(|(_, parents)| parents.iter().rev())
         .filter(|id| seen.insert(id.as_str()))
         .take(4)
         .cloned()
@@ -489,7 +531,7 @@ pub struct RequestPage {
     pub scanned: usize,
     pub last: Option<(u64, u64)>,
     pub more: bool,
-    pub total: Option<usize>,
+    pub totals: [Option<usize>; 4],
 }
 
 #[derive(Clone)]
@@ -603,11 +645,11 @@ impl Api {
     }
     fn send_write(&self, path: &str, method: &str, body: &str) -> Result<HttpResponse, SendError> {
         if self.demo() {
-            return Err(SendError::Auth("Sample is read-only".into()));
+            return Err(SendError::BeforeSend("Sample is read-only".into()));
         }
         // Tabs outlive credential edits. The host injects the current secret, not the one used on open.
         let unchecked = |reason: String| {
-            SendError::Auth(format!(
+            SendError::BeforeSend(format!(
                 "{} {reason}",
                 tr(
                     "Could not verify the Codeup account. No change was sent.",
@@ -617,12 +659,14 @@ impl Api {
         };
         let active = Connection::current().map_err(unchecked)?;
         if active != self.connection || active.identity().map_err(unchecked)?.id != self.uid {
-            return Err(SendError::Auth(tr(
+            return Err(SendError::BeforeSend(tr(
                 "Codeup account changed. Refresh the list and reopen the request or creation form.",
                 "云效账号已更换，请刷新列表并重新打开详情或新建页面。",
             ).into()));
         }
-        send(path, Some((method, body)), active)
+        // A timeout can still mean the server applied the write.
+        self.invalidate_reviews();
+        send(path, Some((method, body)), active, Intent::Write)
     }
 
     fn root(&self) -> String {
@@ -639,19 +683,28 @@ impl Api {
     }
     fn list_path(&self, query: &ListQuery, state: ListState, page: usize, size: usize) -> String {
         let id = self.repo;
+        let (order, sort) = query.options.order.params();
         let mut path = format!(
-            "changeRequests?page={page}&perPage={size}&orderBy=updated_at&sort=desc&projectIds={id}"
+            "changeRequests?page={page}&perPage={size}&orderBy={order}&sort={sort}&projectIds={id}"
         );
-        for (key, fixed, people) in [
-            ("authorIds", Filter::Mine, &query.authors),
-            ("reviewerIds", Filter::Pending, &query.reviewers),
+        if let Some(start) = &query.options.from {
+            path += &format!("&createdAfter={}", enc(start));
+        }
+        if let Some(end) = &query.options.through {
+            path += &format!("&createdBefore={}", enc(end));
+        }
+        // ListChangeRequests matches any of the comma-separated label IDs.
+        for (key, fixed, choices) in [
+            ("authorIds", Some(Filter::Mine), &query.authors),
+            ("reviewerIds", Some(Filter::Pending), &query.reviewers),
+            ("labelIds", None, &query.labels),
         ] {
-            if query.scope == fixed {
+            if fixed == Some(query.scope) {
                 path += &format!("&{key}={}", enc(&self.uid));
-            } else if !people.is_empty() {
-                let ids = people
+            } else if !choices.is_empty() {
+                let ids = choices
                     .iter()
-                    .map(|p| enc(&p.id))
+                    .map(|choice| enc(&choice.id))
                     .collect::<Vec<_>>()
                     .join(",");
                 path += &format!("&{key}={ids}");
@@ -670,7 +723,12 @@ impl Api {
         if self.demo() {
             return self.get(path).map(|rows| (rows, None));
         }
-        let response = send(&format!("{}/{path}", self.root()), None, self.connection)?;
+        let response = send(
+            &format!("{}/{path}", self.root()),
+            None,
+            self.connection,
+            Intent::Read,
+        )?;
         let total = response
             .headers
             .iter()
@@ -689,11 +747,7 @@ impl Api {
 
     pub fn list(&self, query: &ListQuery, page: usize) -> ResultOf<RequestPage> {
         // Keep a single host invocation small when Codeup needs per-MR lookups.
-        let size = if !query.labels.is_empty() || !query.kinds.is_empty() {
-            5
-        } else {
-            PAGE
-        };
+        let size = if query.kinds.is_empty() { PAGE } else { 5 };
         let state = if query.scope == Filter::Pending || !query.kinds.is_empty() {
             ListState::Opened
         } else {
@@ -701,6 +755,8 @@ impl Api {
         };
         let path = self.list_path(query, state, page, size);
         let (mut list, total) = self.list_response(&path)?;
+        let mut totals = [None; 4];
+        totals[state as usize] = total;
         let more = total.map_or(list.len() == size, |n| page * size < n);
         let scanned = list.len();
         let last = list.last().map(Mr::identity);
@@ -724,7 +780,8 @@ impl Api {
                     break;
                 }
                 let prefix = self.list_path(query, scope, 1, (page * size).min(100));
-                let matches: Vec<Mr> = self.get(&prefix)?;
+                let (matches, count) = self.list_response(&prefix)?;
+                totals[scope as usize] = count;
                 for m in list.iter_mut().filter(|m| m.state().is_none()) {
                     if matches.iter().any(|n| n.identity() == m.identity()) {
                         m.status = Some(scope.key().to_ascii_uppercase());
@@ -738,7 +795,10 @@ impl Api {
                 continue;
             }
             if !query.kinds.is_empty() && mr.state() == Some("OPENED") {
-                mr = self.detail(&mr)?;
+                let mut detail = self.detail(&mr)?;
+                // The detail endpoint can omit labels supplied by the list.
+                detail.labels = detail.labels.or(mr.labels);
+                mr = detail;
                 if matches!(mr.state(), None | Some("OPENED")) {
                     return Err(tr(
                         "Codeup did not return a review type.",
@@ -762,9 +822,70 @@ impl Api {
             more,
             scanned,
             last,
-            total,
+            totals,
         })
     }
+    pub(crate) fn selected_branch(
+        &self,
+        remotes: &[(String, String)],
+        selected: &str,
+        remote: bool,
+    ) -> ResultOf<Branch> {
+        let mismatch = || {
+            tr(
+                "The selected branch does not belong to this Codeup repository.",
+                "所选分支与当前云效代码库不匹配。",
+            )
+            .to_owned()
+        };
+        let path = self.repository_path()?;
+        let name = if remote {
+            // Remote names can contain slashes. Resolve the longest configured
+            // prefix before checking its URL, including non-Codeup remotes.
+            let (url, name) = remotes
+                .iter()
+                .filter_map(|(prefix, url)| {
+                    let name = selected.strip_prefix(prefix)?.strip_prefix('/')?;
+                    Some((url, name))
+                })
+                .min_by_key(|(_, name)| name.len())
+                .ok_or_else(mismatch)?;
+            if remote_path(url) != Some(path.as_str()) {
+                return Err(mismatch());
+            }
+            name
+        } else {
+            if !remotes
+                .iter()
+                .any(|(_, url)| remote_path(url) == Some(path.as_str()))
+            {
+                return Err(mismatch());
+            }
+            selected
+        };
+        if name.is_empty()
+            || name == "HEAD"
+            || name.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            return Err(mismatch());
+        }
+        let url = format!(
+            "{}/repositories/{}/branches/{}",
+            self.root(),
+            self.repo,
+            enc(name)
+        );
+        lookup::<Branch>(&url, None, self.connection)?
+            .filter(|branch| branch.name == name)
+            .ok_or_else(|| {
+                tr(
+                    "Branch not found in Codeup. Push the branch or select another one.",
+                    "云效中找不到该分支，请先推送或选择其他分支。",
+                )
+                .into()
+            })
+    }
+
     pub fn branches(&self, page: usize, search: &str) -> ResultOf<Vec<Branch>> {
         let repo = self.repo;
         self.get(&format!(
@@ -1107,7 +1228,7 @@ impl Api {
 
     fn send_create(&self, path: &str, body: &str) -> Result<Mr, CreateError> {
         let response = self.send_write(path, "POST", body).map_err(|e| match e {
-            SendError::Auth(reason) => CreateError::Rejected(reason),
+            SendError::BeforeSend(reason) => CreateError::Rejected(reason),
             SendError::Transport(_) => CreateError::Unconfirmed,
         })?;
         let reason = match response.status {
@@ -1141,6 +1262,7 @@ impl Api {
     }
 
     pub fn detail(&self, m: &Mr) -> ResultOf<Mr> {
+        self.forget_review(m);
         let d: Mr = self.get(&Self::mr(m))?;
         if d.target_project_id != m.target_project_id || d.local_id != m.local_id {
             return Err("Mismatched merge request".into());
@@ -1192,12 +1314,11 @@ impl Api {
             enc(right)
         ))
     }
-    pub fn commits(&self, m: &Mr, patches: &[Patch]) -> ResultOf<Vec<Commit>> {
+    pub fn commits(&self, m: &Mr, latest: &Pair) -> ResultOf<Vec<Commit>> {
         #[derive(Deserialize)]
         struct History {
             commits: Vec<Commit>,
         }
-        let latest = Pair::latest(patches)?;
         let range = latest.range();
         let _task = self.task(tr("Load merge request commits", "加载合并请求提交记录"));
         let history: History = self.compare(
@@ -1208,6 +1329,21 @@ impl Api {
         )?;
         if history.commits.iter().any(|c| c.id.is_empty()) {
             return Err("Missing commit ID".into());
+        }
+        // The history and review-base lookup use the same comparison. Blob IDs
+        // are still checked before accepting a candidate's file content.
+        if let Some(bases) = range.review_bases {
+            bases.get_or_init(|| {
+                boundary_parents(
+                    history
+                        .commits
+                        .iter()
+                        .rev()
+                        .map(|c| (c.id.as_str(), c.parent_ids.as_slice())),
+                    range.left.sha,
+                    range.right.sha,
+                )
+            });
         }
         Ok(history.commits)
     }
@@ -1233,6 +1369,65 @@ impl Api {
         self.get(&format!("{}/labels", Self::mr(mr)))
     }
 
+    fn source_branch_path(&self, m: &Mr) -> ResultOf<String> {
+        let name = &m.source_branch;
+        if m.source_project_id != self.repo
+            || m.target_project_id != self.repo
+            || name == &m.target_branch
+            || name == "HEAD"
+            || name.contains(['\\', '\0'])
+            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(crate::actions::stale());
+        }
+        Ok(format!(
+            "{}/repositories/{}/branches/{}",
+            self.root(),
+            self.repo,
+            enc(name)
+        ))
+    }
+
+    pub(crate) fn source_exists(&self, m: &Mr) -> ResultOf<bool> {
+        let path = self.source_branch_path(m)?;
+        match lookup::<Branch>(&path, None, self.connection)? {
+            Some(source) if source.name != m.source_branch => Err(crate::actions::stale()),
+            source => Ok(source.is_some()),
+        }
+    }
+
+    pub(crate) fn check_source_for_deletion(&self, m: &Mr, pair: &Pair) -> ResultOf<()> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Source {
+            name: String,
+            default_branch: bool,
+            protected: bool,
+            commit: CommitSummary,
+        }
+        let path = self.source_branch_path(m)?;
+        let source = lookup::<Source>(&path, None, self.connection)?
+            .ok_or_else(|| tr("Remote source branch not found", "远程源分支不存在").to_owned())?;
+        if source.default_branch || source.protected {
+            return Err(tr(
+                "Cannot delete a protected or default branch",
+                "不能删除保护分支或默认分支",
+            )
+            .into());
+        }
+        if source.name != m.source_branch
+            || !is_full_sha(&source.commit.id)
+            || source.commit.id != pair.right.commit_id
+        {
+            return Err(tr(
+                "Source branch changed. Deletion cancelled.",
+                "源分支已变更，已取消删除。",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn change_request(&self, m: &Mr, change: &crate::actions::Change) -> ResultOf<()> {
         use crate::actions::Change::*;
         use serde_json::json;
@@ -1252,8 +1447,18 @@ impl Api {
                 }
                 ("POST", format!("{base}/review"), body)
             }
-            Merge { strategy, message } => {
-                let mut body = json!({"mergeType":strategy,"removeSourceBranch":false});
+            DeleteSource => (
+                "DELETE",
+                self.source_branch_path(m)?,
+                serde_json::Value::Null,
+            ),
+            Merge {
+                strategy,
+                message,
+                remove_source_branch,
+            } => {
+                let mut body =
+                    json!({"mergeType":strategy,"removeSourceBranch":remove_source_branch});
                 if !message.trim().is_empty() {
                     body["mergeMessage"] = json!(message.trim())
                 }
@@ -1263,6 +1468,11 @@ impl Api {
             Reopen => ("POST", format!("{base}/reopen"), json!({})),
             Title { title } => ("PUT", base, json!({"title":title.trim()})),
             Description { description } => ("PUT", base, json!({"description":description})),
+            Subscribers { ids } => (
+                "POST",
+                format!("{base}/person/SUBSCRIBER"),
+                json!({"userIds":ids}),
+            ),
             Reviewers { ids } => (
                 "POST",
                 format!("{base}/person/REVIEWER"),
@@ -1303,6 +1513,7 @@ impl Api {
                     return Err(tr("Codeup rejected this action.", "云效未接受此操作。").into());
                 }
                 let confirmed = match change {
+                    DeleteSource => result["branchName"] == m.source_branch,
                     Merge { .. } => {
                         result["localId"] == m.local_id
                             && result["targetProjectId"] == m.target_project_id
@@ -1350,7 +1561,11 @@ impl Api {
             false,
         )?;
         Ok(boundary_parents(
-            graph.commits.iter().rev(),
+            graph
+                .commits
+                .iter()
+                .rev()
+                .map(|c| (c.id.as_str(), c.parent_ids.as_slice())),
             range.left.sha,
             range.right.sha,
         ))
@@ -1368,6 +1583,9 @@ impl Api {
         let id = expected
             .filter(|s| !s.is_empty())
             .ok_or("Missing file object ID")?;
+        if let Some(text) = self.cached_blob(repo, id) {
+            return Ok(text);
+        }
         let url = format!(
             "{}/repositories/{repo}/files/{}?ref=",
             self.root(),
@@ -1376,18 +1594,23 @@ impl Api {
         let read = |sha: &str| -> ResultOf<Option<Blob>> {
             lookup(&format!("{url}{}", enc(sha)), None, self.connection)
         };
+        let verified = |blob| {
+            let text = Self::decode(blob)?;
+            self.remember_blob(repo, id, &text);
+            Ok(text)
+        };
         let initial = read(reference)?;
         let missing = initial.is_none();
         if let Some(b) = initial
             && b.blob_id == id
         {
-            return Self::decode(b);
+            return verified(b);
         }
         for sha in bases()? {
             if let Some(b) = read(&sha)?
                 && b.blob_id == id
             {
-                return Self::decode(b);
+                return verified(b);
             }
         }
         if missing {

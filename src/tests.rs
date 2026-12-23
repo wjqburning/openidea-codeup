@@ -22,12 +22,17 @@ fn markdown_hides_template_hints_but_keeps_examples_and_tables() {
     assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"));
 }
 
-fn wire() -> (MockHost, Api) {
+pub(crate) fn wire() -> (MockHost, Api) {
+    wire_with_budget(None, 5000)
+}
+
+fn wire_with_budget(answer_ms: Option<u32>, interrupt_ms: u32) -> (MockHost, Api) {
     let host = MockHost::install().with_capabilities(&[
         "secrets",
         "net:openapi-rdc.aliyuncs.com",
         "storage",
     ]);
+    host.set_call_budget(answer_ms, interrupt_ms);
     host.set_secret("token", "test-only");
     host.on_fetch(|req| {
         let path = req
@@ -98,6 +103,54 @@ fn inbox_never_queries_an_entire_organization() {
     for request in &requests[before..] {
         assert!(request.url.split('&').any(|pair| pair == "projectIds=7"));
     }
+}
+
+#[test]
+fn detail_updates_recheck_membership_and_only_repeat_search_when_needed() {
+    use super::inbox::RequestList;
+    let (host, api) = wire();
+    let mut query = ListQuery::opened(Filter::All);
+    query.kinds = vec!["UNDER_REVIEW".into()];
+    let mut list = RequestList::fetch(&api, query).unwrap();
+    let before = host.requests().len();
+    let mr = list.rows[0].clone();
+    let contains = |list: &RequestList| list.rows.iter().any(|row| row.identity() == mr.identity());
+    let mut draft = mr.clone();
+    draft.status = Some("UNDER_DEV".into());
+    assert!(!list.sync_detail(&mr, &draft, &api.uid));
+    assert!(!contains(&list));
+    assert!(!list.sync_detail(&draft, &mr, &api.uid));
+    assert!(contains(&list));
+    assert!(!list.sync_detail(&mr, &mr, &api.uid));
+    assert_eq!(
+        list.rows
+            .iter()
+            .filter(|row| row.identity() == mr.identity())
+            .count(),
+        1
+    );
+
+    list.query.labels = vec![Choice {
+        id: "needs-review".into(),
+        name: "Review".into(),
+    }];
+    let mut tagged = mr.clone();
+    tagged.labels = Some(vec![LabelRef {
+        id: "needs-review".into(),
+    }]);
+    let mut untagged = mr.clone();
+    untagged.labels = Some(vec![]);
+    assert!(!list.sync_detail(&tagged, &untagged, &api.uid));
+    assert!(!contains(&list));
+    assert!(!list.sync_detail(&untagged, &tagged, &api.uid));
+    assert!(contains(&list));
+
+    list.query.search = "receipt".into();
+    assert!(!list.sync_detail(&tagged, &tagged, &api.uid));
+    let mut renamed = tagged.clone();
+    renamed.title = "Updated receipt".into();
+    assert!(list.sync_detail(&tagged, &renamed, &api.uid));
+    assert_eq!(host.requests().len(), before);
 }
 
 #[test]
@@ -259,6 +312,14 @@ fn scope_auth_filters_and_read_only_endpoints() {
     let ov = report.to_string();
     assert!(ov.contains("Unit tests") && ov.contains("PASS") && ov.contains("NO_CONFLICT"));
     assert_eq!(api.comments(&m, false).unwrap().len(), 2);
+    let progress = host.tasks().pop().unwrap();
+    assert!(progress.ended);
+    assert_eq!(
+        progress.reports,
+        (1..=4)
+            .map(|step| (step, Some(4), None))
+            .collect::<Vec<_>>()
+    );
     let c = api.comments(&m, true).unwrap();
     assert_eq!(c.len(), 1);
     assert!(report::comments(&c).contains("price.ts:2"));
@@ -422,6 +483,63 @@ fn truncated_trees_and_duplicate_comparisons_are_errors() {
 }
 
 #[test]
+fn reply_identity_follows_the_comment_not_its_text_or_list_position() {
+    let (_host, api) = wire();
+    let m = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let p = Pair::latest(&api.patches(&m).unwrap()).unwrap();
+    let thread_key = |id: &str, shift: bool| {
+        let mut comments = api.comments(&m, false).unwrap();
+        comments[0].comment_biz_id = Some(id.to_owned());
+        if shift {
+            comments.swap(0, 1);
+        }
+        let d = crate::discussion::Discussion::new(comments, false, None, &p);
+        d.groups[&Some("src/cart/price.ts".into())][0].key.clone()
+    };
+    assert_eq!(thread_key("one", false), thread_key("one", true));
+    assert_ne!(thread_key("one", false), thread_key("two", false));
+}
+
+#[test]
+fn discussion_refresh_follows_identity_and_the_unresolved_reading_order() {
+    use super::discussion::Discussion;
+    let (_host, api) = wire();
+    let m = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let pair = Pair::latest(&api.patches(&m).unwrap()).unwrap();
+    let discussion = |ids: &[&str]| {
+        let comments = ids
+            .iter()
+            .map(|id| {
+                let row = serde_json::json!({
+                    "author": {"name": "Sam"}, "comment_biz_id": id,
+                    "content": "Same", "resolved": false
+                });
+                serde_json::from_value(row).unwrap()
+            })
+            .collect();
+        Discussion::new(comments, true, None, &pair)
+    };
+    let mut previous = discussion(&["a", "b", "c", "d"]);
+    let first = previous.step(None, false);
+    let selected = previous.step(first.as_deref(), false);
+    for (ids, expected) in [
+        (vec!["d", "c", "b", "a"], Some("b")),
+        (vec!["d", "a", "c"], Some("c")),
+        (vec!["new", "a"], Some("a")),
+        (vec![], None),
+    ] {
+        let mut next = discussion(&ids);
+        let key = next.restore_selection(&previous, selected.as_deref());
+        assert_eq!(next.focused, key);
+        let id = key.as_deref().and_then(|k| {
+            let (_, thread) = next.thread(k)?;
+            next.comments[thread.index].comment_biz_id.as_deref()
+        });
+        assert_eq!(id, expected);
+    }
+}
+
+#[test]
 fn file_discussions_resolve_only_unambiguous_current_files() {
     use super::discussion::Discussion;
     let (_host, api) = wire();
@@ -437,7 +555,7 @@ fn file_discussions_resolve_only_unambiguous_current_files() {
     other.path = Some("/src/cart/price.ts".into());
     other.line_number = Some(3);
     comments.push(other);
-    let mut discussion = Discussion::new(comments, false, &files, &p);
+    let mut discussion = Discussion::new(comments, false, Some(&files), &p);
     assert!(!discussion.unresolved);
     assert_eq!(discussion.comments.len(), 4);
     assert_eq!(discussion.groups.len(), 2);
@@ -494,7 +612,9 @@ fn commits_use_the_first_parent_and_source_repository() {
     let mut m = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
     m.source_project_id = 8;
     let patches = api.patches(&m).unwrap();
-    let mut commits = api.commits(&m, &patches).unwrap();
+    let latest = Pair::latest(&patches).unwrap();
+    let mut commits = api.commits(&m, &latest).unwrap();
+    assert!(latest.range().review_bases.unwrap().get().is_some());
     assert_eq!(commits.len(), 2);
     let c = &mut commits[0];
     assert_eq!(c.author_name, "Lin");
@@ -731,6 +851,95 @@ fn review_reads_the_verified_old_blob_across_merge_parents() {
             .count(),
         1
     );
+}
+
+#[test]
+fn history_supplies_review_base_candidates_without_a_second_compare() {
+    let (host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    let mut change = api.tree(&mr, &pair).unwrap().remove(0);
+    change.deleted_file = true;
+    change.old_object_id = Some("verified".into());
+    host.on_fetch(|r| {
+        let data = if r.url.contains("/compares?") {
+            serde_json::json!({"commits":[{
+                "id":"source2", "title":"topic", "authorName":"Lin", "parentIds":["base"]
+            }]})
+        } else {
+            let sha = r.url.split_once("?ref=").unwrap().1;
+            let id = if sha == "base" { "verified" } else { "wrong" };
+            serde_json::json!({"blobId":id, "encoding":"text", "content":sha})
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    api.commits(&mr, &pair).unwrap();
+    assert_eq!(
+        api.diff(&mr, pair.range(), &change)
+            .unwrap()
+            .left
+            .as_deref(),
+        Some("base")
+    );
+    assert_eq!(
+        host.requests()
+            .iter()
+            .filter(|r| r.url.contains("/compares?"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn preview_cache_bounds_memory_and_retains_only_the_active_line_target() {
+    let (_host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    let file = api.tree(&mr, &pair).unwrap().remove(0);
+    let mut files = Files::new(
+        &api.org,
+        &mr,
+        pair.range(),
+        (0..10)
+            .map(|i| {
+                let mut change = file.clone();
+                change.new_path = Some(i.to_string());
+                change
+            })
+            .collect(),
+    )
+    .unwrap();
+    let small = |_: &Change| {
+        Ok(TextPair {
+            left: None,
+            right: Some("hello".into()),
+        })
+    };
+    for index in 0..8 {
+        files.preview(index, small).unwrap();
+    }
+    files.preview(0, |_| panic!("expected a hit")).unwrap();
+    files.preview(8, small).unwrap();
+    assert!(files.active_preview(0).is_err());
+    assert!(files.preview(1, |_| Err("evicted".into())).is_err());
+    assert!(files.active_preview(8).is_ok());
+    files
+        .preview(0, |_| panic!("recent entry evicted"))
+        .unwrap();
+    files
+        .preview(9, |_| {
+            Ok(TextPair {
+                left: Some("a".repeat(1024 * 1024)),
+                right: Some("b".repeat(1024 * 1024)),
+            })
+        })
+        .unwrap();
+    assert!(files.preview(0, |_| Err("evicted".into())).is_err());
+    files.preview(0, small).unwrap();
 }
 
 #[test]
@@ -994,6 +1203,68 @@ fn replies_require_accurate_coordinates_and_approval_is_scoped_to_reviewer() {
 }
 
 #[test]
+fn reviewer_assignment_only_searches_the_organization_for_explicit_queries() {
+    use super::creation::{Action, Session};
+    let (host, api) = wire();
+    let mut form = Session::new(api);
+    let before = host.requests().len();
+    let data = form
+        .handle(Action::ReviewerPage {
+            page: 1,
+            query: "  ".into(),
+        })
+        .unwrap();
+    assert_eq!(data["more"], false);
+    assert_eq!(data["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(host.requests().len(), before + 1);
+    assert!(
+        host.requests()
+            .last()
+            .unwrap()
+            .url
+            .ends_with("/repositories/7/members")
+    );
+    assert!(
+        form.handle(Action::ReviewerPage {
+            page: 2,
+            query: "".into()
+        })
+        .is_err()
+    );
+    assert_eq!(host.requests().len(), before + 1);
+}
+
+#[test]
+fn reviewer_pages_only_authorize_members_returned_by_codeup() {
+    use super::creation::{Action, Session};
+    let (host, api) = wire();
+    let mut form = Session::new(api);
+    let search = |page| Action::ReviewerPage {
+        page,
+        query: "Lin".into(),
+    };
+    assert!(form.handle(search(0)).is_err());
+    assert!(form.reviewers.is_empty());
+    let data = form.handle(search(1)).unwrap();
+    assert!(
+        data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "lin")
+    );
+    assert!(
+        host.requests()
+            .last()
+            .unwrap()
+            .url
+            .ends_with("/members:search")
+    );
+    assert!(form.reviewers.contains("lin"));
+    assert!(!form.reviewers.contains("unlisted"));
+}
+
+#[test]
 fn creation_form_uses_remote_branch_names_and_selected_reviewer_ids() {
     use super::creation::{Action, CompareList, Draft, Session};
     let (host, api) = wire();
@@ -1018,12 +1289,21 @@ fn creation_form_uses_remote_branch_names_and_selected_reviewer_ids() {
     assert_eq!(branches["rows"][0]["commit"]["authorName"], "Sam");
     assert_eq!(branches["rows"][1]["name"], "fix/price-format");
     assert!(form.handle(Action::Submit { draft: draft() }).is_err());
-    for query in ["Lin", "Sam"] {
-        form.handle(Action::Reviewers {
-            page: 1,
-            query: query.into(),
-        })
-        .unwrap();
+    for (query, id) in [("Lin", "lin"), ("Sam", "sam")] {
+        let page = form
+            .handle(Action::ReviewerPage {
+                page: 1,
+                query: query.into(),
+            })
+            .unwrap();
+        assert!(
+            page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == id)
+        );
+        assert!(form.reviewers.contains(id));
     }
     let compare = |list| Action::Compare {
         source: "fix/price-format".into(),
@@ -1072,6 +1352,9 @@ fn creation_form_uses_remote_branch_names_and_selected_reviewer_ids() {
         assert_eq!(text.left.is_none(), added);
         assert_eq!(text.right.is_none(), deleted);
     }
+    let reads = host.requests().len();
+    review.preview(&key).unwrap();
+    assert_eq!(host.requests().len(), reads);
 
     let receipt = form.handle(Action::Submit { draft: draft() }).unwrap();
     let created = form.created.as_ref().unwrap();
@@ -1143,7 +1426,7 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
                            "newFile":false,"deletedFile":false,"renamedFile":false,"binary":false}]
             })
         } else if path.contains("/files/src%2Fprice.ts") {
-            if path.ends_with("ref=3d4aca51") || path.ends_with(&format!("ref={}", "b".repeat(40))) {
+            if path.ends_with(&format!("ref={}", sample::SAMPLE_PARENT)) || path.ends_with(&format!("ref={}", "b".repeat(40))) {
                 json!({"blobId":"before","encoding":"text","content":"first\nbefore\n"})
             } else {
                 json!({"blobId":"after","encoding":"text","content":format!("first\n{}\nafter\n","金额".repeat(5000))})
@@ -1214,8 +1497,8 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
             form.handle(Action::CheckConflicts {
                 source: branch.into(),
                 target: target.clone(),
-                source_sha: "4a6993bd".into(),
-                target_sha: "3d4aca51".into(),
+                source_sha: sample::SAMPLE_HEAD.into(),
+                target_sha: sample::SAMPLE_PARENT.into(),
             })
             .is_err()
         );
@@ -1247,16 +1530,11 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
         &format!("first\n{}\nafter\n", "金额".repeat(5000))
     );
     assert!(patch.len() > 24 * 1024);
-    let command = |rev, kind: &str| {
-        serde_json::from_value::<Action>(json!({
-            "action":"review","revision":rev,"command":{"kind":kind,"key":key}
-        }))
-        .unwrap()
-    };
-    let result = form.handle(command(revision, "preview")).unwrap();
+    let draft = form.draft_review(revision).unwrap();
+    let result = draft.comparison(&key).unwrap().preview();
     assert_eq!(result["hunks"], json!([[1, 2, 1, 3]]));
     let calls = host.requests().len();
-    form.handle(command(revision, "open")).unwrap();
+    draft.comparison(&key).unwrap().open().unwrap();
     assert_eq!(host.requests().len(), calls);
     assert_eq!(host.opened_diffs().len(), 1);
     let native = &host.opened_diffs()[0].0;
@@ -1268,7 +1546,7 @@ fn creation_comparison_orders_commits_and_previews_large_utf8_files() {
         native.title.as_deref(),
         result["path"].as_str().unwrap().rsplit('/').next()
     );
-    assert!(form.handle(command(revision + 1, "preview")).is_err());
+    assert!(form.draft_review(revision + 1).is_err());
 
     let preview = |id: &str| Action::PreviewCommit {
         source: source.clone(),
@@ -1703,13 +1981,19 @@ fn creation_picker_recommendations_and_related_items_use_the_current_scope() {
     use serde_json::{Value, json};
     let (host, api) = wire();
     let mut form = Session::new(api);
-    let reviewers = |query: &str| Action::Reviewers {
+    let page = |query: &str| Action::ReviewerPage {
         page: 1,
         query: query.into(),
     };
-    let people = form.handle(reviewers("")).unwrap();
+    let people = form.handle(page("")).unwrap();
     assert_eq!(people["rows"].as_array().unwrap().len(), 3);
-    assert_eq!(people["rows"][2]["name"], "Alex");
+    assert!(
+        people["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "Alex")
+    );
     assert_eq!(people["more"], false);
     assert!(
         host.requests()
@@ -1718,9 +2002,20 @@ fn creation_picker_recommendations_and_related_items_use_the_current_scope() {
             .url
             .ends_with("/repositories/7/members")
     );
-    let filtered = form.handle(reviewers("Sam")).unwrap();
-    assert_eq!(filtered["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(filtered["rows"][0]["userId"], "sam");
+    let filtered = form.handle(page("Sam")).unwrap();
+    assert!(
+        filtered["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "sam")
+    );
+    let search = host.requests().pop().unwrap();
+    assert!(search.url.ends_with("/members:search"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&search.body.unwrap()).unwrap()["query"],
+        "Sam"
+    );
     form.handle(Action::Projects {
         page: 1,
         query: String::new(),
@@ -1959,12 +2254,20 @@ fn local_conflicts_use_selected_commits_and_distinguish_failure_from_conflict() 
         {"name":"feature","commit":{"id":source}},
         {"name":"main","commit":{"id":target}},
     ]);
+    let moved = "c".repeat(40);
+    let updated = json!([{"name":"feature","commit":{"id":moved}}]);
     host.on_fetch(move |request| {
         assert!(request.url.contains("/branches?"));
         Ok(HttpResponse {
             status: 200,
             headers: vec![],
-            body: rows.to_string().into_bytes(),
+            body: if request.url.ends_with("search=feature") {
+                &updated
+            } else {
+                &rows
+            }
+            .to_string()
+            .into_bytes(),
         })
     });
     let mut form = Session::new(api);
@@ -1980,6 +2283,17 @@ fn local_conflicts_use_selected_commits_and_distinguish_failure_from_conflict() 
         }))
         .unwrap()
     };
+    // Browsing a newer tip must neither change the active comparison nor permit a stale selection.
+    form.handle(Action::Branches {
+        page: 1,
+        query: "feature".into(),
+    })
+    .unwrap();
+    let select = |sha: &str| Action::SelectBranch {
+        name: "feature".into(),
+        sha: Some(sha.into()),
+    };
+    assert!(form.handle(select(&source)).is_err());
     let ctx = host.invocation();
     assert!(
         form.handle_in(action(&source), Some(&ctx))
@@ -2023,6 +2337,12 @@ fn local_conflicts_use_selected_commits_and_distinguish_failure_from_conflict() 
             verdict.map(|conflicts| json!({"conflicts":conflicts}))
         );
     }
+    form.handle(select(&moved)).unwrap();
+    assert!(
+        form.handle_in(action(&source), Some(&ctx))
+            .unwrap_err()
+            .contains("Comparison changed")
+    );
     assert!(host.opened_urls().is_empty());
 }
 
@@ -2182,8 +2502,19 @@ fn inbox_combines_multi_selects_and_hides_review_types_outside_open_requests() {
     assert_eq!(q.labels.len(), 2);
     let list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.rows.len(), 1);
+    assert_eq!(list.scanned, 1);
+    let requests = host.requests();
+    let url = &requests.last().unwrap().url;
+    assert!(url.contains("authorIds=lin,sam") && url.contains("labelIds=bug,improvement"));
     let q = select_filter(&list, &api, "label", &["bug"]).unwrap();
     assert_eq!(q.labels.len(), 1);
+    let empty = select_filter(&list, &api, "label", &["improvement"]).unwrap();
+    let mut filtered = RequestList::fetch(&api, empty).unwrap();
+    assert_eq!(filtered.scanned, 0);
+    let clear = select_filter(&filtered, &api, "label", &[]).unwrap();
+    filtered.apply(&api, clear).unwrap();
+    assert_eq!(filtered.rows.len(), 2);
+    assert!(!host.requests().last().unwrap().url.contains("labelIds"));
     let q = list.choose("openidea.choice.off.closed").unwrap();
     let list = RequestList::fetch(&api, q).unwrap();
     assert!(!list.fields().iter().any(|f| f.0 == "kinds"));
@@ -2199,9 +2530,9 @@ fn inbox_type_all_clears_only_the_type_and_keeps_the_current_scope() {
     let list = RequestList::fetch(&api, query.clone()).unwrap();
     let action = "openidea.filter.kinds";
     let caption = |list: &RequestList| {
-        list.controls()
+        list.filter_controls()
             .into_iter()
-            .find(|(id, _, _)| id == action)
+            .find(|(id, _)| id == action)
             .unwrap()
             .1
     };
@@ -2230,7 +2561,13 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     let (host, api) = wire();
     let mut list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
     assert_eq!(list.rows.len(), 2);
-    let ids = |list: &RequestList| list.controls().into_iter().map(|v| v.0).collect::<Vec<_>>();
+    let ids = |list: &RequestList| {
+        list.state_tabs()
+            .into_iter()
+            .map(|tab| tab.id)
+            .chain(list.filter_controls().into_iter().map(|v| v.0))
+            .collect::<Vec<_>>()
+    };
     let defaults = [
         "openidea.choice.on.opened",
         "openidea.choice.off.merged",
@@ -2272,7 +2609,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         defaults.into_iter().chain(["reset"]).collect::<Vec<_>>()
     );
     assert!(
-        list.controls()
+        list.filter_controls()
             .iter()
             .any(|v| v.0 == "openidea.filter.target" && v.1.ends_with("main"))
     );
@@ -2288,35 +2625,36 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
     assert_eq!(list.query.target.as_deref(), Some("main"));
     assert_eq!(list.query.reviewers[0].name, "Alex");
     assert!(
-        list.controls()
+        list.filter_controls()
             .iter()
-            .any(|(id, label, _)| id == "openidea.filter.reviewer" && label.ends_with("Alex"))
+            .any(|(id, label)| id == "openidea.filter.reviewer" && label.ends_with("Alex"))
     );
     assert_eq!(list.query.labels[0].id, "bug");
     assert_eq!(list.query.search, "金额");
-    assert!(
-        host.requests()
-            .last()
-            .unwrap()
-            .url
-            .contains("authorIds=lin&reviewerIds=me&state=opened&search=%")
-    );
+    assert!(host.requests().last().unwrap().url.contains(
+        "authorIds=lin&reviewerIds=me&labelIds=bug&state=opened&search=%E9%87%91%E9%A2%9D"
+    ));
     assert!(
         !host
             .requests()
             .iter()
             .any(|r| r.url.ends_with("/42/labels"))
     );
-    let mut picker = crate::filters::Picker::start(&list, "target").unwrap();
-    assert_eq!(picker.initial(&api).unwrap()["selected"][0]["id"], "main");
-    drop(picker);
+    assert!(select_filter(&list, &api, "target", &["main"]).is_none());
+    assert!(
+        select_filter(&list, &api, "target", &[])
+            .unwrap()
+            .target
+            .is_none()
+    );
     assert_eq!(list.query.target.as_deref(), Some("main"));
     let q = list.choose("openidea.choice.off.merged").unwrap();
     assert!(q.kinds.is_empty());
     assert_eq!(q.labels, list.query.labels);
-    let mut changed = list.rows[0].clone();
+    let previous = list.rows[0].clone();
+    let mut changed = previous.clone();
     changed.status = Some("MERGED".into());
-    list.update_row(changed, &api.uid);
+    assert!(!list.sync_detail(&previous, &changed, &api.uid));
     assert!(list.rows.is_empty());
     assert_eq!(list.counts[ListState::Opened as usize], Some(0));
     assert_eq!(
@@ -2342,7 +2680,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
         1
     );
     assert_eq!(ids(&pending)[0], "openidea.choice.on.opened");
-    assert!(!pending.controls()[0].2);
+    assert!(!pending.state_tabs()[0].enabled);
     assert!(pending.choose("openidea.choice.off.merged").is_none());
     assert!(crate::filters::Picker::start(&pending, "reviewer").is_err());
     assert!(pending.fields().iter().any(|v| v.0 == "label"));
@@ -2352,7 +2690,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
 #[test]
 fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
     use super::inbox::RequestList;
-    let (host, api) = wire();
+    let (host, api) = wire_with_budget(None, 60_000);
     host.on_fetch(|req| {
         assert!(req.url.contains("projectIds=7&authorIds=me&reviewerIds=me"));
         assert!(req.url.contains("search=fix%26a"));
@@ -2382,21 +2720,63 @@ fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
         }],
         ..ListQuery::opened(Filter::Mine)
     };
-    let list = RequestList::fetch(&api, q).unwrap();
+    let mut list = RequestList::fetch(&api, q).unwrap();
+    assert_eq!(list.counts, [Some(0), None, None, None]);
+    assert_eq!(host.requests().len(), 2);
+    let ticket = list.count_ticket.unwrap();
+    assert!(list.finish_counts(&api, ticket));
+    assert!(!list.finish_counts(&api, ticket));
     assert_eq!(list.counts, [Some(0), Some(123), Some(76), Some(199)]);
     assert_eq!(
-        list.controls()
+        list.state_tabs()
             .iter()
-            .filter(|v| v.1.ends_with("99+"))
-            .count(),
-        2
+            .map(|tab| tab.count)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(123), Some(76), Some(199)]
     );
     let requests = host.requests();
     assert_eq!(requests.len(), 4);
     assert!(requests.iter().all(|req| req.timeout_ms == Some(10_000)));
-    // One connection and one list load, including both badge queries.
-    assert_eq!(host.tasks().len(), 2);
+    // Connection, list and optional badges finish independently.
+    assert_eq!(host.tasks().len(), 3);
     assert!(host.tasks().iter().all(|task| task.ended));
+}
+
+#[test]
+fn inbox_retains_pending_totals_only_for_the_same_filters() {
+    use super::inbox::RequestList;
+    let (host, api) = wire_with_budget(None, 60_000);
+    host.on_fetch(|req| {
+        let total = if !req.url.contains("perPage=1&") {
+            0
+        } else if req.url.contains("state=opened") {
+            3
+        } else {
+            100
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("X-Total".into(), total.to_string())],
+            body: b"[]".to_vec(),
+        })
+    });
+    let mut list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
+    assert!(list.finish_counts(&api, list.count_ticket.unwrap()));
+    assert_eq!(list.counts, [Some(0), Some(100), Some(100), Some(200)]);
+
+    let merged = list.choose("openidea.choice.off.merged").unwrap();
+    list.apply(&api, merged).unwrap();
+    assert_eq!(list.counts, [Some(0), Some(0), Some(100), Some(200)]);
+    assert!(list.finish_counts(&api, list.count_ticket.unwrap()));
+    assert_eq!(list.counts, [Some(3), Some(0), Some(100), Some(103)]);
+
+    list.apply(&api, list.query.clone()).unwrap();
+    let pending = list.count_ticket.unwrap();
+    assert_eq!(list.counts, [Some(3), Some(0), Some(100), Some(103)]);
+    let search = list.search("fix").unwrap();
+    list.apply(&api, search).unwrap();
+    assert!(!list.finish_counts(&api, pending));
+    assert_eq!(list.counts, [None, Some(0), None, None]);
 }
 
 #[test]
@@ -2434,6 +2814,101 @@ fn inbox_offers_login_without_contacting_codeup_until_credentials_are_set() {
 }
 
 #[test]
+fn inbox_pages_and_counts_use_the_same_label_selection() {
+    use super::inbox::RequestList;
+    let (host, api) = wire();
+    let initial = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
+    let query = select_filter(&initial, &api, "label", &["improvement", "bug"]).unwrap();
+    let before = host.requests().len();
+    host.on_fetch(|req| {
+        assert!(req.url.contains("/changeRequests?"));
+        assert!(req.url.contains("&labelIds=improvement,bug&"));
+        let (total, rows) = if req.url.contains("state=opened") {
+            assert!(req.url.contains("perPage=20&"));
+            let range = if req.url.contains("?page=1&") {
+                1..=20
+            } else {
+                assert!(req.url.contains("?page=2&"));
+                21..=21
+            };
+            let mut row = sample::response("/changeRequests/42", None).unwrap();
+            let rows: Vec<_> = range
+                .map(|id| {
+                    row["localId"] = id.into();
+                    row.clone()
+                })
+                .collect();
+            (21, rows)
+        } else {
+            assert!(req.url.contains("perPage=1&"));
+            let mut merged = sample::response("/changeRequests/42", None).unwrap();
+            merged["status"] = "MERGED".into();
+            if req.url.contains("state=merged") {
+                (1, vec![merged])
+            } else {
+                assert!(req.url.contains("state=closed"));
+                (0, vec![])
+            }
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("X-Total".into(), total.to_string())],
+            body: serde_json::to_vec(&rows).unwrap(),
+        })
+    });
+    let mut list = RequestList::fetch(&api, query).unwrap();
+    assert_eq!(list.rows.len(), 20);
+    assert!(list.can_load_more());
+    assert!(list.finish_counts(&api, list.count_ticket.unwrap()));
+    assert_eq!(list.counts, [Some(21), Some(1), Some(0), Some(22)]);
+    list.load_more(&api).unwrap();
+    assert_eq!(list.rows.len(), 21);
+    assert!(!list.can_load_more());
+    assert_eq!(host.requests().len(), before + 4);
+
+    let mut merged = list.rows[0].clone();
+    merged.local_id = 42;
+    merged.status = Some("MERGED".into());
+    let mut untagged = merged.clone();
+    untagged.labels = Some(vec![]);
+    assert!(!list.sync_detail(&untagged, &merged, &api.uid));
+    assert!(list.count_ticket.is_some());
+}
+
+#[test]
+fn inbox_keeps_list_labels_when_only_the_review_type_needs_a_detail_lookup() {
+    let (host, api) = wire();
+    let before = host.requests().len();
+    host.on_fetch(|req| {
+        let mut row = sample::response("/changeRequests/42", None).unwrap();
+        let body = if req.url.ends_with("/changeRequests/42") {
+            row.as_object_mut().unwrap().remove("labels");
+            row
+        } else {
+            assert!(req.url.contains("&labelIds=bug&"));
+            row["status"] = "OPENED".into();
+            serde_json::json!([row])
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&body).unwrap(),
+        })
+    });
+    let query = ListQuery {
+        labels: vec![Choice {
+            id: "bug".into(),
+            name: "Bug".into(),
+        }],
+        kinds: vec!["UNDER_REVIEW".into()],
+        ..ListQuery::opened(Filter::All)
+    };
+    let page = api.list(&query, 1).unwrap();
+    assert_eq!(page.rows[0].local_id, 42);
+    assert_eq!(host.requests().len(), before + 2);
+}
+
+#[test]
 fn inbox_sparse_label_pages_use_scoped_lookups_without_losing_progress() {
     use super::inbox::RequestList;
     let (host, api) = wire();
@@ -2446,6 +2921,7 @@ fn inbox_sparse_label_pages_use_scoped_lookups_without_losing_progress() {
             detail
         } else {
             assert!(req.url.contains("perPage=5"));
+            assert!(req.url.contains("&labelIds=bug&"));
             let mut row = sample::response("/changeRequests", None).unwrap()[0].clone();
             row.as_object_mut().unwrap().remove("labels");
             row.as_object_mut().unwrap().remove("status");
@@ -2506,7 +2982,7 @@ fn detail_tabs_isolate_accounts_and_repositories_and_render_the_selected_pair() 
     let pair = Pair::latest(&patches).unwrap();
     let files = Files::new(&api.org, &mr, pair.range(), api.tree(&mr, &pair).unwrap()).unwrap();
     mr.description = Some("**Example** <script>bad()</script>".into());
-    let page = super::detail::overview(&api, &mr, &patches, &pair, &files);
+    let page = super::detail::overview(&api, &mr, &patches, &pair, Some(&files));
     assert_eq!(page["createdAt"], "2026-10-03T08:00:00Z");
     assert_eq!(page["right"], pair.right.patch_set_biz_id);
     assert_eq!(page["base"], true);
@@ -2517,18 +2993,22 @@ fn detail_tabs_isolate_accounts_and_repositories_and_render_the_selected_pair() 
     )
     .unwrap();
     assert_eq!(
-        super::detail::overview(&api, &mr, &patches, &reverse, &files)["base"],
+        super::detail::overview(&api, &mr, &patches, &reverse, Some(&files))["base"],
         false
     );
-    let mut discussion =
-        super::discussion::Discussion::new(api.comments(&mr, false).unwrap(), false, &files, &pair);
+    let mut discussion = super::discussion::Discussion::new(
+        api.comments(&mr, false).unwrap(),
+        false,
+        Some(&files),
+        &pair,
+    );
     let first = discussion.step(None, false).unwrap();
     let last = discussion.step(Some(&first), true).unwrap();
     assert_ne!(first, last);
     assert_eq!(discussion.step(Some(&last), false), Some(first));
-    assert_eq!(page["count"], files.changes.len());
+    assert_eq!(page["tree"]["count"], files.changes.len());
     assert_eq!(
-        page["files"]
+        page["tree"]["files"]
             .as_array()
             .unwrap()
             .iter()
@@ -2567,6 +3047,7 @@ fn detail_actions_verify_state_identity_and_latest_versions_before_writing() {
     };
     let merge = Change::Merge {
         strategy: Strategy::NoFastForward,
+        remove_source_branch: false,
         message: "merge".into(),
     };
     let before = host.requests().len();
@@ -2636,6 +3117,131 @@ fn detail_actions_verify_state_identity_and_latest_versions_before_writing() {
 }
 
 #[test]
+fn list_options_apply_to_paging_and_validate_creation_range() {
+    let (host, api) = wire();
+    let mut query = ListQuery {
+        options: ListOptions {
+            order: ListOrder::CreatedAsc,
+            from: Some("2026-10-01T00:00:00Z".into()),
+            through: Some("2026-10-05T23:59:59Z".into()),
+        },
+        ..ListQuery::default()
+    };
+    query.options.validate().unwrap();
+    api.list(&query, 1).unwrap();
+    let requests = host.requests();
+    let url = &requests.last().unwrap().url;
+    assert!(url.contains("orderBy=created_at&sort=asc"));
+    assert!(url.contains("&createdAfter=2026-10-01T00%3A00%3A00Z"));
+    assert!(url.contains("&createdBefore=2026-10-05T23%3A59%3A59Z"));
+    std::mem::swap(&mut query.options.from, &mut query.options.through);
+    assert!(query.options.validate().is_err());
+}
+
+#[test]
+fn delete_source_requires_exact_unprotected_tip_and_confirmed_response() {
+    use crate::actions::Change;
+    use serde_json::json;
+    let (host, api) = wire();
+    let mut mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let mut pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    pair.right.commit_id = "a".repeat(40);
+    mr.status = Some("MERGED".into());
+    mr.source_branch = "feature/test".into();
+    for (protected, default, head, ok) in [
+        (true, false, "a", false),
+        (false, true, "a", false),
+        (false, false, "b", false),
+        (false, false, "a", true),
+    ] {
+        with_current_user(&host, move |req| {
+            assert!(req.url.ends_with("/repositories/7/branches/feature%2Ftest"));
+            let result = if req.method == "GET" {
+                json!({"name":"feature/test","protected":protected,"defaultBranch":default,"commit":{"id":head.repeat(40)}})
+            } else {
+                assert_eq!(req.method, "DELETE");
+                assert!(req.body.is_none());
+                json!({"branchName":"feature/test"})
+            };
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: result.to_string().into_bytes(),
+            })
+        });
+        assert_eq!(api.check_source_for_deletion(&mr, &pair).is_ok(), ok);
+    }
+    api.change_request(&mr, &Change::DeleteSource).unwrap();
+    mr.source_project_id += 1;
+    assert!(api.check_source_for_deletion(&mr, &pair).is_err());
+}
+
+#[test]
+fn subscriber_updates_preserve_unseen_changes_and_allow_self_subscription() {
+    use crate::actions::Change;
+    use crate::creation::Session;
+    use serde_json::json;
+    let (host, api) = wire();
+    let mut mr = api
+        .detail(&api.list(&ListQuery::default(), 1).unwrap().rows[0])
+        .unwrap();
+    let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    let choices = Session::new(api.clone());
+    let action = Change::Subscribers {
+        ids: vec!["lin".into(), api.uid.clone()],
+    };
+    mr.subscribers = Some(Vec::new());
+    with_current_user(&host, |req| {
+        let body = if req.method == "GET" {
+            let mut data = sample::response("/changeRequests/42", None).unwrap();
+            data["subscribers"] = json!([{"userId":"lin","name":"Lin"}]);
+            data
+        } else {
+            assert!(req.url.ends_with("/person/SUBSCRIBER"));
+            json!({"result":true})
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: body.to_string().into_bytes(),
+        })
+    });
+    assert!(action.apply(&api, &mr, &pair, &choices).is_err());
+    mr.subscribers = Some(serde_json::from_value(json!([{"userId":"lin","name":"Lin"}])).unwrap());
+    let unselected = Change::Subscribers {
+        ids: vec!["unknown".into()],
+    };
+    assert!(unselected.apply(&api, &mr, &pair, &choices).is_err());
+    action.apply(&api, &mr, &pair, &choices).unwrap();
+    assert_eq!(
+        host.requests()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn external_checks_keep_only_one_presentation_and_show_invalid_runs() {
+    let (host, api) = wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let pair = Pair::latest(&api.patches(&mr).unwrap()).unwrap();
+    host.on_fetch(|_|Ok(HttpResponse{status:200,headers:vec![],body:serde_json::json!({
+        "checkRuns":{"groupedCheckRuns":[{"checkRuns":[{"name":"Lint"}]}],
+        "tiledCheckRuns":[{"name":"Lint","conclusion":"failure","detailsUrl":"https://example.com/lint"}]},
+        "checkList":[{"taskName":"Compile","triggerUser":{"name":"Sam"},"buildUrl":"https://example.com/build","invalid":true}]
+    }).to_string().into_bytes()}));
+    let report = report::overview(&api, &mr, &pair);
+    let tasks = report["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["state"], "failure");
+    assert_eq!(tasks[1]["link"], "https://example.com/build");
+    assert_eq!(tasks[1]["invalid"], true);
+    assert!(tasks[1]["details"].as_str().unwrap().contains("Sam"));
+}
+
+#[test]
 fn detail_action_wire_contracts_and_download_links() {
     use crate::actions::{Archive, Change};
     use serde_json::{Value, json};
@@ -2674,6 +3280,18 @@ fn detail_action_wire_contracts_and_download_links() {
             "POST",
             "/42/review",
             json!({"reviewOpinion":"NOT_PASS","reviewComment":"fix"}),
+        ),
+        (
+            json!({"kind":"subscribers","ids":["me","alex"]}),
+            "POST",
+            "/42/person/SUBSCRIBER",
+            json!({"userIds":["me","alex"]}),
+        ),
+        (
+            json!({"kind":"merge","strategy":"squash","message":"","removeSourceBranch":true}),
+            "POST",
+            "/42/merge",
+            json!({"mergeType":"squash","removeSourceBranch":true}),
         ),
         (
             json!({"kind":"merge","strategy":"no-fast-forward","message":"merge"}),
@@ -2737,6 +3355,7 @@ fn detail_action_wire_contracts_and_download_links() {
                 &m,
                 &Change::Merge {
                     strategy: crate::actions::Strategy::Squash,
+                    remove_source_branch: false,
                     message: String::new()
                 }
             )
@@ -2772,7 +3391,167 @@ fn discussion_feed_preserves_dates_and_omits_deleted_replies() {
 fn sample_inbox_needs_no_network_or_background_task() {
     let host = MockHost::install().with_capabilities(&["storage"]);
     let api = Api::sample().unwrap();
-    super::inbox::RequestList::restore(&api, Filter::All).unwrap();
+    let list = super::inbox::RequestList::restore(&api, Filter::All).unwrap();
+    let review = list.rows.iter().find(|mr| mr.local_id == 42).unwrap();
+    let labels = api.attached_labels(review).unwrap();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].name, "Bug");
+    assert_eq!(labels[0].color.as_deref(), Some("#006AD4"));
+    let other = list.rows.iter().find(|mr| mr.local_id == 41).unwrap();
+    assert!(api.attached_labels(other).unwrap().is_empty());
     assert!(host.requests().is_empty());
     assert!(host.tasks().is_empty());
+}
+
+#[test]
+fn sample_commit_can_be_reviewed_against_its_first_parent() {
+    use crate::creation::{Action, CompareList, Session};
+    let (_host, api) = wire();
+    let mut form = Session::new(api);
+    form.handle(Action::Branches {
+        page: 1,
+        query: String::new(),
+    })
+    .unwrap();
+    let source = "fix/price-format".to_string();
+    let target = "main".to_string();
+    let data = form
+        .handle(Action::Compare {
+            source: source.clone(),
+            target: target.clone(),
+            list: CompareList::Commits,
+            offset: 0,
+        })
+        .unwrap();
+    let row = &data["rows"][0];
+    assert_eq!(row["canOpen"], true);
+    let single = form
+        .handle(Action::PreviewCommit {
+            source,
+            target,
+            sha: row["id"].as_str().unwrap().into(),
+        })
+        .unwrap();
+    let draft = form
+        .draft_review(serde_json::from_value(single["revision"].clone()).unwrap())
+        .unwrap();
+    let price = draft
+        .files
+        .changes
+        .iter()
+        .position(|file| file.name() == "src/cart/price.ts")
+        .unwrap();
+    let key = draft.files.keys[price].clone();
+    assert!(
+        serde_json::to_string(&draft.model())
+            .unwrap()
+            .contains("price.ts")
+    );
+    let (_, text) = draft.preview(&key).unwrap();
+    assert!(
+        text.left
+            .as_deref()
+            .unwrap()
+            .contains("String(cents / 100)")
+    );
+    assert!(text.right.as_deref().unwrap().contains("amount.toFixed(2)"));
+}
+
+#[test]
+fn read_deadlines_respect_queue_time_and_leave_the_list_usable() {
+    use crate::inbox::RequestList;
+    let (host, api) = wire();
+    host.set_call_budget(Some(3000), 30_000);
+    let mut list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
+    assert_eq!(host.requests().last().unwrap().timeout_ms, Some(2750));
+    let ticket = list.count_ticket.unwrap();
+    let before = host.requests().len();
+    host.set_call_budget(Some(0), 60000);
+    assert!(list.finish_counts(&api, ticket));
+    assert_eq!(host.requests().len(), before);
+    assert!(list.count_error.is_some());
+    assert_eq!(list.rows.len(), 2);
+    assert_eq!(list.counts, [Some(2), None, None, None]);
+    host.set_call_budget(None, 2500);
+    api.branches(1, "").unwrap();
+    assert_eq!(host.requests().last().unwrap().timeout_ms, Some(2250));
+    host.set_call_budget(None, 0);
+    assert!(api.branches(1, "").is_err());
+    assert_eq!(host.requests().len(), before + 1);
+}
+
+#[test]
+fn remote_target_search_preserves_other_filters_and_exact_branch_names() {
+    use crate::inbox::RequestList;
+    let (host, api) = wire();
+    let mut query = ListQuery::opened(Filter::All);
+    query.search = "fix".into();
+    let list = RequestList::fetch(&api, query.clone()).unwrap();
+    let name = format!("feature/{}", "中文".repeat(50));
+    let branch = name.clone();
+    host.on_fetch(move |request| {
+        let data = if request.url.ends_with("search=feature%2F") {
+            assert!(request.url.contains("page=2&"));
+            serde_json::json!([{"name":branch}])
+        } else {
+            assert!(request.url.ends_with("search="));
+            serde_json::json!([{"name":"main"}])
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: data.to_string().into_bytes(),
+        })
+    });
+    let mut picker = crate::filters::Picker::start(&list, "target").unwrap();
+    assert_eq!(
+        picker.initial(&api).unwrap()["selected"],
+        serde_json::json!([])
+    );
+    assert!(picker.apply(&list, std::slice::from_ref(&name)).is_err());
+    assert_eq!(
+        picker.page(&api, " feature/ ", 2).unwrap()["rows"][0]["name"],
+        name
+    );
+    assert!(picker.apply(&list, &["main".into(), name.clone()]).is_err());
+    query.target = Some(name.clone());
+    assert_eq!(picker.apply(&list, &[name]).unwrap(), Some(query));
+    assert_eq!(list.query.target, None);
+}
+
+#[test]
+fn browse_branch_pages_and_return_to_the_first_page() {
+    use crate::inbox::RequestList;
+    let (host, api) = wire();
+    let list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
+    host.on_fetch(|request| {
+        assert!(request.url.ends_with("search="));
+        let names = if request.url.contains("?page=1&") {
+            (0..crate::api::PAGE)
+                .map(|i| serde_json::json!({"name": format!("branch-{i}")}))
+                .collect()
+        } else {
+            assert!(request.url.contains("?page=2&"));
+            vec![serde_json::json!({"name":"another"})]
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&names).unwrap(),
+        })
+    });
+    let mut picker = crate::filters::Picker::start(&list, "target").unwrap();
+    assert_eq!(picker.initial(&api).unwrap()["more"], true);
+    let second = picker.page(&api, "", 2).unwrap();
+    assert_eq!(second["more"], false);
+    assert_eq!(second["rows"][0]["name"], "another");
+    assert_eq!(
+        picker
+            .apply(&list, &["branch-1".into()])
+            .unwrap()
+            .unwrap()
+            .target
+            .as_deref(),
+        Some("branch-1")
+    );
 }

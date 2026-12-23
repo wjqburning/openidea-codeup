@@ -8,6 +8,8 @@ thread_local! {
     static CREATED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(crate) const SAMPLE_PARENT: &str = "3d4aca5100000000000000000000000000000000";
+pub(crate) const SAMPLE_HEAD: &str = "4a6993bd00000000000000000000000000000000";
 const OLD: &str =
     "export function formatPrice(cents: number) {\n  return String(cents / 100);\n}\n";
 const NEW: &str = "export function formatPrice(cents: number) {\n  const amount = cents / 100;\n  return amount.toFixed(2);\n}\n";
@@ -22,13 +24,25 @@ fn mr(id: u64, title: &str, branch: &str, author: &str) -> Value {
         "description":"Show two decimal places in the order summary. Includes a regression test.",
         "detailUrl":"https://codeup.aliyun.com/","reviewers":[{"name":"Alex","userId":"me","hasReviewed":id==39,"reviewTime":if id==39{Some("2026-10-03T15:00:00Z")}else{None},"reviewOpinionStatus":if id==39{Some("PASS")}else{None}}]})
 }
+fn repository_labels(search: &str) -> Vec<Value> {
+    [
+        ("bug", "Bug", "#006AD4", "Unexpected behavior"),
+        ("improvement", "Improvement", "#2FA6A4", "Improve existing functionality"),
+    ].into_iter()
+        .filter(|(_, name, _, _)| name.to_lowercase().contains(search))
+        .map(|(id, name, color, description)| json!({ "id": id, "name": name, "color": color, "description": description }))
+        .collect()
+}
+
 pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
     if path == "/platform/user" {
         return Ok(json!({"id":"me","lastOrganization":"sample"}));
     }
     let (tail, q) = path.split_once('?').unwrap_or((path, ""));
     if tail.ends_with("/repositories/7") {
-        return Ok(json!({"id":7,"defaultBranch":"main"}));
+        return Ok(
+            json!({"id":7,"defaultBranch":"main","webUrl":"https://codeup.aliyun.com/sample/cart"}),
+        );
     }
     if tail.ends_with("/repositories/7/files/tree") {
         let args: std::collections::HashMap<_, _> = form_urlencoded::parse(q.as_bytes()).collect();
@@ -75,6 +89,15 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
             _ => Err("Unexpected project in sample work item search".into()),
         };
     }
+    if let Some((repo, branch)) = tail.split_once("/branches/") {
+        let rows = response(&format!("{repo}/branches?search={branch}"), None)?;
+        let name = percent_encoding::percent_decode_str(branch).decode_utf8_lossy();
+        return rows
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["name"] == name.as_ref()))
+            .cloned()
+            .ok_or_else(|| "Unknown sample branch".into());
+    }
     if tail.ends_with("/branches") {
         let search = q
             .split('&')
@@ -89,7 +112,7 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
                 .map(|name| json!({
                     "name": name, "defaultBranch": name == "main",
                     "commit": {
-                        "id": if name == "main" { "3d4aca51" } else { "4a6993bd" },
+                        "id": if name == "main" { SAMPLE_PARENT } else { SAMPLE_HEAD },
                         "title": if name == "main" { "Update the order summary" } else { "Keep two decimal places in order totals" },
                         "authorName": if name == "main" { "Sam" } else { "Lin" },
                         "committedDate": "2026-12-11T10:18:00Z"
@@ -123,49 +146,35 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
         let search = form_urlencoded::parse(q.as_bytes())
             .find_map(|(key, value)| (key == "search").then(|| value.to_lowercase()))
             .unwrap_or_default();
-        let labels = [
-            ("bug", "Bug", "#006AD4"),
-            ("improvement", "Improvement", "#2FA6A4"),
-        ];
-        return Ok(Value::Array(
-            labels
-                .into_iter()
-                .filter(|(_, name, _)| name.to_lowercase().contains(&search))
-                .map(|(id, name, color)| json!({"id":id,"name":name,"color":color,"description":if id=="bug" {"Unexpected behavior"} else {"Improve existing functionality"}}))
-                .collect(),
-        ));
+        return Ok(Value::Array(repository_labels(&search)));
     }
     if tail.ends_with("/workitems/sample-item") {
         return Ok(
             json!({"id":"sample-item","subject":"Preserve the price precision","serialNumber":"DEMO-42"}),
         );
     }
-    if let Some((_, suffix)) = tail.split_once("/changeRequests/")
-        && let Some(id) = suffix
-            .strip_suffix("/labels")
-            .and_then(|s| s.parse::<u64>().ok())
-    {
+    let label_mr = tail
+        .split_once("/changeRequests/")
+        .and_then(|(_, suffix)| suffix.strip_suffix("/labels"))
+        .and_then(|s| s.parse::<u64>().ok());
+    if let (Some(id), Some(body)) = (label_mr, body) {
         return CREATED.with(|created| {
             let mut created = created.borrow_mut();
             let mr = created
                 .iter_mut()
                 .find(|mr| mr["localId"] == id)
                 .ok_or("Missing sample MR")?;
-            if let Some(body) = body {
-                let data: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-                let ids = data["label_id_list"]
-                    .as_array()
-                    .ok_or("Missing sample label IDs")?;
-                let labels = mr["labels"].as_array_mut().ok_or("Missing sample labels")?;
-                for id in ids {
-                    if !labels.iter().any(|label| label["id"] == *id) {
-                        labels.push(json!({"id":id,"name":id}));
-                    }
+            let data: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+            let ids = data["label_id_list"]
+                .as_array()
+                .ok_or("Missing sample label IDs")?;
+            let labels = mr["labels"].as_array_mut().ok_or("Missing sample labels")?;
+            for id in ids {
+                if !labels.iter().any(|label| label["id"] == *id) {
+                    labels.push(json!({"id":id,"name":id}));
                 }
-                Ok(json!({"result":true}))
-            } else {
-                Ok(mr["labels"].clone())
             }
+            Ok(json!({"result":true}))
         });
     }
     if tail.ends_with("/repositories/7/changeRequests")
@@ -217,6 +226,26 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
         mr(41, "更新结算页文案", "feature/checkout", "Sam"),
         mr(39, "购物车空状态", "ui/empty-cart", "Alex"),
     ]);
+    if let Some(id) = label_mr {
+        let labels = items
+            .iter()
+            .find(|mr| mr["localId"] == id)
+            .ok_or("Missing sample MR")?["labels"]
+            .as_array()
+            .ok_or("Missing sample labels")?;
+        let catalog = repository_labels("");
+        return labels
+            .iter()
+            .map(|label| {
+                catalog
+                    .iter()
+                    .find(|entry| entry["id"] == label["id"])
+                    .cloned()
+                    .ok_or_else(|| "Unknown sample label".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array);
+    }
     if tail.ends_with("/changeRequests") {
         let args: std::collections::HashMap<_, _> = form_urlencoded::parse(q.as_bytes()).collect();
         let arg = |k: &str| args.get(k).map(|s| s.as_ref());
@@ -226,18 +255,30 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
         let size = arg("perPage")
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(20);
+        if arg("sort") == Some("asc") {
+            items.reverse();
+        }
+        let timestamp = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+        let start = arg("createdAfter").and_then(timestamp);
+        let end = arg("createdBefore").and_then(timestamp);
         return Ok(Value::Array(
             items
                 .into_iter()
                 .filter(|v| {
-                    arg("authorIds")
-                        .is_none_or(|ids| ids.split(',').any(|id| v["author"]["userId"] == id))
-                        && arg("reviewerIds").is_none_or(|id| {
-                            v["reviewers"].as_array().is_some_and(|rows| {
-                                rows.iter()
-                                    .any(|r| id.split(',').any(|uid| r["userId"] == uid))
+                    let matches_any = |param, field: &str, key: &str| {
+                        arg(param).is_none_or(|ids| {
+                            v[field].as_array().is_some_and(|rows| {
+                                rows.iter().any(|r| ids.split(',').any(|id| r[key] == id))
                             })
                         })
+                    };
+                    let created = v["createTime"].as_str().and_then(timestamp);
+                    start.is_none_or(|s| created.is_some_and(|d| d >= s))
+                        && end.is_none_or(|e| created.is_some_and(|d| d <= e))
+                        && arg("authorIds")
+                            .is_none_or(|ids| ids.split(',').any(|id| v["author"]["userId"] == id))
+                        && matches_any("reviewerIds", "reviewers", "userId")
+                        && matches_any("labelIds", "labels", "id")
                         && arg("search").is_none_or(|s| v["title"].as_str().unwrap().contains(s))
                         && match arg("state") {
                             Some("opened") => v["status"] != "MERGED" && v["status"] != "CLOSED",
@@ -295,7 +336,7 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
                 "@@ -1,3 +1,4 @@\n export function formatPrice(cents: number) {\n-  return String(cents / 100);\n+  const amount = cents / 100;\n+  return amount.toFixed(2);\n }"
             );
             return Ok(json!({
-                "commits": [{"id":"4a6993bd","title":"Keep two decimal places in order totals","authorName":"Lin"}],
+                "commits": [{"id":SAMPLE_HEAD,"parentIds":[SAMPLE_PARENT],"title":"Keep two decimal places in order totals","authorName":"Lin"}],
                 "diffs": diffs
             }));
         }
@@ -331,11 +372,11 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
                 "import { formatPrice } from '../src/cart/price';\nexpect(formatPrice(510)).toBe('5.10');\n",
             )
         } else {
-            match q {
-                "ref=target" | "ref=3d4aca51" => ("old", OLD),
-                "ref=source1" => ("v1", V1),
-                "ref=source2" | "ref=4a6993bd" => ("new", NEW),
-                "ref=source3" => ("v3", V3),
+            match q.strip_prefix("ref=").ok_or("Missing ref")? {
+                "target" | SAMPLE_PARENT => ("old", OLD),
+                "source1" => ("v1", V1),
+                "source2" | SAMPLE_HEAD => ("new", NEW),
+                "source3" => ("v3", V3),
                 _ => return Err("Unexpected ref".into()),
             }
         };
@@ -377,9 +418,9 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
 const V3: &str = "export function formatPrice(cents: number) {\n  const amount = cents / 100;\n  return 'Total: ' + amount.toFixed(2);\n}\n";
 fn changes(from: &str, to: &str) -> ResultOf<Vec<Value>> {
     let snapshot = |sha: &str| match sha {
-        "target" => Ok(["old", "", "legacy"]),
+        "target" | SAMPLE_PARENT => Ok(["old", "", "legacy"]),
         "source1" => Ok(["v1", "", ""]),
-        "source2" => Ok(["new", "test", ""]),
+        "source2" | SAMPLE_HEAD => Ok(["new", "test", ""]),
         "source3" => Ok(["v3", "test", ""]),
         _ => Err("Unknown sample commit"),
     };

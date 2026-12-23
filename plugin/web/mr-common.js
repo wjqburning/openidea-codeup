@@ -19,17 +19,19 @@ const button = (label, onClick, className) => {
 };
 
 let sequence = 0;
+let restoreSession, inboxWindow;
 const pending = new Map();
 function request(action, payload, extraWaitMs = 0) {
   const id = ++sequence;
   let timeout;
   return new Promise((resolve, reject) => {
     timeout = setTimeout(() => reject(new Error(t("timeout"))), 65_000 + extraWaitMs);
-    pending.set(id, ({ data, error }) => {
-      if (error) reject(new Error(error));
+    pending.set(id, ({ data, error, restore }) => {
+      if (restore && restoreSession) resolve(restoreSession(action, payload));
+      else if (error) reject(new Error(error));
       else resolve(data);
     });
-    openidea.postMessage(JSON.stringify({ ...payload, id, action }));
+    openidea.postMessage(JSON.stringify({ window: inboxWindow, ...payload, id, action }));
   }).finally(() => {
     clearTimeout(timeout);
     pending.delete(id);
@@ -52,11 +54,12 @@ function setLocale(locale) {
 }
 
 async function initTab(onEvent) {
-  const { params } = await openidea.tab.get();
+  const { params, visible } = await openidea.tab.get();
   const scope = JSON.parse(params);
   sample = Boolean(scope.sample);
   setLocale(scope.locale);
   listenForReplies(onEvent);
+  return { ...scope, visible };
 }
 
 function listenForReplies(onEvent) {
@@ -68,6 +71,11 @@ function listenForReplies(onEvent) {
 }
 
 const mrStrings = {
+  details: ["Merge request details", "合并请求详情"],
+  commits: ["Commits", "提交列表"],
+  files: ["Changed files", "文件改动"],
+  titleLength: ["Use a title of at most 256 characters.", "标题最多 256 个字符。"],
+  descriptionLength: ["Use a description of at most 10,000 characters.", "描述最多 10,000 个字符。"],
   info: ["Basic information", "基础信息"],
   web: ["Open in Codeup", "在云效打开"],
   reviewers: ["Reviewers", "评审人"],
@@ -90,10 +98,64 @@ const mrStrings = {
   numberedList: ["Numbered list", "编号列表"],
   linkFormat: ["Link", "链接"],
   unknownDate: ["Unknown date", "日期未知"],
+
   commitBack: ["Back to commits", "返回提交列表"],
   viewCommit: ["Open commit", "查看提交"],
   commitDetails: ["Commit details", "提交说明"],
 };
+
+const mrLimits = { title: 256, description: 10_000 };
+
+// Match Codeup's Unicode character counts, including characters outside the BMP.
+function validateMrText(input, field) {
+  const value = field === "title" ? input.value.trim() : input.value;
+  const tooLong = [...value].length > mrLimits[field];
+  input.setCustomValidity(tooLong ? t(field + "Length") : "");
+  return tooLong;
+}
+
+function setCount(badge, value) {
+  badge.hidden = value == null;
+  badge.textContent = value > 99 ? "99+" : value;
+  badge.title = value == null ? "" : String(value);
+  badge.setAttribute("aria-label", badge.title);
+}
+
+function bindTabs(activate, label = t("details")) {
+  const bar = document.querySelector(".tabs");
+  bar.setAttribute("aria-label", label);
+  const tabs = [...bar.querySelectorAll('[role="tab"]')];
+  tabs.forEach((tab, index) => {
+    tab.dataset.tabLabel = tab.firstElementChild.textContent;
+    tab.onclick = () => activate(tab.dataset.page);
+    tab.onkeydown = event => {
+      const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined || event.isComposing) return;
+      event.preventDefault();
+      if (tabs[next].disabled || next === index) return;
+      tabs[next].focus();
+      tabs[next].click();
+    };
+  });
+}
+
+function selectTab(page) {
+  for (const tab of document.querySelectorAll('.tabs [role="tab"]')) {
+    const selected = tab.dataset.page === page;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+}
+
+function commitBackButton(activate) {
+  const back = button(t("commitBack"), () => {
+    $("tab-commits").focus();
+    activate("commits");
+  }, "text-action");
+  back.prepend(iconNode("arrow-left"));
+  return back;
+}
 
 function dateText(value) {
   if (!value) return "";
@@ -162,6 +224,10 @@ function markdownControls(editor, preview, send, emptyText) {
     previewRequest++;
     toggle.removeAttribute("aria-busy");
     toggle.setAttribute("aria-pressed", String(show));
+    if (show && !editor.hidden) {
+      const shortcuts = editor.parentElement.querySelector("#template-shortcuts");
+      preview.style.minHeight = editor.getBoundingClientRect().height + (shortcuts?.getBoundingClientRect().height || 0) + "px";
+    }
     editor.hidden = show;
     buttons.hidden = show;
     preview.hidden = !show;

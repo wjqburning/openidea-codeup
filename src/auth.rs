@@ -159,23 +159,26 @@ fn token_request(form: &str) -> HttpRequest {
 
 // OpenIDEA serializes calls to a plugin instance. Every call reads the latest
 // session, including calls from a tab opened before another view renewed it.
-pub(crate) fn send(req: &HttpRequest) -> Result<HttpResponse, crate::api::SendError> {
-    use crate::api::SendError::Auth;
-    let send = || host::fetch(req).map_err(crate::api::SendError::Transport);
+pub(crate) fn send(
+    mut send: impl FnMut() -> Result<HttpResponse, crate::api::SendError>,
+) -> Result<HttpResponse, crate::api::SendError> {
+    use crate::api::SendError::BeforeSend;
     if !host::secret_is_set("oauth_access") {
-        return Err(Auth(sign_in_again()));
+        return Err(BeforeSend(sign_in_again()));
     }
-    let Some(metadata) = host::storage::get(SESSION).map_err(|e| Auth(storage_error(e)))? else {
+    let Some(metadata) = host::storage::get(SESSION).map_err(|e| BeforeSend(storage_error(e)))?
+    else {
         return send();
     };
     if !host::secret_is_set(REFRESH) {
         return send();
     }
-    let session: Session = serde_json::from_str(&metadata).map_err(|_| Auth(sign_in_again()))?;
+    let session: Session =
+        serde_json::from_str(&metadata).map_err(|_| BeforeSend(sign_in_again()))?;
     if let Some(deadline) = session.refresh_at
-        && now().map_err(Auth)? >= deadline
+        && now().map_err(BeforeSend)? >= deadline
     {
-        session.refresh().map_err(Auth)?;
+        session.refresh().map_err(BeforeSend)?;
         return send();
     }
     let response = send()?;
@@ -183,7 +186,7 @@ pub(crate) fn send(req: &HttpRequest) -> Result<HttpResponse, crate::api::SendEr
     if response.status != 401 {
         return Ok(response);
     }
-    session.refresh().map_err(Auth)?;
+    session.refresh().map_err(BeforeSend)?;
     send()
 }
 

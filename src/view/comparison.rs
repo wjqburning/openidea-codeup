@@ -10,7 +10,7 @@ use crate::{
 use openidea_plugin::{FileDiff, host};
 use serde_json::{Value, json};
 
-pub(super) struct Comparison<'a> {
+pub(crate) struct Comparison<'a> {
     pub(super) change: &'a Change,
     pub(super) text: &'a TextPair,
     left_label: String,
@@ -19,7 +19,7 @@ pub(super) struct Comparison<'a> {
 }
 
 impl<'a> Comparison<'a> {
-    pub(super) fn preview(&self) -> Value {
+    pub(crate) fn preview(&self) -> Value {
         let hunks = crate::diff::hunks(
             self.text.left.as_deref().unwrap_or_default(),
             self.text.right.as_deref().unwrap_or_default(),
@@ -48,7 +48,7 @@ impl<'a> Comparison<'a> {
         (diff, path)
     }
 
-    pub(super) fn open(self) -> ResultOf<Value> {
+    pub(crate) fn open(self) -> ResultOf<Value> {
         let (diff, path) = self.into_diff();
         host::open_file_diff(&diff, Some(path)).map_err(|e| e.to_string())?;
         Ok(Value::Null)
@@ -56,7 +56,7 @@ impl<'a> Comparison<'a> {
 }
 
 impl creation::DraftReview {
-    pub(super) fn comparison(&mut self, key: &str) -> ResultOf<Comparison<'_>> {
+    pub(crate) fn comparison(&mut self, key: &str) -> ResultOf<Comparison<'_>> {
         let left_label = format!("{} · {}", tr("Review base", "评审基准"), self.target);
         let right_label = self.source.clone();
         let (change, text) = self.preview(key)?;
@@ -77,15 +77,15 @@ impl ReviewState {
     }
 
     pub(super) fn comparison_at(&mut self, api: &Api, i: usize) -> ResultOf<Comparison<'_>> {
-        let files = self.current_files();
-        let file = &files.changes[i];
-        let file_key = &files.keys[i];
-        let range = if let Mode::Commit(c, _) = &self.mode {
-            c.range()?
-        } else {
-            self.pair.range()
-        };
         let (mut left, right) = self.labels();
+        let (files, range) = match &mut self.mode {
+            Mode::Commit(c, files) => (files, c.range()?),
+            _ => (
+                self.files.as_mut().ok_or_else(crate::actions::stale)?,
+                self.pair.range(),
+            ),
+        };
+        let (file, text) = files.preview(i, |change| api.diff(&self.mr, range, change))?;
         // A target patch identifies the selected comparison, not necessarily
         // the commit that contains the reviewed file.
         if range.review_bases.is_some()
@@ -94,12 +94,8 @@ impl ReviewState {
         {
             left = format!("{} · blob {:.8}", tr("Review base", "评审基准"), id);
         }
-        if self.cache.as_ref().is_none_or(|(k, _)| k != file_key) {
-            self.cache = Some((file_key.clone(), api.diff(&self.mr, range, file)?));
-        }
-        let text = &self.cache.as_ref().unwrap().1;
         Ok(Comparison {
-            change: &self.current_files().changes[i],
+            change: file,
             text,
             left_label: left,
             right_label: right,

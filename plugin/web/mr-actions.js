@@ -12,9 +12,16 @@ const actionStrings = {
   assistant: ["Yunxiao AI", "云效 AI 助手"], requestReview: ["Request review", "请求评审"],
   linkedItems: ["Work items", "关联工作项"], linkItem: ["Link work item", "关联工作项"],
   viewItems: ["View in Codeup", "在云效查看全部"], reviewOptions: ["Review options", "评审选项"],
+  subscribers: ["Subscribers", "订阅人"], noSubscribers: ["No subscribers", "暂无订阅人"],
+  editSubscribers: ["Edit subscribers", "编辑订阅人"],
+  subscribe: ["Subscribe", "订阅"], unsubscribe: ["Unsubscribe", "取消订阅"],
+  commented: ["Commented · no vote", "已评论，未表态"], notCommented: ["No comment yet", "尚未评论"],
   more: ["More actions", "更多操作"], mergeNow: ["Merge", "合并"], mergeTip: ["Merge requirements not met", "未达到合并要求"],
   closeRequest: ["Close merge request", "关闭合并请求"], reopen: ["Reopen merge request", "重新打开合并请求"],
   reviewComment: ["Review comment (optional)", "评审意见（选填）"], mergeMessage: ["Merge message (optional)", "合并提交信息（选填）"],
+  deleteSource: ["Delete remote source branch", "删除远程源分支"],
+  removeAfter: ["Delete remote source branch after merge", "合并后删除远程源分支"],
+  deleteWarning: ["This deletes the remote branch for everyone. Your local branch is kept.", "将删除所有人共享的远程分支，本地分支会保留。"],
   keep: ["The source branch will be kept.", "合并后保留源分支。"], method: ["Merge method", "合并方式"],
   normal: ["Merge commit", "普通合并"], squash: ["Squash", "压缩合并"], rebase: ["Rebase", "变基合并"],
   fast: ["Fast-forward only", "仅快进合并"], latestOnly: ["Use the latest target and source versions.", "请切换到最新目标版本和源版本。"],
@@ -26,43 +33,32 @@ const actionStrings = {
   finish: ["Resolve conflicts in Git, then commit and push the source branch.", "请在 Git 中解决冲突，完成后提交并推送源分支。"],
   external: ["Continue on the Codeup overview page", "在云效概览页继续操作"],
   savedReload: ["Saved, but refresh failed. Refresh before continuing.", "已保存，但刷新失败。请刷新后继续。"],
-  attach: ["Attach labels", "关联类标"], removeLabels: ["Remove in Codeup", "在云效移除类标"],
+  editStale: ["The request changed. Copy your edits and reopen the editor.", "合并请求已变化，请复制修改内容后重新编辑。"],
+  removeLabels: ["Remove in Codeup", "在云效移除类标"],
   knownItems: ["Links verified from this device", "本机已核对的关联"],
   noKnownItems: ["No links recorded on this device", "本机暂无关联记录"],
   moreLinks: ["Check more links", "核对更多关联"],
-  membersChange: ["Update reviewers", "更新评审人"], clear: ["Remove all reviewers", "移除全部评审人"],
   noReview: ["Review unavailable for this account or state", "当前账号或状态无法进行此项评审"],
 };
 
 let savedNeedsRefresh = false;
-const selectedMembers = new Map();
-const newLabels = new Map();
-const attachedLabels = new Map();
-const pick = (action, args) => ask("picker", { picker: { action, ...args } });
-
-function actionMenu(id) {
-  const anchor = $(id);
-  const menu = $(anchor.getAttribute("aria-controls"));
-  const group = anchor.parentElement;
-  window.addEventListener("blur", () => toggle(false));
-  function toggle(open) {
-    if (open === !menu.hidden) return;
-    menu.hidden = !open;
-    anchor.setAttribute("aria-expanded", String(open));
-  }
-  anchor.onclick = () => toggle(menu.hidden);
-  menu.addEventListener("click", () => toggle(false));
-  group.addEventListener("keydown", event => {
-    if (event.key === "Escape") { toggle(false); anchor.focus(); }
-    if (event.key === "ArrowDown" && event.target === anchor) {
-      toggle(true);
-      menu.querySelector("button:enabled:not([hidden])")?.focus();
-    }
-  });
-  for (const event of ["pointerdown", "focusin"]) {
-    document.addEventListener(event, e => { if (!group.contains(e.target)) toggle(false); });
+async function verifySource(m) {
+  if (sample || m.state !== "MERGED" || !sameRepositorySource(m) || m.verifying) return;
+  m.verifying = true;
+  try {
+    const exists = await ask("sourceExists");
+    if (current !== m) return;
+    m.sourceExists = exists;
+    actionVisibility(m,page);
+  } catch (error) {
+    if (current === m) notice(error.message,true);
+  } finally {
+    m.verifying = false;
   }
 }
+const detailMenus = [];
+const attachedLabels = new Map();
+const pick = (action, args) => ask("picker", { picker: { action, ...args } });
 
 function setChoices(anchor, options, value, onChange) {
   const label = node("span", "picker-value");
@@ -110,11 +106,11 @@ function openChoices(anchor, options, choose) {
     if (restoreFocus) anchor.focus({ preventScroll: true });
   }
   for (const option of options) {
-    const item = button("", () => {
+    const item = pickerRow(option.label, () => {
       close(true);
       choose(option);
     });
-    item.append(iconNode("check"), node("span", "choice-label", option.label));
+    item.querySelector("span").classList.add("choice-label");
     item.tabIndex = -1;
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", String(option.value === anchor.value));
@@ -142,24 +138,18 @@ function openChoices(anchor, options, choose) {
   if (up) menu.style.bottom = innerHeight - box.top + 4 + "px";
   else menu.style.top = box.bottom + 4 + "px";
 
-  function focus(item) {
-    item.focus({ preventScroll: true });
-    item.scrollIntoView({ block: "nearest" });
-  }
-  focus(menu.querySelector('[aria-selected="true"]'));
+  const selected = menu.querySelector('[aria-selected="true"]');
+  selected.focus({ preventScroll: true });
+  selected.scrollIntoView({ block: "nearest" });
   menu.onkeydown = event => {
     if (event.key === "Tab") return close(true);
-    const item = event.target;
-    switch (event.key) {
-      case "ArrowDown": focus(item.nextElementSibling || menu.firstElementChild); break;
-      case "ArrowUp": focus(item.previousElementSibling || menu.lastElementChild); break;
-      case "Home": focus(menu.firstElementChild); break;
-      case "End": focus(menu.lastElementChild); break;
-      case "Escape": close(true); break;
-      default: return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    } else {
+      focusMenuItem(menu, event);
     }
-    event.preventDefault();
-    event.stopPropagation();
   };
   const outside = event => {
     if (!menu.contains(event.target) && !anchor.contains(event.target)) close(false);
@@ -167,10 +157,28 @@ function openChoices(anchor, options, choose) {
   anchor.addEventListener("click", () => close(true), { signal });
   document.addEventListener("pointerdown", outside, { signal });
   document.addEventListener("focusin", outside, { signal });
-  document.addEventListener("scroll", outside, { capture: true, signal });
+  document.addEventListener("scroll", event => {
+    // A queued scroll from focusing the trigger can arrive after the popup opens.
+    const now = (pair || anchor).getBoundingClientRect();
+    if (now.left !== box.left || now.top !== box.top) outside(event);
+  }, { capture: true, signal });
   window.addEventListener("resize", () => close(false), { signal });
   window.addEventListener("blur", () => close(false), { signal });
   dialog?.addEventListener("close", () => close(false), { signal });
+}
+
+async function saveChange(data, done) {
+  const result = data.edit ? await ask("editComment", data) : await ask("change", { change: data });
+  if (result.cancelled) return;
+  if (!result.saved) throw new Error(t("timeout"));
+  if (data.kind === "deleteSource") current.sourceExists = false;
+  savedNeedsRefresh = true;
+  done();
+  try {
+    await reloadPage();
+  } catch (e) {
+    throw new Error(t("savedReload") + " " + e.message);
+  }
 }
 
 function operation(title, fields, action, change, done) {
@@ -198,17 +206,10 @@ function operation(title, fields, action, change, done) {
       $("operation-content").inert = true;
       error.textContent = "";
       try {
-        const result = data.edit ? await ask("editComment", data) : await ask("change", { change: data });
-        if (result.cancelled) return;
-        if (!result.saved) throw new Error(t("timeout"));
-        savedNeedsRefresh = true;
-        dialog.close();
-        done?.();
-        try {
-          await reloadPage();
-        } catch (e) {
-          throw new Error(t("savedReload") + " " + e.message);
-        }
+        await saveChange(data, () => {
+          dialog.close();
+          done?.();
+        });
       } catch (e) {
         if (!dialog.open) throw e;
         error.textContent = e.message;
@@ -219,26 +220,33 @@ function operation(title, fields, action, change, done) {
     });
   };
   dialog.showModal();
+  $("operation-content").querySelector("textarea, input:not([type=checkbox])")?.focus();
 }
 
-function textField(label, value = "", single = false) {
+function textField(label, value = "", field) {
+  const single = field === "title";
   const input = node(single ? "input" : "textarea");
   input.value = value;
   input.placeholder = label;
   input.setAttribute("aria-label", label);
-  input.maxLength = single ? 256 : 10000;
+  if (field) {
+    input.oninput = () => validateMrText(input, field);
+    validateMrText(input, field);
+  } else {
+    input.maxLength = 10_000;
+  }
   input.required = single;
   if (!single) input.rows = 5;
   return input;
 }
 
-function markdownField(input, emptyText) {
+function markdownField(input, emptyText, prefix = "operation") {
   const editor = node("div", "description-editor");
   const toolbar = node("div", "description-toolbar");
   toolbar.append(node("div", "description-controls"));
   const preview = node("div", "markdown-body");
-  input.id = "operation-input";
-  preview.id = "operation-preview";
+  input.id = prefix + "-input";
+  preview.id = prefix + "-preview";
   preview.tabIndex = 0;
   preview.hidden = true;
   editor.append(toolbar, input, preview);
@@ -279,6 +287,10 @@ function changeComment(c, draft, action) {
   });
 }
 
+function sameRepositorySource(m) {
+  return m.latest && m.sameRepo && m.source && m.source !== m.target;
+}
+
 function mergeRequest() {
   const method = node("button");
   method.id = "merge-method";
@@ -292,15 +304,77 @@ function mergeRequest() {
   if (current.fastForward) options.push({ value: "ff-only", label: t("fast") });
   setChoices(method, options, options[0].value);
   const input = textField(t("mergeMessage"));
-  operation(t("mergeNow"), [contextLine(), method, input, node("p", "muted", t("keep"))], t("mergeNow"),
-    () => ({ kind: "merge", strategy: method.value, message: input.value }));
+  const remove = node("input");
+  remove.type = "checkbox";
+  remove.id = "remove-source";
+  const option = node("label", "remove-source");
+  option.append(remove, t("removeAfter") + " · " + current.source);
+  operation(t("mergeNow"), [contextLine(), method, input,
+    sameRepositorySource(current) ? option : node("p", "muted", t("keep"))], t("mergeNow"),
+    () => ({ kind: "merge", strategy: method.value, message: input.value, removeSourceBranch: remove.checked }));
+}
+
+function editMetadata(kind, input) {
+  const title = kind === "title";
+  const root = title ? $("title").parentElement : $("description-box");
+  const existing = root.querySelector(".inline-edit");
+  if (existing) return existing.querySelector("input, textarea").focus();
+  const original = title ? current.title : input.value;
+  const number = current.number;
+  const form = node("form", "inline-edit");
+  const controls = node("div", "actions");
+  const error = node("small", "error");
+  error.setAttribute("role", "alert");
+  const save = node("button", "primary", t("save"));
+  const cancel = button(t("cancel"), close);
+  controls.append(save, cancel);
+  form.append(title ? input : markdownField(input, t("noDescription"), "description"), controls, error);
+  function close() {
+    form.remove();
+    $("edit-" + kind).focus({ preventScroll: true });
+  }
+  input.addEventListener("input", validate);
+  function validate() {
+    const value = title ? input.value.trim() : input.value;
+    save.disabled = original === value || (title && !value);
+  }
+  validate();
+  form.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === "Escape" && !form.inert) close();
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !save.disabled) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (save.disabled || busy || form.inert) return;
+    void run(async () => {
+      form.inert = true;
+      error.textContent = "";
+      try {
+        // A sidebar update can refresh the MR while the editor stays open.
+        if (current.number !== number || !current.canEditMetadata) throw new Error(t("editStale"));
+        const latest = title ? current.title : (await ask("description")) || "";
+        if (latest !== original) throw new Error(t("editStale"));
+        await saveChange({kind, [kind]: title ? input.value.trim() : input.value}, close);
+      } catch (e) {
+        if (!form.isConnected) throw e;
+        error.textContent = e.message;
+      } finally { form.inert = false; }
+    });
+  };
+  if (title) $("title").after(form);
+  else root.prepend(form);
+  input.focus();
 }
 
 function editTitle(toggle) {
   const value = toggle ? (current.wip ? current.title.replace(wipPrefix, "") : "[WIP]" + current.title) : current.title;
   const title = t(toggle ? (current.wip ? "cancelWip" : "markWip") : "editTitle");
-  const field = textField(title, value, true);
-  operation(title, [field], t("save"), () => ({ kind: "title", title: field.value }));
+  const field = textField(title, value, "title");
+  editMetadata("title", field);
 }
 
 async function editDescription() {
@@ -309,9 +383,9 @@ async function editDescription() {
   try {
     const raw = await ask("description");
     if (revision !== at || $("operation").open) return;
-    const field = textField(t("description"), raw || "");
+    const field = textField(t("description"), raw || "", "description");
     field.rows = 12;
-    operation(t("editDescription"), [markdownField(field, t("noDescription"))], t("save"), () => ({ kind: "description", description: field.value }));
+    editMetadata("description", field);
   } catch (e) { notice(e.message, true); }
 }
 
@@ -364,10 +438,11 @@ function conflictWarning(m) {
 function actionVisibility(m, name) {
   const live = !sample && name !== "commit";
   if ($("resolve-local")) $("resolve-local").hidden = !live;
-  $("edit-title").hidden = !(live && m.active);
+  $("edit-title").hidden = !(live && m.canEditMetadata);
   $("review-actions").hidden = $("merge-tip").hidden = !(live && m.active);
   $("more-actions").hidden = sample;
   $("download").hidden = !live;
+  $("delete-source").hidden = !live || m.state !== "MERGED" || !sameRepositorySource(m) || m.sourceExists !== true;
   $("lifecycle").hidden = !live || (!m.active && m.state !== "CLOSED");
   $("lifecycle").textContent = t(m.state === "CLOSED" ? "reopen" : "closeRequest");
   $("wip").hidden = !live || !m.active;
@@ -384,37 +459,43 @@ function displayActions(m) {
   $("merge-tip").title = !m.latest ? t("latestOnly") : m.canMerge ? "" :
     m.conflicts === "HAS_CONFLICT" ? t("conflict") : m.wip ? t("draftBlocked") :
     m.requirements === false ? t("mergeTip") : t("unavailable");
-  const editable = !sample && m.active;
+  for (const menu of detailMenus) menu.close();
+  const editable = m.canEditMetadata;
   $("edit-description").hidden = $("generate").hidden = !editable;
   $("edit-description").textContent = t(m.description.html || m.description.text ? "editDescription" : "addDescription");
   $("ai-section").hidden = $("add-item").hidden = $("label-picker").hidden = !editable;
   $("reviewer-picker").hidden = !editable || !m.reviewers.every(r => r.userId);
-  $("ai").disabled = !m.latest || !!m.aiLimit;
-  $("ai-reason").textContent = !m.latest ? t("latestOnly") : m.aiLimit || "";
+  const people = m.subscribers;
+  $("subscriber-section").hidden = !Array.isArray(people);
+  $("subscriber-actions").hidden = !editable || !people?.every(p => p.userId);
+  $("subscribe").hidden = !m.viewer;
+  $("subscribe").textContent = t(people?.some(p => p.userId === m.viewer) ? "unsubscribe" : "subscribe");
+  $("subscribers").replaceChildren(...(people || []).map(p => person(p.name, "")));
+  if (!people?.length) $("subscribers").append(node("span", "muted", t("noSubscribers")));
+}
+
+function updateAiLimit(m) {
+  $("ai").disabled = !m.latest || !m.tree || !!m.tree.aiLimit;
+  $("ai-reason").textContent = !m.latest ? t("latestOnly") : m.treeError ? t("aiNeedsFiles") : m.tree?.aiLimit || "";
   $("ai-tip").title = $("ai-reason").textContent || t("external");
-  selectedMembers.clear();
-  for (const r of m.reviewers) selectedMembers.set(r.userId, r);
-  newLabels.clear();
 }
 
 function renderLabels() {
   const labels = $("labels");
   labels.replaceChildren();
   for (const label of attachedLabels.values()) {
-    const chip = node("span", "chip");
-    chip.title = [label.name, label.description].filter(Boolean).join(" · ");
-    chip.append(labelDot(label.color), node("span", "ellipsis", label.name));
-    labels.append(chip);
+    labels.append(mrChip(label.name, null, label));
   }
   if (!attachedLabels.size) labels.append(node("span", "muted", t("noLabels")));
-  $("remove-labels").hidden = !current.active || !attachedLabels.size;
+  $("remove-labels").hidden = !current.canEditMetadata || !attachedLabels.size;
 }
 
 let labelRequest = 0;
 async function displayLabels() {
   const token = ++labelRequest;
   const labels = $("labels");
-  $("remove-labels").hidden = true;
+  if (!current.canEditMetadata) $("remove-labels").hidden = true;
+  labels.setAttribute("aria-busy", "true");
   const trigger = $("label-picker").querySelector(".add-choice");
   trigger.disabled = true;
   try {
@@ -425,20 +506,45 @@ async function displayLabels() {
     renderLabels();
     trigger.disabled = false;
   } catch (error) {
-    if (token === labelRequest) labels.replaceChildren(node("small", "error", error.message),
-      button(t("retry"), displayLabels, "link"));
+    if (token !== labelRequest) return;
+    $("remove-labels").hidden = true;
+    labels.replaceChildren(node("small", "error", error.message), button(t("retry"), displayLabels, "link"));
+  } finally {
+    if (token === labelRequest) labels.removeAttribute("aria-busy");
   }
 }
 
-function prepareActions() {
-  openidea.tab.onChange(({ visible }) => {
-    if (visible && resolvingLocally && !busy && !$("operation").open) void load();
+function saveSelection(root, data, close) {
+  void run(async () => {
+    root.inert = true;
+    try { await saveChange(data, close); }
+    finally { root.inert = false; }
   });
-  actionMenu("review-more");
-  actionMenu("more");
+}
+
+function prepareActions() {
+  for (const id of ["review-more", "more", "discussion-filter"]) {
+    const anchor = $(id);
+    bindMenu(anchor, $(anchor.getAttribute("aria-controls")));
+  }
+  $("more").addEventListener("click", () => {
+    if (!$("more-options").hidden && current) void verifySource(current);
+  });
   $("approve").onclick = () => review("PASS");
   $("reject").onclick = () => review("NOT_PASS");
   $("merge").onclick = mergeRequest;
+  $("delete-source").onclick = async () => {
+    const at = revision;
+    let checked = false;
+    await run(async () => {
+      await ask("checkSource");
+      checked = true;
+    });
+    if (!checked || at !== revision || $("delete-source").hidden) return;
+    operation(t("deleteSource"), [
+      node("strong", "plain", current.source), node("p", "muted", t("deleteWarning"))
+    ], t("deleteSource"), () => ({ kind: "deleteSource" }));
+  };
   $("lifecycle").onclick = () => {
     const kind = current.state === "CLOSED" ? "reopen" : "close";
     const label = $("lifecycle").textContent;
@@ -453,20 +559,31 @@ function prepareActions() {
     $(id).title = t("external");
     $(id).onclick = () => $("web").click();
   }
-  multiPicker("reviewers", selectedMembers, () => {
-    const ids = [...selectedMembers.keys()];
-    const names = [...selectedMembers.values()].map(p => p.name);
-    selectedMembers.clear();
-    for (const member of current.reviewers) selectedMembers.set(member.userId, member);
-    if (ids.length === current.reviewers.length && ids.every(id => selectedMembers.has(id))) return;
-    operation(t("membersChange"), [node("p", "", names.join(" · ") || t("clear"))], t("save"), () => ({ kind: "reviewers", ids }));
-  }, pick);
-  multiPicker("labels", newLabels, () => {
-    const additions = [...newLabels.values()].filter(label => !attachedLabels.has(label.id));
-    newLabels.clear();
-    if (!additions.length) return;
-    operation(t("attach"), [node("p", "", additions.map(p => p.name).join(" · "))], t("confirm"),
-      () => ({ kind: "labels", ids: additions.map(p => p.id) }));
+  $("subscribe").onclick = () => {
+    if (busy || savedNeedsRefresh || !current.viewer) return;
+    const ids = new Set(current.subscribers.map(p => p.userId));
+    if (!ids.delete(current.viewer)) ids.add(current.viewer);
+    void run(() => saveChange({ kind: "subscribers", ids: [...ids] }, () => {}));
+  };
+  for (const [kind, id, title, root] of [
+    ["reviewers", "reviewer-menu", "membersChange", $("reviewer-picker")],
+    ["subscribers", "subscriber-menu", "editSubscribers", $("subscriber-actions")],
+  ]) {
+    detailMenus.push(editMembers(id, t(title), root, () => current[kind], pick, (selected, close) => {
+      const people = current[kind];
+      if (people.length === selected.size && people.every(r => selected.has(r.userId))) return close();
+      saveSelection(root, { kind, ids: [...selected.keys()] }, close);
+    }));
+  }
+  const reviewerIds = () => current.reviewers.map(person => person.userId);
+  detailMenus.push(reviewerPicker(pick, reviewerIds, (members, close) => {
+    const ids = [...reviewerIds(), ...members.map(person => person.userId)];
+    saveSelection($("reviewer-picker"), { kind: "reviewers", ids }, close);
+  }));
+  detailMenus.push(labelPicker(null, (draft, close) => {
+    const ids = [...draft.keys()].filter(id => !attachedLabels.has(id));
+    if (!ids.length) return close();
+    saveSelection($("label-picker"), { kind: "labels", ids }, close);
   }, async (action, args) => {
     const label = await pick(action, args);
     if (action === "saveLabel" && attachedLabels.has(label.id)) {
@@ -474,6 +591,6 @@ function prepareActions() {
       renderLabels();
     }
     return label;
-  }, attachedLabels);
+  }, attachedLabels));
   prepareItems();
 }
