@@ -9,9 +9,11 @@ Run these commands from the plugin checkout with the matching CLI on `PATH`.
 cargo fmt --check
 node scripts/notices.mjs
 cargo test --locked
+cargo test --locked --features local
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --target wasm32-wasip2 -- -D warnings
 scripts/build.sh --preview
+scripts/build.sh --local
 scripts/build.sh
 node scripts/test-web.mjs ../openidea
 ```
@@ -23,12 +25,20 @@ simulate API responses and exercise the inbox and both editor tabs without sendi
 | Build | Plugin ID | Folder to link |
 | --- | --- | --- |
 | Offline | `wjqburning.codeup-preview` | `target/preview/plugin/` |
+| OpenIDEA Local | `wjqburning.codeup` | `target/local/plugin/` |
 | Connected | `wjqburning.codeup` | `plugin/` |
 
 [build.sh](../scripts/build.sh) copies the Wasm component into the selected
 folder and calls `openidea-plugin check` if available. Check for `ok` in the output.
 The preview copies the web assets, locales and a reduced manifest. Edit the
 source files under `plugin/` and rebuild the preview to pick up changes.
+
+When developing alongside the marketplace version, link only the Local build
+in OpenIDEA Local. Deploy its manifest and Wasm together. A separate IDE
+profile alone cannot isolate secrets on macOS. Local uses dedicated access
+and refresh secret names and a separate session key. Existing marketplace
+credentials stay in place. Sign in once in Local and verify that both
+versions can renew independently. Never publish the Local artifact.
 
 ## Where to make a change
 
@@ -48,6 +58,12 @@ source files under `plugin/` and rebuild the preview to pick up changes.
 4. For connected testing, use a dedicated Codeup repository. Verify that an unrelated project with no Codeup remote and no override shows an unlinked notice. Choose **Configure repository** and verify the repository field receives focus. On a linked project, switch scopes from Tools, search for a target branch, cancel without changing the filter, then select a branch and clear it with **All**. Cancel a discussion load during progress, check that the next request stops and refresh to verify a complete result. Reserve conflict testing for a disposable clean checkout.
 
 5. In a disposable linked repository, start a draft in the inbox. In Git's branches popup, open the actions for a published local branch and then its remote counterpart. Choose the Codeup creation action each time. Verify the source, title, default target, file comparison and reuse of the branch draft. Return to the original form and verify its edits. Check an unpublished branch and an unrelated remote. Neither should replace a draft or switch the checkout.
+
+6. With a test MR tab open, replace a linked connected build in OpenIDEA Local
+   with the Local build. On first use, sign in from the inbox. Check that the
+   list and waiting MR reload without clicking Retry. Reload the same Local
+   build and check that the session is reused. Use the isolated host tests
+   for expiry, refresh rotation, access denial and revocation.
 
 Record which steps used simulated responses. Keep live writes and merge operations
 out of ordinary test runs. See the [remaining test plan](../TODO.md).

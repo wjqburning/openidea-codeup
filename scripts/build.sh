@@ -4,6 +4,15 @@ cd "$(dirname "$0")/.."
 out=plugin
 case "${1-}" in
   "") set -- ;;
+  --local)
+    out=target/local/plugin
+    mkdir -p "$out"
+    cp -R plugin/locales plugin/web plugin/mcp plugin/settings.schema.json "$out/"
+    sed -e 's/^name = "oauth_/name = "local_oauth_/' \
+        -e 's/^label = "Yunxiao browser sign-in"/label = "Yunxiao browser sign-in (Local)"/' \
+        -e 's/^label = "Yunxiao automatic renewal"/label = "Yunxiao automatic renewal (Local)"/' \
+        plugin/plugin.toml > "$out/plugin.toml"
+    set -- --features local ;;
   --preview)
     out=target/preview/plugin
     mkdir -p "$out"
@@ -13,7 +22,7 @@ case "${1-}" in
          /^id = "open"$/{skip=0; print "[[contributes.commands]]"} !skip' plugin/plugin.toml |
       sed 's/wjqburning.codeup"/wjqburning.codeup-preview"/; s/name = "Codeup"/name = "Codeup Preview"/' > "$out/plugin.toml"
     set -- --features preview ;;
-  *) echo "usage: scripts/build.sh [--preview]" >&2; exit 2;;
+  *) echo "usage: scripts/build.sh [--preview|--local]" >&2; exit 2;;
 esac
 mkdir -p "$out/screenshots"
 sed -n 's|^path = "\(screenshots/[a-z0-9-]*\.png\)"$|\1|p' "$out/plugin.toml" |

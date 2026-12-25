@@ -5,6 +5,8 @@
 - Open current-repository MR links and search loaded titles or request numbers in Search Everywhere. Open a request beside the editor and restore detail tabs on restart.
 - Add Git branch, commit and file actions, local revision comparison, permission shortcuts and actionable creation notifications.
 - Show pending reviews in the stripe and status bar. Add optional Git and settings events, five-minute refresh and review reminders.
+- Switch between Codeup repositories in a workspace, browse repositories in the clone dialog and query MRs with six read-only MCP tools.
+- Separate browser sign-in and renewal in the OpenIDEA Local build from the marketplace installation.
 - Include five sample screenshots in the package for marketplace listings.
 
 ## 0.3.0 Beta

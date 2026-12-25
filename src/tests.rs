@@ -1079,7 +1079,7 @@ fn changed_account_or_sign_in_method_blocks_writes_from_open_tabs() {
     );
     assert_eq!(host.requests().len(), before + 3);
 
-    host.set_secret("oauth_access", "new-browser-session");
+    host.set_secret(crate::auth::ACCESS, "new-browser-session");
     assert!(close().unwrap_err().contains("account changed"));
     assert_eq!(host.requests().len(), before + 3);
 }

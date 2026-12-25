@@ -83,7 +83,7 @@ enum Connection {
 
 impl Connection {
     fn current() -> ResultOf<Self> {
-        if host::secret_is_set("oauth_access") {
+        if host::secret_is_set(crate::auth::ACCESS) {
             Ok(Self::Browser)
         } else if host::secret_is_set("token") {
             Ok(Self::Personal)
@@ -243,7 +243,10 @@ fn build_request(
     req = match connection {
         #[cfg(any(test, feature = "preview"))]
         Connection::Sample => return Err(SendError::BeforeSend("Sample is read-only".into())),
-        Connection::Browser => req.header("Authorization", "Bearer {{secret:oauth_access}}"),
+        Connection::Browser => req.header(
+            "Authorization",
+            &format!("Bearer {}", crate::auth::placeholder(crate::auth::ACCESS)),
+        ),
         Connection::Personal => req.header("x-yunxiao-token", "{{secret:token}}"),
     }
     .header("Accept", "application/json");
@@ -278,8 +281,8 @@ fn user_text_cannot_expand_secrets_and_an_uncertain_write_is_never_replayed() {
         "storage",
         "net:openapi-rdc.aliyuncs.com",
     ]);
-    h.declare_secret("oauth_access");
-    h.set_secret("oauth_access", "test-access");
+    h.declare_secret(crate::auth::ACCESS);
+    h.set_secret(crate::auth::ACCESS, "test-access");
     h.on_fetch(|req| {
         let body = std::str::from_utf8(req.body.as_deref().unwrap()).unwrap();
         assert!(!body.contains("{{secret:"));

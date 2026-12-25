@@ -9,9 +9,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ISSUER: &str = "https://openapi-rdc.aliyuncs.com";
 const SCOPE: &str = "base:read codeup:read_write";
 const TOKEN_URL: &str = "https://openapi-rdc.aliyuncs.com/v1/oauth2/token";
-const SESSION: &str = "oauth_session";
-const REFRESH: &str = "oauth_refresh";
-const REFRESH_PLACEHOLDER: &str = "{{secret:oauth_refresh}}";
+// macOS keys secrets by plugin ID, while storage is scoped to each IDE profile.
+// Keep the Local build's entire OAuth grant separate, including pre-upgrade metadata.
+pub(crate) const ACCESS: &str = if cfg!(feature = "local") {
+    "local_oauth_access"
+} else {
+    "oauth_access"
+};
+const REFRESH: &str = if cfg!(feature = "local") {
+    "local_oauth_refresh"
+} else {
+    "oauth_refresh"
+};
+const SESSION: &str = if cfg!(feature = "local") {
+    "local_oauth_session"
+} else {
+    "oauth_session"
+};
+
+pub(crate) fn placeholder(name: &str) -> String {
+    format!("{{{{secret:{name}}}}}")
+}
+
 #[derive(Deserialize)]
 struct Metadata {
     issuer: String,
@@ -116,7 +135,7 @@ impl Tokens {
         if let Some(token) = self.refresh_token {
             host::secret_set(REFRESH, &token).map_err(storage_error)?;
         }
-        host::secret_set("oauth_access", &self.access_token).map_err(storage_error)?;
+        host::secret_set(ACCESS, &self.access_token).map_err(storage_error)?;
         host::storage::set(SESSION, &session).map_err(storage_error)
     }
 }
@@ -129,7 +148,8 @@ impl Session {
             .finish();
         // OpenIDEA expands and form-encodes this value on egress (#9676).
         form.push_str("&refresh_token=");
-        form.push_str(REFRESH_PLACEHOLDER);
+        let placeholder = placeholder(REFRESH);
+        form.push_str(&placeholder);
         let step = tr("Yunxiao session refresh failed", "云效自动续期失败");
         let response = exchange(token_request(&form), step)?;
         if matches!(response.status, 400 | 401)
@@ -144,7 +164,7 @@ impl Session {
         }
         let mut tokens: Tokens = decode(response, step)?;
         // The host redacts an echoed, unchanged secret in the response.
-        if tokens.refresh_token.as_deref() == Some(REFRESH_PLACEHOLDER) {
+        if tokens.refresh_token.as_deref() == Some(placeholder.as_str()) {
             tokens.refresh_token = None;
         }
         tokens.validate()?;
@@ -160,7 +180,7 @@ fn token_request(form: &str) -> HttpRequest {
 // Read the current credentials before each request. Only an explicit 401
 // may retry, and never after a proactive renewal on this same request.
 fn renewable_session() -> ResultOf<Option<Session>> {
-    if !host::secret_is_set("oauth_access") {
+    if !host::secret_is_set(ACCESS) {
         return Err(sign_in_again());
     }
     let Some(metadata) = host::storage::get(SESSION).map_err(storage_error)? else {
@@ -327,7 +347,7 @@ mod tests {
             "secrets",
             "net:openapi-rdc.aliyuncs.com",
         ]);
-        h.declare_secret("oauth_access");
+        h.declare_secret(ACCESS);
         h.declare_secret(REFRESH);
         h.on_fetch(|req| {
             let body = match req.url.strip_prefix(ISSUER).unwrap() {
@@ -362,6 +382,48 @@ mod tests {
         h
     }
     #[test]
+    #[cfg(feature = "local")]
+    fn local_sign_in_and_revocation_leave_the_release_grant_untouched() {
+        let h = mock();
+        h.set_secret("oauth_access", "release-access");
+        h.set_secret("oauth_refresh", "release-refresh");
+        let old = r#"{"client_id":"release","refresh_at":0}"#;
+        host::storage::set("oauth_session", old).unwrap();
+        assert!(connect().is_err());
+        assert!(h.requests().is_empty());
+        h.queue_loopback_query(Some("code=x%2By%3D&state=test"));
+        authorize("test", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap();
+        connect().unwrap();
+        h.on_fetch(|req| {
+            if req.url == TOKEN_URL {
+                assert_eq!(
+                    req.body.as_deref().unwrap(),
+                    b"grant_type=refresh_token&client_id=public-id&refresh_token=test-refresh"
+                );
+                return Ok(response(400, json!({"error":"invalid_grant"})));
+            }
+            Ok(response(401, json!({})))
+        });
+        assert_eq!(connect().unwrap_err(), sign_in_again());
+        assert!(!host::secret_is_set("local_oauth_refresh"));
+        assert_eq!(
+            host::storage::get("oauth_session").unwrap().as_deref(),
+            Some(old)
+        );
+        h.on_fetch(|req| {
+            assert_eq!(req.headers[0].1, "release-access");
+            assert_eq!(req.headers[1].1, "release-refresh");
+            Ok(response(200, json!({})))
+        });
+        host::fetch(
+            &HttpRequest::get(ISSUER)
+                .header("X-Test-Access", "{{secret:oauth_access}}")
+                .header("X-Test-Refresh", "{{secret:oauth_refresh}}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn browser_login_binds_pkce_and_keeps_personal_token_separate() {
         let h = mock();
         h.set_secret("token", "personal-test");
@@ -393,7 +455,7 @@ mod tests {
 
     fn signed_in(deadline: Option<u64>) -> MockHost {
         let h = mock();
-        h.set_secret("oauth_access", "old-access");
+        h.set_secret(ACCESS, "old-access");
         h.set_secret(REFRESH, "old-refresh");
         let data = json!({"client_id":"test+id&1", "refresh_at":deadline});
         host::storage::set(SESSION, &data.to_string()).unwrap();
@@ -433,7 +495,7 @@ mod tests {
             assert_eq!(req.headers[0].1, "new-refresh");
             Ok(response(200, json!({})))
         });
-        host::fetch(&HttpRequest::get(ISSUER).header("X-Test", REFRESH_PLACEHOLDER)).unwrap();
+        host::fetch(&HttpRequest::get(ISSUER).header("X-Test", &placeholder(REFRESH))).unwrap();
     }
 
     #[test]
@@ -536,7 +598,7 @@ mod tests {
         let h = signed_in(None);
         h.on_fetch(|_| Ok(response(403, json!({}))));
         assert!(connect().unwrap_err().contains("403"));
-        host::secret_delete("oauth_access").unwrap();
+        host::secret_delete(ACCESS).unwrap();
         assert!(connect().is_err());
         assert_eq!(h.requests().len(), 1);
     }
@@ -558,7 +620,7 @@ mod tests {
                     .contains("private")
             );
             assert_eq!(h.requests().len(), 2);
-            assert!(!host::secret_is_set("oauth_access"));
+            assert!(!host::secret_is_set(ACCESS));
         }
     }
     #[test]

@@ -894,7 +894,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         let login =
             matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
         if cold || refresh || login {
-            if login && let Err(error) = crate::auth::login() {
+            if login && let Err(error) = super::login() {
                 *pane.state.borrow_mut() = Err(error);
                 return Ok(pane.response());
             }

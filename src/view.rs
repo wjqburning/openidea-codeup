@@ -3,6 +3,13 @@ pub(crate) mod clone;
 mod comparison;
 mod detail;
 pub(crate) use detail::diff_action;
+
+fn login() -> ResultOf<()> {
+    crate::auth::login()?;
+    detail::reconnect_waiting();
+    Ok(())
+}
+
 pub(crate) fn wake(id: &str, cancelled: bool) {
     crate::reads::wake(id, cancelled);
 }

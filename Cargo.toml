@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 preview = []
+local = []
 
 [dependencies]
 openidea-plugin = { git = "https://github.com/l0ng-ai/openidea.git", rev = "7e204e15aed6c2305d36e565c8133a2b03639484" }

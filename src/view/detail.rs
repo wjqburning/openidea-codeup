@@ -97,6 +97,47 @@ fn tab_key(session: &str, repo: u64, number: u64) -> String {
     format!("{session}:{repo}:{number}")
 }
 
+fn reconnect(key: &str) -> Result<(), openidea_plugin::Error> {
+    host::post_tab_message(TAB, key, r#"{"event":"reconnected"}"#)
+}
+
+// Tabs restored before sign-in have no session. Let them repeat the normal
+// project, account and repository checks without replaying any user action.
+pub(super) fn reconnect_waiting() {
+    EDITORS.with_borrow(|tabs| {
+        for (key, tab) in tabs {
+            if tab.is_none()
+                && let Err(error) = reconnect(key)
+            {
+                host::log(openidea_plugin::LogLevel::Warn, &error.to_string());
+            }
+        }
+    });
+}
+
+#[test]
+fn login_wakes_only_still_mounted_waiting_tabs() {
+    let h = openidea_plugin::mock::MockHost::install();
+    for key in ["waiting", "closed"] {
+        handle(
+            TabEvent::from_tab_message(
+                key,
+                r#"{"id":1,"revision":0,"action":"load","window":[1,2,3,4]}"#,
+            ),
+            &h.invocation(),
+        )
+        .unwrap();
+    }
+    handle(TabEvent::from_tab_closed("closed"), &h.invocation()).unwrap();
+    let start = h.tab_messages().len();
+    reconnect_waiting();
+    let messages = h.tab_messages();
+    assert_eq!(messages.len(), start + 1);
+    assert_eq!(messages[start].1, "waiting");
+    assert_eq!(messages[start].2, r#"{"event":"reconnected"}"#);
+    assert!(h.requests().is_empty());
+}
+
 pub(super) fn bind(session: &str, inbox: &InboxState) -> Vec<String> {
     EDITORS.with_borrow(|tabs| {
         let mut selected = Vec::new();
@@ -145,7 +186,7 @@ pub(super) fn open(
     tab.params =
         Some(json!({"locale":host::locale(),"sample":api.demo(),"window":window,"checkout":api.checkout_id()}).to_string());
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
-    let reconnect = EDITORS.with(|tabs| {
+    let waiting = EDITORS.with(|tabs| {
         let mut tabs = tabs.borrow_mut();
         let waiting = matches!(tabs.get(&key), Some(None));
         let editor = tabs
@@ -161,8 +202,7 @@ pub(super) fn open(
         editor.list = Rc::downgrade(inbox);
         waiting
     });
-    if reconnect && let Err(error) = host::post_tab_message(TAB, &key, r#"{"event":"reconnected"}"#)
-    {
+    if waiting && let Err(error) = reconnect(&key) {
         EDITORS.with(|tabs| tabs.borrow_mut().insert(key, None));
         return Err(error.to_string());
     }

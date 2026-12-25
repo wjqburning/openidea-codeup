@@ -1,7 +1,6 @@
 //! The native clone dialog owns confirmation, credentials and Git operations.
 use crate::{
     api::catalog,
-    auth,
     reads::{Lane, Owner},
 };
 use openidea_plugin::{Error, host, views::ViewEvent};
@@ -47,7 +46,7 @@ pub(super) fn handle(event: ViewEvent) -> Result<(), Error> {
             id,
             Ok(json!({"locale":host::locale(), "signedIn":catalog::signed_in()})),
         ),
-        Action::Login => owner.reply(id, auth::login().map(|()| json!(null))),
+        Action::Login => owner.reply(id, super::login().map(|()| json!(null))),
         Action::Organizations => owner.start(Lane::List, id, |io| async move {
             Ok(json!(catalog::organizations(&io).await?))
         }),

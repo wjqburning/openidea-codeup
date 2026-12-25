@@ -13,6 +13,12 @@ warns that scopes may not restrict the token's actual permissions. Review
 the grant before approving. OpenIDEA stores both tokens in Secrets. Sign in
 once after upgrading to enable renewal for an existing session.
 
+All repositories in one installation share the browser sign-in. The
+[Local development build](development.md) signs in separately from the
+marketplace build. This separation applies to OAuth only. The optional
+personal token is still shared on macOS. Git uses its own credentials
+when cloning repositories.
+
 The plugin renews on the next request within a minute of expiry. If the
 server returns HTTP 401 first, it renews and retries once. It never retries
 a timed-out write. A revoked or expired refresh grant requires signing in
