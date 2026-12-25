@@ -1,7 +1,7 @@
 //! Web inbox toolbar and pickers. Only a confirmed selection creates a new query.
 use crate::{
     ResultOf,
-    api::{Api, Member, PAGE},
+    api::{Api, PAGE},
     inbox::RequestList,
     model::{Choice, Filter, ListQuery, ListState},
     tr,
@@ -257,43 +257,93 @@ impl Picker {
         let mut seen = HashSet::new();
         let mut error = None;
         let mut more = false;
-        let mut append = |c: Candidate| {
-            let choice = c.choice;
-            if !choice.id.is_empty() && !choice.name.is_empty() && seen.insert(choice.id.clone()) {
-                rows.push(
-                    json!({"id":choice.id,"name":choice.name,"detail":c.detail,"color":c.color}),
-                );
-                self.known.insert(choice.id.clone(), choice);
-            }
-        };
-        if field == "kinds" {
-            for (id, name) in kinds() {
-                append(Candidate {
-                    choice: Choice {
-                        id: id.into(),
-                        name: name.into(),
-                    },
-                    detail: None,
-                    color: None,
-                });
-            }
-        } else {
-            if query.is_empty() && page == 1 && matches!(field, "author" | "reviewer") {
-                for member in member_candidates(api.read_repository_members(io).await?) {
-                    append(member);
+        let mut append =
+            |id: String, name: String, detail: Option<String>, color: Option<String>| {
+                if !id.is_empty() && !name.is_empty() && seen.insert(id.clone()) {
+                    rows.push(json!({"id":id,"name":name,"detail":detail,"color":color}));
+                    self.known.insert(id.clone(), Choice { id, name });
+                }
+            };
+        match field {
+            "author" | "reviewer" => return self.member_page(api, io, query, page).await,
+            "kinds" => {
+                for (id, name) in kinds() {
+                    append(id.into(), name.into(), None, None);
                 }
             }
-            match candidates(api, io, field, page, query).await {
+            "label" => match api.read_repository_labels(io, page, query).await {
                 Ok(items) => {
                     more = items.len() == PAGE;
-                    for item in items {
-                        append(item);
+                    for tag in items {
+                        append(tag.id, tag.name, tag.description, tag.color);
                     }
                 }
                 Err(e) => error = Some(e),
-            }
+            },
+            _ => return Err("Unknown filter".into()),
         }
         Ok(json!({"rows":rows,"more":more,"error":error}))
+    }
+
+    async fn member_page(
+        &mut self,
+        api: &Api,
+        io: &crate::reads::Read,
+        query: &str,
+        page: usize,
+    ) -> ResultOf<serde_json::Value> {
+        // Keep repository order and account names when organization results
+        // supply extra contact details for the same user.
+        let mut members = if query.is_empty() && page == 1 {
+            api.read_repository_members(io).await?
+        } else {
+            Vec::new()
+        };
+        let mut positions: HashMap<_, _> = members
+            .iter()
+            .enumerate()
+            .map(|(index, m)| (m.user_id.clone(), index))
+            .collect();
+        let mut more = false;
+        let mut error = None;
+        match api.read_members(io, page, query).await {
+            Ok(results) => {
+                more = results.len() == PAGE;
+                for member in results {
+                    if member.user_id.is_empty() || member.name.is_empty() {
+                        continue;
+                    }
+                    if let Some(&index) = positions.get(&member.user_id) {
+                        let existing = &mut members[index];
+                        if existing.email.is_none() {
+                            existing.email = member.email;
+                        }
+                        if existing.username.is_none() {
+                            existing.username = member.username;
+                        }
+                    } else {
+                        positions.insert(member.user_id.clone(), members.len());
+                        members.push(member);
+                    }
+                }
+            }
+            Err(e) => error = Some(e),
+        }
+        let rows: Vec<_> = members
+            .into_iter()
+            .map(|member| {
+                let row = member.picker_row();
+                self.known.insert(
+                    member.user_id.clone(),
+                    Choice {
+                        id: member.user_id,
+                        name: member.name,
+                    },
+                );
+                row
+            })
+            .collect();
+        Ok(serde_json::json!({"rows":rows,"more":more,"error":error,"viewer":api.uid}))
     }
 
     #[cfg(test)]
@@ -395,50 +445,4 @@ impl Picker {
         );
         Ok(serde_json::json!(tag))
     }
-}
-
-struct Candidate {
-    choice: Choice,
-    color: Option<String>,
-    detail: Option<String>,
-}
-
-fn member_candidates(members: Vec<Member>) -> Vec<Candidate> {
-    members
-        .into_iter()
-        .map(|member| Candidate {
-            color: None,
-            choice: Choice {
-                id: member.user_id,
-                name: member.name,
-            },
-            detail: member.username,
-        })
-        .collect()
-}
-
-async fn candidates(
-    api: &Api,
-    io: &crate::reads::Read,
-    field: &str,
-    page: usize,
-    text: &str,
-) -> ResultOf<Vec<Candidate>> {
-    Ok(match field {
-        "author" | "reviewer" => member_candidates(api.read_members(io, page, text).await?),
-        "label" => api
-            .read_repository_labels(io, page, text)
-            .await?
-            .into_iter()
-            .map(|tag| Candidate {
-                color: tag.color,
-                choice: Choice {
-                    id: tag.id,
-                    name: tag.name,
-                },
-                detail: tag.description,
-            })
-            .collect(),
-        _ => unreachable!(),
-    })
 }

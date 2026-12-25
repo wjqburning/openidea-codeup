@@ -224,7 +224,15 @@ the creation form. Search by name or scroll to load more branches. Select a
 branch to apply it immediately, choose **All** to clear the branch, or press
 Escape to keep the previous selection. Authors, reviewers and labels support multiple selections.
 Confirm to apply the checked entries, or confirm an empty selection to
-clear the filter. Member search filters loaded names and accounts
+clear the filter.
+
+Author, reviewer and subscriber pickers show avatars and names. **You** marks
+your account. When names match, the picker shows an email address or a short
+account name if available. Hover for the full account, email and repository
+role when supplied. Remote avatar URLs are never loaded. The picker uses
+initials when no supported inline image is available.
+
+Member search filters loaded names, accounts and email addresses
 immediately and searches the organization after a short pause. Results
 are combined by user ID. **Select all matches** affects only the loaded
 matches. The selection count includes checked members outside the current

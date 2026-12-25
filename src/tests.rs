@@ -2451,6 +2451,61 @@ fn select_filter(
 }
 
 #[test]
+fn member_pickers_share_profiles_without_exposing_them_in_filter_state() {
+    use super::{
+        creation::{Action, Session},
+        inbox::RequestList,
+    };
+    use serde_json::json;
+    let (host, api) = wire();
+    let list = RequestList::fetch(&api, ListQuery::opened(Filter::All)).unwrap();
+    let before = host.requests().len();
+    host.on_fetch(|req| {
+        let rows = if req.url.ends_with("/members:search") {
+            json!([{"userId":"me","name":"Alex","email":"a@example.test"},
+                   {"userId":"alex2","name":"Alex","email":"b@example.test"}])
+        } else {
+            assert!(req.url.ends_with("/repositories/7/members"));
+            json!([{"memberType":"USERS","userId":"me","name":"Alex","username":"aliyun_ram:alex_123","accessLevel":30,"avatarUrl":"https://example.invalid/profile"},
+                   {"memberType":"USERS","userId":"blocked","name":"Blocked","state":"blocked"}])
+        };
+        Ok(HttpResponse {status:200, headers:vec![], body:serde_json::to_vec(&rows).unwrap()})
+    });
+    let mut picker = crate::filters::Picker::start(&list, "author").unwrap();
+    let page = picker.initial(&api).unwrap();
+    assert_eq!(page["viewer"], api.uid);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(page["rows"][0]["username"], "aliyun_ram:alex_123");
+    assert_eq!(page["rows"][0]["accessLevel"], 30);
+    assert_eq!(page["rows"][0]["email"], "a@example.test");
+    assert!(page["rows"][0]["avatar"].is_null());
+    let q = picker.apply(&list, &["me".into()]).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(&q.authors).unwrap(),
+        json!([{"id":"me","name":"Alex"}])
+    );
+    let mut form = Session::new(api.clone());
+    let repo = form
+        .handle(Action::ReviewerPage {
+            page: 1,
+            query: String::new(),
+        })
+        .unwrap();
+    assert_eq!(repo["viewer"], api.uid);
+    assert_eq!(repo["rows"][0]["username"], page["rows"][0]["username"]);
+    assert_eq!(repo["rows"][0]["accessLevel"], 30);
+    assert!(!form.reviewers.contains("blocked"));
+    let org = form
+        .handle(Action::ReviewerPage {
+            page: 1,
+            query: "Alex".into(),
+        })
+        .unwrap();
+    assert_eq!(org["rows"][1]["email"], "b@example.test");
+    assert_eq!(host.requests().len(), before + 4);
+}
+
+#[test]
 fn member_filter_searches_the_organization_and_keeps_repository_choices() {
     use super::inbox::RequestList;
     use serde_json::json;

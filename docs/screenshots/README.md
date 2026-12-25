@@ -18,6 +18,8 @@ Headless Chrome with simulated Codeup responses.
 
 ![Duplicate request warning and shortcut in the creation form](codeup-duplicate.png)
 
+![Member picker showing your account and distinguishing two members with the same name](member-picker.png)
+
 ![Local comparison and separate worktree review in the request menu](codeup-comparison-menu.png)
 
 ![Review progress, file search and mapped discussions](reading-flow.png)

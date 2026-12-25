@@ -24,6 +24,10 @@ function loadAtEnd(container, load) {
 }
 
 const sharedPickerStrings = {
+  memberSelf: ["You", "我"],
+  repositoryViewer: ["Viewer", "浏览者"],
+  repositoryDeveloper: ["Developer", "开发者"],
+  repositoryAdmin: ["Repository administrator", "库管理员"],
   selectMatches: ["Select all matches", "全选匹配项"],
   clearMatches: ["Deselect matches", "取消全选"],
   selectedCount: ["{n} selected", "已选 {n} 人"],
@@ -389,6 +393,31 @@ function choice(label, checked, run) {
   return el;
 }
 
+function memberNameKey(row) {
+  return row.name.trim().toLowerCase();
+}
+
+function showMember(item, row, viewer, duplicate) {
+  const name = item.querySelector(".ellipsis");
+  const avatar = authorAvatar(row.name);
+  name.before(avatar);
+  if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(row.avatar)) {
+    const image = node("img");
+    image.alt = "";
+    image.onload = () => avatar.replaceChildren(image);
+    image.src = row.avatar;
+  }
+  if (row.id === viewer) item.append(node("span", "member-self", t("memberSelf")));
+  const level = {20:"repositoryViewer", 30:"repositoryDeveloper", 40:"repositoryAdmin"}[row.accessLevel];
+  const details = [row.name, row.email, row.username, level && t(level)];
+  item.title = [...new Set(details.filter(Boolean))].join("\n");
+  if (duplicate) {
+    const account = row.username?.replace(/^aliyun_ram:/, "");
+    const hint = [row.email, account].find(value => value && value.toLowerCase() !== memberNameKey(row));
+    if (hint) item.append(node("small", "ellipsis", hint));
+  }
+}
+
 // One checked set survives local filtering, server search and page changes.
 function multiChoices(popup, { input, members, selected, clearLabel, editing = false, load, apply, exclude, onSelection }) {
   const base = new Map(), rows = new Map();
@@ -420,7 +449,27 @@ function multiChoices(popup, { input, members, selected, clearLabel, editing = f
   list.setAttribute("aria-busy", "true");
   if (input) list.setAttribute("aria-multiselectable", "true");
   const syncCursor = input && choiceKeys(input, list, apply);
-  let searching = false, initial;
+  let searching = false, initial, viewer;
+  // Repository and search responses can carry different fields for one person.
+  // Keep the profile with the selection even after clearing a remote search.
+  function remember(target, row) {
+    if (members) {
+      const previous = base.get(row.id) || rows.get(row.id) || selected.get(row.id);
+      if (previous) {
+        row = {
+          ...row,
+          name: base.get(row.id)?.name || row.name,
+          username: row.username || previous.username,
+          email: row.email || previous.email,
+          accessLevel: row.accessLevel ?? previous.accessLevel,
+          avatar: row.avatar || previous.avatar,
+        };
+        if (base.has(row.id)) base.set(row.id, row);
+        if (selected.has(row.id)) selected.set(row.id, row);
+      }
+    }
+    target.set(row.id, row);
+  }
   function paint() {
     const top = list.scrollTop;
     matches.clear();
@@ -442,10 +491,18 @@ function multiChoices(popup, { input, members, selected, clearLabel, editing = f
       }
       list.append(clear);
     }
+    const nameCounts = new Map();
+    if (members) {
+      for (const [id, row] of all) {
+        if (exclude?.has(id)) continue;
+        const key = memberNameKey(row);
+        nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+      }
+    }
     for (const [id, row] of all) {
       if (exclude?.has(id)) continue;
       const matchesQuery = rows.has(id) || (q
-        ? [row.name, row.detail].some(value => value && matchOffsets(value, q))
+        ? [row.name, row.detail, row.username, row.email].some(value => value && matchOffsets(value, q))
         : !editing || base.has(id));
       if (matchesQuery) matches.set(id, row);
       else if (!selected.has(id)) continue;
@@ -460,14 +517,14 @@ function multiChoices(popup, { input, members, selected, clearLabel, editing = f
         item.setAttribute("aria-selected", String(selected.has(id)));
       }
       item.dataset.id = id;
-      if (row.detail) {
+      if (members) showMember(item, row, viewer, nameCounts.get(memberNameKey(row)) > 1);
+      else if (row.detail) {
         item.append(node("small", "ellipsis", row.detail));
         item.title += "\n" + row.detail;
       }
       if (q && matchesQuery) {
         for (const part of item.querySelectorAll(".ellipsis")) markMatch(part, q);
       }
-      if (members) item.querySelector(".ellipsis").before(authorAvatar(row.name));
       if (row.color) item.querySelector(".ellipsis").before(labelDot(row.color));
       list.append(item);
     }
@@ -509,7 +566,8 @@ function multiChoices(popup, { input, members, selected, clearLabel, editing = f
       }
       if (data.error) throw new Error(data.error);
       const previousSize = rows.size;
-      for (const row of data.rows) rows.set(row.id, row);
+      viewer = data.viewer ?? viewer;
+      for (const row of data.rows) remember(rows, row);
       page = next;
       more = data.more && rows.size > previousSize;
       warning.textContent = "";
@@ -523,9 +581,12 @@ function multiChoices(popup, { input, members, selected, clearLabel, editing = f
     paint();
   }
   function setInitial(data) {
-    initial = data;
-    base.clear();
-    for (const row of data.rows) base.set(row.id, row);
+    if (initial !== data) {
+      initial = data;
+      viewer = data.viewer ?? viewer;
+      base.clear();
+      for (const row of data.rows) remember(base, row);
+    }
     searching = false;
     pendingChoices(list, false);
     more = data.more;

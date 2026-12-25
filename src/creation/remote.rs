@@ -80,11 +80,14 @@ impl Session {
             }
 
             OptionsPage::Members(members, more) => {
-                let rows: Vec<_> = members.into_iter().map(|member| {
-                    self.reviewers.insert(member.user_id.clone());
-                    json!({"id": member.user_id, "name": member.name, "detail": member.username})
-                }).collect();
-                Ok(json!({"rows":rows,"more":more}))
+                let rows: Vec<_> = members
+                    .into_iter()
+                    .map(|member| {
+                        self.reviewers.insert(member.user_id.clone());
+                        member.picker_row()
+                    })
+                    .collect();
+                Ok(json!({"rows":rows,"more":more,"viewer":self.api.uid}))
             }
 
             OptionsPage::Labels(rows) => {

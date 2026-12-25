@@ -855,7 +855,17 @@ body:has(dialog[open], .picker[open]) .native-review {
   min-height: var(--picker-row);
   max-height: calc(6 * var(--picker-row));
 }
-#add-reviewers .choices small { display: none; }
+.choices .member-self {
+  flex: none;
+  font-size: .85rem;
+  line-height: 1.35;
+  padding: 0 4px;
+  color: var(--muted);
+  background: var(--button-bg);
+  border-radius: 4px;
+}
+.choices .author-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.choices .option:has(.author-avatar) small { flex-shrink: 0; }
 :is(#add-reviewers, .reviewer-options) [aria-pressed] > [data-icon="check"] {
   visibility: visible;
   margin: 0;

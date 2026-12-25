@@ -123,6 +123,10 @@ function loadReviewerChoices(panel, send, options) {
   });
 }
 
+function selectedReviewer({id, ...profile}) {
+  return { ...profile, userId: id };
+}
+
 // Adding never replaces an existing selection. Only the edit action can remove people.
 function reviewerPicker(send, existing, add) {
   return memberPopup("add-reviewers", t("addMembers"), (panel, close) => {
@@ -134,7 +138,7 @@ function reviewerPicker(send, existing, add) {
     submit.disabled = true;
     function apply() {
       if (submit.disabled || !panel.isConnected || !panel.contains(input)) return;
-      const members = Array.from(selected.values(), row => ({ userId: row.id, name: row.name, username: row.detail }));
+      const members = Array.from(selected.values(), selectedReviewer);
       add(members, close);
     }
     loadReviewerChoices(panel, send, {
@@ -155,9 +159,7 @@ function reviewerPicker(send, existing, add) {
 
 function editMembers(id, title, root, people, send, save) {
   return memberPopup(id, title, (panel, close) => {
-    const selected = new Map(people().map(person => [person.userId, {
-      id: person.userId, name: person.name, detail: person.username,
-    }]));
+    const selected = new Map(people().map(({userId, ...profile}) => [userId, { ...profile, id: userId }]));
     const input = pickerSearch(panel, t("searchReviewers"));
     function apply() {
       if (panel.contains(input)) save(selected, close);

@@ -57,8 +57,10 @@ async function open(name, locale = "en", versions, source, visible = true, curre
             window.failMembers = false;
             return window.receive(JSON.stringify({id:r.id,error:"Members unavailable"}));
           }
+          if (window.memberPage) return reply(window.memberPage(picker.query));
           const rows = ["Alex", "Lin", "Sam"].map(name => ({ id: name.toLowerCase(), name }));
-          return reply({ rows: rows.filter(row => row.id.includes(picker.query.toLowerCase())), more: false });
+          rows[0].username = "aliyun_ram:alex_1";
+          return reply({ viewer:"alex", rows: rows.filter(row => row.id.includes(picker.query.toLowerCase())), more: false });
         }
         switch (r.action) {
           case "review": {
@@ -387,6 +389,67 @@ async function dropdownHeights() {
     }
     await p.close();
   }
+}
+
+async function memberProfiles() {
+  const p = await open("create-mr", "zh-CN");
+  await p.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 48;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#3471cb";
+    ctx.fillRect(0, 0, 48, 48);
+    ctx.fillStyle = "#fff";
+    for (const [y, radius] of [[17, 9], [47, 17]]) {
+      ctx.beginPath();
+      ctx.arc(24, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const avatar = canvas.toDataURL();
+    const repo = [
+      {id:"one", name:"小林", username:"aliyun_ram:lin_123", accessLevel:30, avatar:"https://example.invalid/avatar"},
+      {id:"two", name:"王宁", username:"aliyun_ram:ning_456", avatar},
+      {id:"three", name:"王宁", email:"other@example.test"},
+      {id:"four", name:"阿明", avatar:"data:image/png;base64,broken"},
+    ];
+    window.memberPage = query => ({viewer:"one", more:false, rows:!query ? repo :
+      query === "王宁" ? [{id:"two", name:"王宁", email:"ning@example.test"}] : []});
+  });
+  await p.click("#reviewer-picker .add-choice");
+  const menu = p.locator("#add-reviewers");
+  const one = menu.locator("[data-id=one]"), two = menu.locator("[data-id=two]");
+  await one.waitFor();
+  assert.equal(await one.locator("small").count(), 0);
+  assert.equal(await one.locator(".member-self").innerText(), "我");
+  assert.equal(await one.getAttribute("title"), "小林\naliyun_ram:lin_123\n开发者");
+  assert.equal(await one.locator("img").count(), 0);
+  assert.equal(await one.locator(".author-avatar").innerText(), "小林");
+  await two.locator(".author-avatar img").waitFor();
+  assert.equal(await two.locator("small").innerText(), "ning_456");
+  assert(await two.locator("small").isVisible());
+  assert.equal(await menu.locator("[data-id=three] small").innerText(), "other@example.test");
+  assert.equal(await menu.locator("[data-id=four] .author-avatar").innerText(), "阿明");
+  await menu.screenshot({path:"target/member-picker.png"});
+  const search = menu.getByRole("combobox");
+  await search.fill("lin_123");
+  assert.equal(await menu.getByRole("option").count(), 1);
+  assert(!(await one.innerText()).includes("lin_123"));
+  await search.fill("other@example.test");
+  assert.equal(await menu.getByRole("option").count(), 1);
+  assert.equal(await menu.getByRole("option").getAttribute("data-id"), "three");
+  await search.fill("王宁");
+  await two.getByText("ning@example.test", {exact:true}).waitFor();
+  assert.equal(await two.getAttribute("title"), "王宁\nning@example.test\naliyun_ram:ning_456");
+  await two.click();
+  await search.fill("");
+  await menu.locator(".primary").click();
+  assert.equal(await p.innerText("#selected-reviewers"), "王宁");
+  await p.click("#manage-reviewers");
+  const saved = p.locator("#reviewer-menu [data-id=two]");
+  await saved.waitFor();
+  assert.equal(await saved.getAttribute("aria-selected"), "true");
+  assert.equal(await saved.locator("small").innerText(), "ning@example.test");
+  await p.close();
 }
 
 async function descriptionTemplates() {
@@ -1640,7 +1703,11 @@ async function reviewExtras() {
   await p.click("#edit-description");
   await p.fill("#description-input", "核对 **收据** 和本次提交的金额。");
   await p.click("#manage-subscribers");
-  await p.click("#subscriber-menu [data-id=alex]");
+  const subscriber = p.locator("#subscriber-menu [data-id=alex]");
+  await subscriber.waitFor();
+  assert.equal(await subscriber.locator("small").count(), 0);
+  assert.equal(await subscriber.getAttribute("title"), "Alex\naliyun_ram:alex_1");
+  await subscriber.click();
   assert(await p.isHidden("#operation"));
   await p.screenshot({path:"target/inline-edit.png"});
   await p.click("#subscriber-menu .primary");
@@ -1711,6 +1778,8 @@ async function finishedRequestMetadata() {
     const menu = p.locator("#add-reviewers");
     await menu.locator("[data-id=alex]").waitFor();
     assert.equal(await menu.locator("[data-id=lin]").count(), 0);
+    assert.equal(await menu.locator("[data-id=alex] .member-self").innerText(), "You");
+    assert.equal(await menu.locator("[data-id=alex] small").count(), 0);
     const anchor = await p.locator("#reviewer-picker .add-choice").boundingBox();
     const box = await menu.boundingBox();
     assert(Math.abs(box.y - (anchor.y + anchor.height)) <= 5);
@@ -2167,6 +2236,7 @@ async function inboxNavigation() {
       ["openidea.filter.reviewer","评审人：全部"],["openidea.filter.kinds","类型：全部"],["openidea.filter.target","目标分支：全部"]]
       .map(([id,label,icon])=>({id,label,icon,enabled:true}));
     const people = Array.from({length:24}, (_,i) => ({id:String(i),name:"Alex " + i}));
+    people[0].username = "aliyun_ram:alex_0";
     let size = 20, listId = 1, attempts = 0;
     window.sent = [];
     window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
@@ -2180,7 +2250,7 @@ async function inboxNavigation() {
           return reply({selected:[people[0]],rows:people});
         }
         if (key === "kinds") return reply({selected:[],rows:[{id:"draft",name:"开发中"},{id:"review",name:"评审中"}]});
-        return reply({selected:[],rows:people,more:true});
+        return reply({selected:[],rows:people,more:true,viewer:"0"});
       }
       if (action === "lookup") return reply({rows:key.query ? [] : [{id:"24",name:"Sam"}]});
       const mine = scopes[0].selected;
@@ -2327,7 +2397,11 @@ async function inboxNavigation() {
   assert(await options.locator("input").evaluate(el => el === document.activeElement));
   assert(Number(await options.locator(".highlight").getAttribute("data-id")) > 1);
   await options.locator("input").press("PageUp");
-  await options.locator('[data-id="0"]').click();
+  const self = options.locator('[data-id="0"]');
+  assert.equal(await self.locator(".member-self").innerText(), "我");
+  assert.equal(await self.getAttribute("title"), "Alex 0\naliyun_ram:alex_0");
+  assert.equal(await self.locator("small").count(), 0);
+  await self.click();
   await options.locator(".choices").evaluate(el => el.scrollTop = el.scrollHeight);
   await options.getByText("Sam",{exact:true}).waitFor();
   assert.equal(await options.locator(".option").last().getAttribute("data-id"),"24");
@@ -2972,6 +3046,7 @@ async function inbox() {
 }
 
 try {
+  await memberProfiles();
   await returningToReviews();
   await cloneSource();
   await inboxRepositories();

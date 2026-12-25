@@ -431,6 +431,26 @@ pub struct Member {
     pub user_id: String,
     pub name: String,
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_level: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_url: Option<String>,
+}
+
+impl Member {
+    pub(crate) fn picker_row(&self) -> serde_json::Value {
+        // The host only permits inline images. Never forward remote avatar URLs.
+        let avatar = self
+            .avatar_url
+            .as_deref()
+            .filter(|url| url.starts_with("data:image/"));
+        serde_json::json!({
+            "id": self.user_id, "name": self.name, "username": self.username,
+            "email": self.email, "accessLevel": self.access_level, "avatar": avatar,
+        })
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1090,6 +1110,8 @@ impl Api {
             user_id: Option<String>,
             name: String,
             username: Option<String>,
+            access_level: Option<i32>,
+            avatar_url: Option<String>,
         }
         let repo = self.repo;
         let entries: Vec<Entry> = self
@@ -1112,6 +1134,9 @@ impl Api {
                     user_id: id,
                     name: entry.name,
                     username: entry.username,
+                    access_level: entry.access_level,
+                    avatar_url: entry.avatar_url,
+                    email: None,
                 })
             })
             .collect())
@@ -1153,6 +1178,9 @@ impl Api {
                     name: person.name,
                     user_id,
                     username: None,
+                    access_level: None,
+                    avatar_url: None,
+                    email: None,
                 })
             })
             .take(6)

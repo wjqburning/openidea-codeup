@@ -652,7 +652,7 @@ function preparePickers() {
   editMembers("reviewer-menu", t("membersChange"), $("reviewer-picker"), () => [...reviewers.values()], request, (selected, close) => {
     reviewers.clear();
     for (const [userId, person] of selected) {
-      reviewers.set(userId, { userId, name: person.name, username: person.detail });
+      reviewers.set(userId, selectedReviewer(person));
     }
     close();
     renderReviewers();
