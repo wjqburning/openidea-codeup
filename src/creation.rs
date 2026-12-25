@@ -829,14 +829,12 @@ mod editor {
         static EDITORS: RefCell<HashMap<String, Editor>> = RefCell::new(HashMap::new());
     }
 
-    pub(crate) fn new_key(checkout: Option<&str>) -> String {
+    pub(crate) fn new_key(session: &str) -> String {
         NEXT_KEY.with(|next| {
             let id = next.get();
             next.set(id + 1);
-            match checkout {
-                Some(root) => format!("new-mr-{root}-{id}"),
-                None => format!("new-mr-{id}"),
-            }
+            // A restored WebView can outlive this counter and its original account.
+            format!("new-mr-{session}-{id}")
         })
     }
 
@@ -848,9 +846,10 @@ mod editor {
     ) -> Result<(), Error> {
         use sha2::{Digest, Sha256};
         // Branch commands must never replace a draft started in the inbox.
-        let branch_key = source
-            .as_ref()
-            .map(|b| format!("{key}-{:x}", Sha256::digest(&b.name)));
+        let branch_key = source.as_ref().map(|b| {
+            let scope = json!([key, b.name]);
+            format!("new-mr-{:x}", Sha256::digest(scope.to_string()))
+        });
         let key = branch_key.as_deref().unwrap_or(key);
         let mut title = tr("New merge request", "新建合并请求").to_owned();
         let mut current = None;
@@ -925,7 +924,21 @@ mod editor {
                 .map_err(|_| Error::Failed("Invalid creation form message".into()))?;
             let key = message.key.clone();
             let owner = Owner::Tab(TAB, key.clone());
-            let api = with_session(&key, |s| Ok(s.api.clone())).map_err(|_| Error::Stale)?;
+            let Ok(api) = with_session(&key, |s| Ok(s.api.clone())) else {
+                // Legacy tab keys do not identify the account or repository. Only
+                // an explicit reopen can safely bind a saved form to its owner.
+                let id = request.id;
+                let reply = if matches!(request.action, Action::LocalForm) {
+                    json!({"id":id,"data":{"expired":true}})
+                } else {
+                    let error = tr(
+                        "Reopen the form from the same Codeup repository and branch.",
+                        "请从原 Codeup 仓库和分支重新打开新建页。",
+                    );
+                    json!({"id":id,"error":error})
+                };
+                return crate::view::send_reply(TAB, &key, id, reply);
+            };
             if let Some(lane) = remote::FormRead::lane(&request.action) {
                 owner.start(lane, request.id, |io| async move {
                     let plan =

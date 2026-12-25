@@ -198,10 +198,10 @@ impl Inbox {
     fn with_list(api: Api, pane: &PaneId, list: RequestList) -> Self {
         let session = pane.session(&api);
         Self {
+            creation_key: creation::new_key(&session),
             session,
             active: true,
             window: pane.window,
-            creation_key: creation::new_key(api.checkout_id()),
             picker: None,
             saved: vec![],
             refreshing: None,

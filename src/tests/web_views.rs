@@ -2201,6 +2201,11 @@ fn local_form_survives_tab_close_and_only_restores_offered_choices() {
     Codeup
         .handle(&tab, ViewEvent::from_tab_closed(&key), &host.invocation())
         .unwrap();
+    assert_eq!(
+        ask(json!({"id":71,"action":"localForm"})),
+        json!({"id":71,"data":{"expired":true}})
+    );
+    assert!(ask(json!({"id":72,"action":"saveForm","form":null}))["error"].is_string());
     let (tab, key) = open();
     let ask = |value| editor_message(&host, &tab, &key, value);
     assert_eq!(ask(json!({"id":8,"action":"localForm"}))["data"], form);

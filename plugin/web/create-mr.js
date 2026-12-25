@@ -698,7 +698,6 @@ async function start() {
     });
   }
   preparePickers();
-  void loadRecentReviewers();
   $("retry-labels").addEventListener("click", () => void write("retryLabels"));
   $("open-created").addEventListener("click", () => void write("openCreated"));
   $("wip").addEventListener("change", () => setWip($("wip").checked));
@@ -710,6 +709,8 @@ async function start() {
   setAiReview("chooseBoth");
   $("fields").inert = true;
   const restored = await restoreForm(source);
+  if (locked) return;
+  void loadRecentReviewers();
   $("fields").inert = false;
   if (!restored) {
     if (source) setBranch("source", source);

@@ -193,7 +193,7 @@ async function open(name, locale = "en", versions, source, visible = true, curre
           case "copySha":
             if (window.blockCopy) return window.receive(JSON.stringify({ id: r.id, error: "Clipboard denied" }));
             return reply(null);
-          case "localForm": return reply(JSON.parse(sessionStorage.getItem("localForm")));
+          case "localForm": return reply(sessionStorage.expired ? {expired:true} : JSON.parse(sessionStorage.getItem("localForm")));
           case "saveForm": {
             if (window.failSave) return window.receive(JSON.stringify({id:r.id,error:"Draft changed"}));
             const save = () => { sessionStorage.setItem("localForm",JSON.stringify(r.form)); reply(null); };
@@ -1563,6 +1563,16 @@ async function draftRestore() {
   });
   await p.getByText("草稿已保存到本机").waitFor();
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "saveForm").map(r => r.form.title)), ["Older","Work in progress"]);
+  await p.evaluate(() => { sessionStorage.expired = "1"; });
+  await p.reload();
+  await p.getByText(/此标签页已失效/).waitFor();
+  assert(await p.isDisabled("#submit"));
+  assert(await p.isDisabled("#title"));
+  await p.click("#cancel");
+  await p.waitForFunction(() => window.tabClosed);
+  assert.equal(await p.evaluate(() => JSON.parse(sessionStorage.localForm).title), "Work in progress");
+  assert(!await p.evaluate(() => sent.some(r => ["saveForm","submit","branches"].includes(r.action))));
+  await p.evaluate(() => { delete sessionStorage.expired; });
   await p.reload();
   await p.getByText("已恢复本地草稿").waitFor();
   assert.equal(await p.inputValue("#title"),"Work in progress");

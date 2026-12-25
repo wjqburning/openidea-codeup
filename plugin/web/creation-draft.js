@@ -1,6 +1,7 @@
 "use strict";
 
 const draftStrings = {
+  expiredForm: ["This tab expired. Close it and reopen New MR from the same repository and branch to restore any saved draft.", "此标签页已失效。请关闭后回到原仓库和分支，再点「新建 MR」，恢复已保存的草稿。"],
   localSaved: ["Draft saved locally", "草稿已保存到本机"],
   localRestored: ["Restored local draft", "已恢复本地草稿"],
   localFailed: ["Local draft unavailable", "本地草稿读写失败"],
@@ -87,6 +88,12 @@ async function restoreForm(source) {
   let data;
   try { data = await request("localForm"); }
   catch (e) { draftNotice(t("localFailed") + " · " + e.message, true); return false; }
+  if (data?.expired) {
+    locked = true;
+    setFormDisabled(true);
+    info(t("expiredForm"), true);
+    return;
+  }
   if (data) {
     $("discard-local").hidden = false;
     titleEdited = true;
