@@ -5,6 +5,7 @@ pub(crate) mod monitor;
 mod navigation;
 use super::{Button, Review, button, detail, group, mr_key};
 use crate::reads::{Lane, Owner};
+use crate::workspace::Workspace;
 use crate::{
     ResultOf,
     api::Api,
@@ -48,9 +49,23 @@ impl PaneId {
     // The WebViews outlive the Wasm instance. Bind their keys to the actual
     // project, window and authenticated repository, never an activation counter.
     pub fn session(&self, api: &Api) -> String {
-        let bytes = serde_json::to_vec(&(&self.project, self.window, &api.org, &api.uid, api.repo))
-            .unwrap();
+        let mut bytes =
+            serde_json::to_vec(&(&self.project, self.window, &api.org, &api.uid, api.repo))
+                .unwrap();
+        if let Some(id) = api.checkout_id() {
+            bytes.extend_from_slice(id.as_bytes());
+        }
         format!("{:x}", Sha256::digest(bytes))
+    }
+
+    pub(super) fn state_for(&self, api: &Api) -> Option<InboxState> {
+        PANES.with_borrow(|panes| {
+            let pane = panes.get(self)?;
+            std::iter::once(&pane.state)
+                .chain(pane.parked.values())
+                .find(|s| matches!(&*s.borrow(), Ok(Some(i)) if i.api.same_scope(api)))
+                .cloned()
+        })
     }
 
     pub fn state(&self) -> Option<InboxState> {
@@ -74,6 +89,8 @@ impl Resume {
 }
 
 struct InboxPane {
+    workspace: Workspace,
+    parked: HashMap<String, InboxState>,
     scope: Filter,
     state: InboxState,
 }
@@ -95,6 +112,7 @@ struct SavedList {
 }
 
 pub(crate) struct Inbox {
+    active: bool,
     creation_key: String,
     session: String,
     window: [u32; 4],
@@ -159,8 +177,9 @@ impl Inbox {
         let session = pane.session(&api);
         Self {
             session,
+            active: true,
             window: pane.window,
-            creation_key: creation::new_key(),
+            creation_key: creation::new_key(api.checkout_id()),
             picker: None,
             saved: vec![],
             refreshing: None,
@@ -180,15 +199,30 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
         "new-mr" => match ctx.git_action_context() {
             Some(selection) => {
                 let project = ctx.project().ok_or(Error::Stale)?;
-                let repository = project.vcs_repository_at(".")?.ok_or(Error::Stale)?;
-                if selection.repositories != [repository.root] {
+                let [root] = selection.repositories.as_slice() else {
                     return Err(Error::Failed(
-                        tr(
-                            "Select a single branch in the current project repository.",
-                            "请在当前项目仓库中选择单个分支。",
-                        )
-                        .into(),
+                        tr("Select a single repository.", "请选择一个代码库。").into(),
                     ));
+                };
+                let workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
+                let route = workspace.entries.iter().find(|r| &r.root == root);
+                if route.is_none()
+                    && (!workspace.entries.is_empty()
+                        || project
+                            .vcs_repository_at(".")?
+                            .is_none_or(|r| &r.root != root))
+                {
+                    return Err(Error::Stale);
+                }
+                if let Some(entry) = route {
+                    let (action, key) = match selection.branch {
+                        Some(branch) => (
+                            "fromBranch",
+                            json!({"name":branch.name,"remote":branch.remote}),
+                        ),
+                        None => ("button", json!(id)),
+                    };
+                    return send_to(action, key, Some(&entry.id));
                 }
                 let Some(branch) = selection.branch else {
                     return send("button", json!(id));
@@ -206,12 +240,18 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
     send(action, key)
 }
 fn send(action: &str, key: serde_json::Value) -> Result<(), Error> {
+    send_to(action, key, None)
+}
+fn send_to(action: &str, key: serde_json::Value, checkout: Option<&str>) -> Result<(), Error> {
     // OpenIDEA queues messages for a cold view in the invoking window.
     host::reveal_view(VIEW)?;
-    host::post_view_message(
-        VIEW,
-        &json!({"event":"command","action":action,"key":key}).to_string(),
-    )
+    host::post_view_message(VIEW, &{
+        let mut event = json!({"event":"command","action":action,"key":key});
+        if let Some(id) = checkout {
+            event["checkout"] = json!(id);
+        }
+        event.to_string()
+    })
 }
 
 fn refresh_button() -> Button {
@@ -244,7 +284,7 @@ impl Inbox {
     }
 
     pub(super) fn tab_visibility(&mut self, api: &Api, mr: &Mr, visible: bool) {
-        if self.api.same_scope(api) && self.track_visibility(mr_key(mr), visible) {
+        if self.api.same_scope(api) && self.track_visibility(mr_key(mr), visible) && self.active {
             notify(json!({"event":"selection","selected":self.visible_requests.last()}));
         }
     }
@@ -501,6 +541,9 @@ fn snapshot(state: &InboxState) -> Review {
     }
 }
 pub(super) fn publish(state: &InboxState) {
+    if matches!(&*state.borrow(), Ok(Some(i)) if !i.active) {
+        return;
+    }
     notify(json!({"event":"updated","review":snapshot(state)}));
 }
 
@@ -515,6 +558,7 @@ pub(super) fn notify(event: serde_json::Value) {
 enum Action {
     Load,
     Tick,
+    Repository(String),
     Context,
     Arm,
     Attach([u32; 4]),
@@ -559,6 +603,7 @@ struct Request {
     id: u32,
     window: [u32; 4],
     resume: Option<Resume>,
+    checkout: Option<String>,
     #[serde(flatten)]
     command: Action,
 }
@@ -586,6 +631,59 @@ impl Inbox {
 }
 
 impl InboxPane {
+    fn scope_key(&self, key: &PaneId) -> String {
+        let mut name = format!("inbox.scope.{}", key.project);
+        if let Some(id) = &self.workspace.selected {
+            name.push('.');
+            name.push_str(id);
+        }
+        name
+    }
+
+    // Editors hold weak references to their own inbox, including while another
+    // checkout is visible. Reuse it only after revalidating the API identity.
+    fn switch(&mut self, next: Workspace, key: &PaneId) -> Result<(), Error> {
+        self.parked
+            .retain(|id, _| next.entries.iter().any(|r| r.id == *id));
+        let changed = self.workspace.selected != next.selected;
+        if changed {
+            if let Some(id) = &self.workspace.selected
+                && next.entries.iter().any(|r| &r.id == id)
+                && let Ok(Some(inbox)) = &mut *self.state.borrow_mut()
+            {
+                inbox.active = false;
+                inbox.picker = None;
+                inbox.refreshing = None;
+                self.parked.insert(id.clone(), self.state.clone());
+            }
+            self.state = next
+                .selected
+                .as_ref()
+                .and_then(|id| self.parked.remove(id))
+                .unwrap_or_else(|| Rc::new(RefCell::new(Ok(None))));
+        }
+        self.workspace = next;
+        if changed {
+            self.restore_scope(&self.scope_key(key))?;
+        }
+        Ok(())
+    }
+
+    fn branch_remotes(
+        &self,
+        ctx: &Invocation,
+        action: &Action,
+    ) -> Result<Vec<(String, String)>, Error> {
+        if !matches!(action, Action::FromBranch { .. }) {
+            return Ok(Vec::new());
+        }
+        let project = ctx.project().ok_or(Error::Stale)?;
+        match self.workspace.current() {
+            Some(entry) => Ok(entry.info(&project).map_err(Error::Failed)?.remotes),
+            None => project.vcs_remotes(),
+        }
+    }
+
     fn open_creation(
         &self,
         inbox: &Inbox,
@@ -642,6 +740,7 @@ impl InboxPane {
             | Action::Counts(_)
             | Action::Load
             | Action::Context
+            | Action::Repository(_)
             | Action::Release => {
                 unreachable!()
             }
@@ -705,7 +804,13 @@ impl InboxPane {
         let scopes = SCOPES.map(
             |(id, scope)| json!({"id":id,"label":scope_label(scope),"selected":scope==self.scope}),
         );
-        json!({"review":snapshot(&self.state),"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic()})
+        let repositories: Vec<_> = self
+            .workspace
+            .entries
+            .iter()
+            .map(|r| json!({"id":r.id,"label":r.label(),"directory":r.directory(),"path":r.path}))
+            .collect();
+        json!({"review":snapshot(&self.state),"repositories":repositories,"checkout":self.workspace.selected,"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic()})
     }
 }
 
@@ -717,10 +822,11 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         id,
         window,
         resume,
+        checkout,
         command,
     } = serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?;
     let key = PaneId::new(ctx, window)?;
-    let scope_key = format!("inbox.scope.{}", key.project);
+    let mut scope_key = String::new();
 
     if let Action::Arm = command {
         return reply(id, monitor::arm(window).map(|()| serde_json::Value::Null));
@@ -732,15 +838,21 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             window: previous,
             ..key.clone()
         };
-        if old != key
-            && old.state().is_none()
-            && let Some(state) = key.state()
-            && let Ok(Some(inbox)) = &mut *state.borrow_mut()
-        {
-            for selected in detail::bind(&old.session(&inbox.api), &state) {
-                inbox.track_visibility(selected, true);
-            }
-            notify(json!({"event":"selection","selected":inbox.visible_requests.last()}));
+        if old != key && old.state().is_none() {
+            PANES.with_borrow(|panes| {
+                if let Some(pane) = panes.get(&key) {
+                    for state in std::iter::once(&pane.state).chain(pane.parked.values()) {
+                        if let Ok(Some(inbox)) = &mut *state.borrow_mut() {
+                            for selected in detail::bind(&old.session(&inbox.api), state) {
+                                inbox.track_visibility(selected, true);
+                            }
+                            if inbox.active {
+                                notify(json!({"event":"selection","selected":inbox.visible_requests.last()}));
+                            }
+                        }
+                    }
+                }
+            });
         }
         return reply(id, Ok(serde_json::Value::Null));
     }
@@ -770,36 +882,73 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         }
         let pane = panes.entry(key.clone()).or_insert_with(|| InboxPane {
             scope: Filter::Mine,
+            workspace: Workspace::default(),
+            parked: HashMap::new(),
             state: Rc::new(RefCell::new(Ok(None))),
         });
-        let refresh = matches!(command, Action::Load | Action::Context)
+        let switching = matches!(command, Action::Repository(_));
+        let refresh = switching
+            || matches!(command, Action::Load | Action::Context)
             || (cold && matches!(command, Action::Tick))
             || matches!(&command,Action::Button(s) if s=="refresh");
         let login =
             matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
-        let remotes = if matches!(command, Action::FromBranch { .. }) {
-            ctx.project().ok_or(Error::Stale)?.vcs_remotes()?
-        } else {
-            Vec::new()
-        };
         if cold || refresh || login {
+            if login && let Err(error) = crate::auth::login() {
+                *pane.state.borrow_mut() = Err(error);
+                return Ok(pane.response());
+            }
+            let workspace = Workspace::discover(ctx);
+            let project = match workspace {
+                Ok(mut workspace) => {
+                    if cold
+                        && !refresh
+                        && !login
+                        && let Some(id) = &checkout
+                    {
+                        workspace.select(id).map_err(Error::Failed)?;
+                    } else if let Action::Repository(id) = &command {
+                        if !id.is_empty() {
+                            workspace.select(id).map_err(Error::Failed)?;
+                        }
+                    } else if let Some(id) = checkout.as_ref().or(pane.workspace.selected.as_ref())
+                        && workspace.entries.iter().any(|r| &r.id == id)
+                    {
+                        workspace.select(id).map_err(Error::Failed)?;
+                    }
+                    if pane.workspace.selected != workspace.selected {
+                        owner.cancel(&[Lane::Monitor, Lane::Picker, Lane::List]);
+                        if let Ok(Some(inbox)) = &*pane.state.borrow() {
+                            for ticket in inbox.tickets().into_iter().flatten() {
+                                owner.cancel(&[Lane::Background(ticket)]);
+                            }
+                        }
+                        monitor::display(None);
+                    }
+                    pane.switch(workspace, &key)?;
+                    pane.workspace.project(ctx)
+                }
+                Err(error) => Err(error),
+            };
+            scope_key = pane.scope_key(&key);
             if cold || matches!(command, Action::Load) {
                 pane.restore_scope(&scope_key)?;
             }
-            let project = if login {
-                crate::auth::login().and_then(|()| Api::project(ctx))
-            } else {
-                Api::project(ctx)
-            };
+            let remotes = pane.branch_remotes(ctx, &command)?;
             navigation = Some(navigation::Plan::Refresh(Box::new(navigation::Restore {
                 project,
                 resume,
-                context_changed: matches!(command, Action::Context),
+                context_changed: switching || matches!(command, Action::Context),
                 intent: (!refresh && !login).then_some(command),
                 remotes,
             })));
             return Ok(serde_json::Value::Null);
         }
+        if checkout != pane.workspace.selected {
+            return Err(Error::Stale);
+        }
+        scope_key = pane.scope_key(&key);
+        let remotes = pane.branch_remotes(ctx, &command)?;
         if navigation::Plan::handles(&command) {
             navigation = Some(navigation::Plan::Action(command));
             return Ok(serde_json::Value::Null);

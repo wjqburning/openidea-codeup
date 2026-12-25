@@ -1798,6 +1798,65 @@ async function embeddedReview() {
   await p.close();
 }
 
+async function inboxRepositories() {
+  const p = await browser.newPage({viewport:{width:420,height:384},deviceScaleFactor:2});
+  p.setDefaultTimeout(4000);
+  p.on("pageerror", error => errors.push(error.stack));
+  await p.addInitScript(() => {
+    const repositories = ["cart","orders"].map(id=>({id,label:"shop/"+id,path:"sample/shop/"+id,directory:id}));
+    let checkout = "cart";
+    window.attached = [];
+    window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
+      const {id,action,key} = JSON.parse(text);
+      if (action === "attach") {
+        window.attached.push(checkout);
+        return receive(JSON.stringify({id,data:null}));
+      }
+      if (action === "repository") checkout = key || "cart";
+      const states = ["已开启","已合并","已关闭","全部"].map((label,i)=>({
+        id:"openidea.choice."+(i===0?"on.":"off.")+i,label,count:[2,10,1,13][i],selected:!i,enabled:true
+      }));
+      const rows = ["Fix receipt totals","Update checkout summary"].map((label,i)=>({
+        key:"mr:7:"+i,label:"!"+(41+i)+" "+label,detail:"Alex · "+checkout
+      }));
+      const toolbar = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"]]
+        .map(([id,label,icon])=>({id,label,icon,enabled:true}));
+      const scopes = [{id:"mine",label:"我发起的",selected:true}];
+      receive(JSON.stringify({id,data:{scopes,locale:"zh-CN",repositories,checkout,
+        review:{states,toolbar,rows,listId:checkout==="cart"?1:2,resume:{tag:checkout,query:{}}}}}));
+    }};
+  });
+  await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
+  const selector = p.locator("#repository");
+  const focus = checkout=>p.evaluate(checkout=>receive(JSON.stringify({event:"editorRepository",checkout})),checkout);
+  await p.waitForSelector("#repository");
+  await selector.click();
+  const input = p.locator("#options input[type=search]");
+  assert.equal(await input.getAttribute("placeholder"),"搜索代码库");
+  await p.screenshot({path:"target/codeup-repositories.png"});
+  await p.evaluate(()=>receive(JSON.stringify({event:"restore",window:[1,2,3,4],checkout:"orders"})));
+  assert.deepEqual(await p.evaluate(()=>window.attached),[]);
+  await input.fill("orders");
+  await input.press("Enter");
+  await p.waitForSelector("#repository:has-text('orders')");
+  assert.deepEqual(await p.evaluate(()=>window.attached),["orders"]);
+  await focus("cart");
+  await p.waitForTimeout(240);
+  assert.equal(await selector.textContent(),"orders");
+  await selector.click();
+  await p.locator("#options").getByText("跟随当前文件").click();
+  await p.waitForSelector("#repository:has-text('cart')");
+  await focus("orders");
+  await p.waitForSelector("#repository:has-text('orders')");
+  for (const width of [240,320,420,580,920]) {
+    await p.setViewportSize({width,height:384});
+    assert(await p.evaluate(()=>document.body.scrollWidth<=innerWidth && (
+      document.getElementById("selectors").getBoundingClientRect().right <= document.getElementById("tools").getBoundingClientRect().left + 1 ||
+      (innerWidth < 260 && document.getElementById("selectors").getBoundingClientRect().bottom <= document.getElementById("tools").getBoundingClientRect().top))));
+  }
+  await p.close();
+}
+
 async function inboxNavigation() {
   const p = await browser.newPage({viewport:{width:700,height:640}});
   p.setDefaultTimeout(4000);
@@ -2520,6 +2579,7 @@ async function inbox() {
 }
 
 try {
+  await inboxRepositories();
   await inbox();
   await inboxNavigation();
   await inboxStatusCache();

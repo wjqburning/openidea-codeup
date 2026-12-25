@@ -784,6 +784,7 @@ function prepareLayout() {
 async function start() {
   const tab = await initTab(onTabEvent);
   inboxWindow = tab.window;
+  inboxCheckout = tab.checkout;
   $("local-compare").onclick = () => run(() => ask("localCompare"));
   tabVisible = tab.visible;
   restoreSession = recoverRequest;

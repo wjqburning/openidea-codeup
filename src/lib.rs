@@ -20,6 +20,7 @@ mod sample;
 mod tests;
 mod tree;
 mod view;
+mod workspace;
 
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
@@ -34,6 +35,7 @@ impl Plugin for Codeup {
                 EventKind::SettingsChanged,
                 EventKind::VcsChanged,
                 EventKind::ProjectClosed,
+                EventKind::EditorFocused,
             ] {
                 if let Err(e) = host::subscribe(kind) {
                     host::log(openidea_plugin::LogLevel::Warn, &e.to_string())

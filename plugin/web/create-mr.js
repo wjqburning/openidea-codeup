@@ -635,12 +635,13 @@ async function start() {
     dialog.showModal();
   };
   dialog.onclose = () => { if (dialog.returnValue === "discard") void closeForm(true); };
-  const { source } = await initTab();
+  const { source, currentBranch, repository } = await initTab();
   document.title = t("heading");
   $("back").title = t("back");
   $("back").setAttribute("aria-label", t("back"));
   $("retry-check").addEventListener("click", () => void checkConflicts());
   for (const element of document.querySelectorAll("[data-text]")) element.textContent = t(element.dataset.text);
+  if (repository) document.querySelector("h1").textContent += " · " + repository;
   $("title").placeholder = t("titleHint");
   $("description").placeholder = t("descriptionHint");
   prepareDescription();
@@ -670,7 +671,12 @@ async function start() {
   $("fields").inert = false;
   if (!restored) {
     if (source) setBranch("source", source);
-    void loadBranches(1, "").then(({ rows }) => {
+    void loadBranches(1, "").then(async ({ rows }) => {
+      if (!source && currentBranch && !branches.source) {
+        const match = rows.find(row => row.name === currentBranch) ||
+          (await loadBranches(1, currentBranch)).rows.find(row => row.name === currentBranch);
+        if (match && !branches.source && !selectingBranch && !locked) setBranch("source", match);
+      }
       const defaultBranch = rows.find(row => row.defaultBranch && row.name !== branches.source?.name);
       if (defaultBranch && !branches.target) setBranch("target", defaultBranch);
     }).catch(error => info(error.message, true));

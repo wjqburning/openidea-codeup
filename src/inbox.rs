@@ -48,7 +48,10 @@ fn status_key(api: &Api, scope: Filter) -> Option<String> {
         Filter::All => "all",
         Filter::Pending => return None,
     };
-    let identity = serde_json::json!([api.org, api.uid, api.repo]);
+    let identity = match api.checkout_id() {
+        Some(id) => serde_json::json!([api.org, api.uid, api.repo, id]),
+        None => serde_json::json!([api.org, api.uid, api.repo]),
+    };
     Some(format!("inbox.status.v1.{list}.{identity}"))
 }
 

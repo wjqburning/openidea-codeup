@@ -243,6 +243,8 @@ async fn refresh(
                 && i.api.same_scope(&api)
             {
                 i.api = api.clone();
+                i.active = true;
+                pane.scope = i.list.query.scope;
                 i.schedule_revalidation();
                 return Ok(true);
             }
@@ -281,6 +283,7 @@ async fn refresh(
             && let Ok(Some(i)) = &mut *slot
         {
             i.api = api;
+            i.active = true;
             match result {
                 Ok(list) => i.replace_query(list),
                 Err(error) => i.error = Some(error),

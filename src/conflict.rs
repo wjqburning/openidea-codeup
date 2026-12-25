@@ -12,7 +12,19 @@ use openidea_plugin::{
 pub(crate) use resolve::resolve;
 
 fn git(project: &Project, args: &[&str], input: Option<&str>) -> ResultOf<ProcessOutput> {
+    git_in(project, None, args, input)
+}
+
+fn git_in(
+    project: &Project,
+    root: Option<&str>,
+    args: &[&str],
+    input: Option<&str>,
+) -> ResultOf<ProcessOutput> {
     let mut cmd = Command::new("git").args(["--no-lazy-fetch", "--no-replace-objects"]);
+    if let Some(root) = root {
+        cmd = cmd.args(["-C", root]);
+    }
     if matches!(args[0], "switch" | "merge") {
         cmd = cmd.args(["-c", "rerere.enabled=false"]);
     } else {
@@ -34,9 +46,9 @@ fn git(project: &Project, args: &[&str], input: Option<&str>) -> ResultOf<Proces
         })
 }
 
-fn missing<'a>(project: &Project, tips: &[&'a str]) -> ResultOf<Vec<&'a str>> {
+fn missing<'a>(project: &Project, root: Option<&str>, tips: &[&'a str]) -> ResultOf<Vec<&'a str>> {
     let input = format!("{}\n", tips.join("\n"));
-    let output = git(project, &["cat-file", "--batch-check"], Some(&input))?;
+    let output = git_in(project, root, &["cat-file", "--batch-check"], Some(&input))?;
     let mut lines = output.stdout.lines();
     let mut missing = Vec::new();
     if output.status == Some(0) {
@@ -62,7 +74,10 @@ fn missing<'a>(project: &Project, tips: &[&'a str]) -> ResultOf<Vec<&'a str>> {
 }
 
 fn matching_remote(project: &Project, api: &Api) -> ResultOf<String> {
-    let mut remotes = project.vcs_remotes().map_err(|e| e.to_string())?;
+    let mut remotes = match &api.checkout {
+        Some(entry) => entry.info(project)?.remotes,
+        None => project.vcs_remotes().map_err(|e| e.to_string())?,
+    };
     remotes.retain(|(_, url)| remote_path(url).is_some());
     let mismatch = || {
         tr(
@@ -81,7 +96,12 @@ fn matching_remote(project: &Project, api: &Api) -> ResultOf<String> {
         .min_by_key(|(name, _)| name != "origin")
         .ok_or_else(mismatch)?;
     // The IDE's VCS root may differ from the process working directory.
-    let url = git(project, &["remote", "get-url", "--", name], None)?;
+    let url = git_in(
+        project,
+        api.checkout.as_ref().map(|r| r.root.as_str()),
+        &["remote", "get-url", "--", name],
+        None,
+    )?;
     if url.status != Some(0) || remote_path(url.stdout.trim_end()) != Some(&path) {
         return Err(mismatch());
     }
@@ -89,7 +109,7 @@ fn matching_remote(project: &Project, api: &Api) -> ResultOf<String> {
     Ok(name.clone())
 }
 
-fn fetch(project: &Project, name: &str, missing: &[&str]) -> ResultOf<()> {
+fn fetch(project: &Project, root: Option<&str>, name: &str, missing: &[&str]) -> ResultOf<()> {
     // Explicit object IDs and an empty refmap prevent configured tracking updates.
     let mut args = vec![
         "fetch",
@@ -104,7 +124,7 @@ fn fetch(project: &Project, name: &str, missing: &[&str]) -> ResultOf<()> {
         name,
     ];
     args.extend_from_slice(missing);
-    let result = git(project, &args, None)?;
+    let result = git_in(project, root, &args, None)?;
     if result.status != Some(0) {
         // Transport diagnostics may include credentials.
         return Err(tr(
@@ -117,11 +137,19 @@ fn fetch(project: &Project, name: &str, missing: &[&str]) -> ResultOf<()> {
 }
 
 pub(crate) fn check(project: &Project, api: &Api, target: &str, source: &str) -> ResultOf<bool> {
-    compare(project, || matching_remote(project, api), target, source)
+    let info = api.checkout.as_ref().map(|r| r.info(project)).transpose()?;
+    compare(
+        project,
+        info.as_ref().map(|r| r.root.as_str()),
+        || matching_remote(project, api),
+        target,
+        source,
+    )
 }
 
 fn compare(
     project: &Project,
+    root: Option<&str>,
     remote: impl FnOnce() -> ResultOf<String>,
     target: &str,
     source: &str,
@@ -132,10 +160,10 @@ fn compare(
     } else {
         &pair[..]
     };
-    let absent = missing(project, tips)?;
+    let absent = missing(project, root, tips)?;
     if !absent.is_empty() {
-        fetch(project, &remote()?, &absent)?;
-        if !missing(project, tips)?.is_empty() {
+        fetch(project, root, &remote()?, &absent)?;
+        if !missing(project, root, tips)?.is_empty() {
             return Err(tr(
                 "Commits still missing after fetch.",
                 "补取后仍缺少提交，请刷新分支。",
@@ -145,8 +173,9 @@ fn compare(
     }
     // Apple Git 2.54 can crash with --quiet on a conflicted merge. Require
     // the result tree ID as well as the exit code before reporting a verdict.
-    let result = git(
+    let result = git_in(
         project,
+        root,
         &[
             "merge-tree",
             "--write-tree",

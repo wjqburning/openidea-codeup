@@ -5,6 +5,7 @@ use openidea_plugin::views::{TabBadge, ViewEvent, Views};
 use serde_json::{Value, json};
 
 mod diff_review;
+mod workspace;
 
 #[test]
 fn file_status_uses_the_same_wire_names_in_overview_and_review() {
@@ -2360,7 +2361,8 @@ fn ide_events_require_consent_and_plain_branch_menu_checks_the_root() {
         [
             EventKind::SettingsChanged,
             EventKind::VcsChanged,
-            EventKind::ProjectClosed
+            EventKind::ProjectClosed,
+            EventKind::EditorFocused
         ]
         .into()
     );

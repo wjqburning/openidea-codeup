@@ -551,6 +551,7 @@ pub struct RequestPage {
 
 #[derive(Clone)]
 pub struct Api {
+    pub checkout: Option<crate::workspace::Checkout>,
     pub org: String,
     pub repo: u64,
     pub uid: String,
@@ -564,6 +565,7 @@ pub(crate) enum Project {
     #[cfg(feature = "preview")]
     Sample,
     Connected {
+        checkout: Option<crate::workspace::Checkout>,
         org: Option<String>,
         repo: String,
     },
@@ -577,6 +579,7 @@ impl Api {
         Ok(Self {
             org: user.last.ok_or("Missing sample organization")?,
             repo: 7,
+            checkout: None,
             uid: user.id,
             connection,
         })
@@ -599,38 +602,9 @@ impl Api {
         immediate(Self::resolve(&Read::Inline, Self::project(ctx)?))
     }
 
+    #[cfg(test)]
     pub(crate) fn project(ctx: &openidea_plugin::Invocation<'_>) -> ResultOf<Option<Project>> {
-        #[cfg(feature = "preview")]
-        if !cfg!(test) {
-            return Ok(Some(Project::Sample));
-        }
-        let configured = |key| {
-            host::setting_string(key)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
-        let mut repo = configured("repository");
-        let mut org = configured("organization");
-        if repo.is_none()
-            && let Some(project) = ctx.project()
-        {
-            let mut remotes = project.vcs_remotes().map_err(|e| e.to_string())?;
-            remotes.sort_by_key(|(name, _)| name != "origin");
-            repo = remotes
-                .iter()
-                .find_map(|(_, url)| remote_path(url).map(str::to_owned));
-        }
-        let Some(repo) = repo else {
-            return Ok(None);
-        };
-        if org.is_none()
-            && let Some((s, _)) = repo.split_once('/')
-            && s.len() == 24
-            && s.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            org = Some(s.to_owned());
-        }
-        Ok(Some(Project::Connected { org, repo }))
+        crate::workspace::Workspace::discover(ctx)?.project(ctx)
     }
 
     pub(crate) async fn resolve(io: &Read, project: Option<Project>) -> ResultOf<Option<Self>> {
@@ -638,14 +612,27 @@ impl Api {
             None => Ok(None),
             #[cfg(feature = "preview")]
             Some(Project::Sample) => Self::sample().map(Some),
-            Some(Project::Connected { org, repo }) => {
-                Self::read_connection(io, org, &repo).await.map(Some)
+            Some(Project::Connected {
+                org,
+                repo,
+                checkout,
+            }) => {
+                let mut api = Self::read_connection(io, org, &repo).await?;
+                api.checkout = checkout;
+                Ok(Some(api))
             }
         }
     }
 
+    pub(crate) fn checkout_id(&self) -> Option<&str> {
+        self.checkout.as_ref().map(|r| r.id.as_str())
+    }
+
     pub fn same_scope(&self, other: &Self) -> bool {
-        self.repo == other.repo && self.org == other.org && self.uid == other.uid
+        self.repo == other.repo
+            && self.org == other.org
+            && self.uid == other.uid
+            && self.checkout == other.checkout
     }
 
     #[cfg(test)]
@@ -694,6 +681,7 @@ impl Api {
         Ok(Self {
             org,
             repo,
+            checkout: None,
             uid: user.id,
             connection,
         })

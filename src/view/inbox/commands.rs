@@ -1,13 +1,35 @@
 //! Host entry points. A URL click and a search keystroke never wait on Codeup.
 use super::*;
-use crate::api::{Project, is_full_sha, remote_path, request_link, request_number};
+use crate::api::{Project, is_full_sha, request_link, request_number};
 use openidea_plugin::{FileKind, RepositoryInfo, RevisionComparison, search::*};
 
-fn configured(ctx: &Invocation) -> Option<String> {
-    match Api::project(ctx).ok()?? {
-        Project::Connected { repo, .. } => Some(repo),
-        #[cfg(feature = "preview")]
-        Project::Sample => None,
+fn configured(ctx: &Invocation, requested: Option<&str>) -> Option<(String, Option<String>)> {
+    let mut workspace = Workspace::discover(ctx).ok()?;
+    if !workspace.entries.is_empty() {
+        let project = PaneId::new(ctx, [0; 4]).ok()?.project;
+        let active = PANES.with_borrow(|panes| {
+            let mut matching = panes.iter().filter(|(k, _)| k.project == project);
+            let (_, pane) = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            pane.workspace.selected.clone()
+        });
+        if let Some(id) = active {
+            workspace.select(&id).ok()?;
+        }
+        if let Some(repo) = requested
+            && workspace.current()?.path != repo
+        {
+            let entry = workspace.entries.iter().find(|r| r.path == repo)?;
+            workspace.selected = Some(entry.id.clone());
+        }
+    }
+    match workspace.project(ctx).ok()?? {
+        Project::Connected { repo, .. } if requested.is_none_or(|id| id == repo) => {
+            Some((repo, workspace.selected))
+        }
+        _ => None,
     }
 }
 
@@ -67,24 +89,27 @@ pub(super) fn created(mr: &Mr) {
 pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
     match id {
         "open-link" => {
-            let Some(url) = configured(ctx).and_then(|repo| link(&repo, arg?)) else {
+            let Some((url, checkout)) = arg.and_then(request_url).and_then(|(path, url)| {
+                let (_, checkout) = configured(ctx, Some(path))?;
+                Some((url, checkout))
+            }) else {
                 return Ok(Some("unhandled".into()));
             };
-            send("search", json!(url))?;
+            send_to("search", json!(url), checkout.as_deref())?;
         }
         "open-result" => {
             let (repo, reference): (String, String) =
                 serde_json::from_str(arg.ok_or(Error::Stale)?).map_err(|_| Error::Stale)?;
-            if configured(ctx).as_deref() != Some(&repo)
-                || !(reference
-                    .strip_prefix('!')
-                    .and_then(request_number)
-                    .is_some()
-                    || link(&repo, &reference).is_some())
+            let (_, checkout) = configured(ctx, Some(&repo)).ok_or(Error::Stale)?;
+            if !(reference
+                .strip_prefix('!')
+                .and_then(request_number)
+                .is_some()
+                || link(&repo, &reference).is_some())
             {
                 return Err(Error::Stale);
             }
-            send("search", json!(reference))?;
+            send_to("search", json!(reference), checkout.as_deref())?;
         }
         "web-request" => {
             let (_, url) = arg.and_then(request_url).ok_or(Error::Stale)?;
@@ -105,14 +130,9 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
 }
 
 fn remote(info: &RepositoryInfo) -> Result<&str, Error> {
-    info.remotes
-        .iter()
-        .filter_map(|(name, url)| Some((name != "origin", remote_path(url)?)))
-        .min_by_key(|(other, _)| *other)
-        .map(|(_, path)| path)
-        .ok_or_else(|| {
-            Error::Failed(tr("No Codeup remote for this repository", "该仓库没有云效远端").into())
-        })
+    crate::workspace::remote(&info.remotes).ok_or_else(|| {
+        Error::Failed(tr("No Codeup remote for this repository", "该仓库没有云效远端").into())
+    })
 }
 
 fn git_url(ctx: &Invocation, file: bool) -> Result<String, Error> {
@@ -169,12 +189,15 @@ fn git_url(ctx: &Invocation, file: bool) -> Result<String, Error> {
     }
 }
 
-pub(crate) fn compare(mr: &Mr, pair: &crate::model::Pair) -> ResultOf<()> {
+pub(crate) fn compare(api: &Api, mr: &Mr, pair: &crate::model::Pair) -> ResultOf<()> {
     let project = host::invoking_project().ok_or_else(crate::actions::stale)?;
-    let info = project
-        .vcs_repository_at(".")
-        .map_err(|e| e.to_string())?
-        .ok_or_else(crate::actions::stale)?;
+    let info = match &api.checkout {
+        Some(entry) => entry.info(&project)?,
+        None => project
+            .vcs_repository_at(".")
+            .map_err(|e| e.to_string())?
+            .ok_or_else(crate::actions::stale)?,
+    };
     if link(remote(&info).map_err(|e| e.to_string())?, mr.url()?).is_none() {
         return Err(tr(
             "The current checkout does not match this request.",
@@ -204,7 +227,7 @@ impl SearchProvider for crate::Codeup {
         if category != "requests" || limit == 0 {
             return Ok(page);
         }
-        let Some(repo) = configured(ctx) else {
+        let Some((repo, _)) = configured(ctx, None) else {
             return Ok(page);
         };
         let project = PaneId::new(ctx, [0; 4])?.project;
@@ -308,7 +331,7 @@ fn creation_shortcuts_and_local_comparison_validate_the_request_destination() {
     let before = host.requests().len();
     created(&mr);
     assert!(host.notifications_with_actions().is_empty());
-    assert!(compare(&mr, &pair).is_err());
+    assert!(compare(&api, &mr, &pair).is_err());
     mr.detail_url = format!(
         "https://codeup.aliyun.com/sample/cart/change/{}",
         mr.local_id
@@ -334,7 +357,7 @@ fn creation_shortcuts_and_local_comparison_validate_the_request_destination() {
         )
         .is_err()
     );
-    compare(&mr, &pair).unwrap();
+    compare(&api, &mr, &pair).unwrap();
     let comparisons = host.revision_comparisons();
     assert_eq!(comparisons.len(), 1);
     assert_eq!(comparisons[0].left, pair.left.commit_id);

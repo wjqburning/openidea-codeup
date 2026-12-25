@@ -19,7 +19,7 @@ const button = (label, onClick, className) => {
 };
 
 let sequence = 0;
-let restoreSession, inboxWindow;
+let restoreSession, inboxWindow, inboxCheckout;
 const pending = new Map();
 function request(action, payload, extraWaitMs = 0) {
   const id = ++sequence;
@@ -31,7 +31,7 @@ function request(action, payload, extraWaitMs = 0) {
       else if (error) reject(new Error(error));
       else resolve(data);
     });
-    openidea.postMessage(JSON.stringify({ window: inboxWindow, ...payload, id, action }));
+    openidea.postMessage(JSON.stringify({ window: inboxWindow, checkout: inboxCheckout, ...payload, id, action }));
   }).finally(() => {
     clearTimeout(timeout);
     pending.delete(id);

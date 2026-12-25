@@ -203,6 +203,13 @@ pub(crate) fn resolve(api: &Api, mr: &Mr, pair: &Pair) -> ResultOf<bool> {
         )
         .to_owned()
     })?;
+    if api.checkout.is_some() {
+        return Err(tr(
+            "Open this repository on its own to resolve conflicts.",
+            "请单独打开对应的 Git 仓库后解决冲突。",
+        )
+        .into());
+    }
     for name in [&mr.source_branch, &mr.target_branch] {
         if name.starts_with('-') || name.chars().any(char::is_control) {
             return Err(stale());
@@ -258,7 +265,13 @@ pub(crate) fn resolve(api: &Api, mr: &Mr, pair: &Pair) -> ResultOf<bool> {
     if target_tip(&project, &remote, mr, pair)? != target {
         return Err(stale());
     }
-    if !super::compare(&project, || Ok(remote), &pair.right.commit_id, &target)? {
+    if !super::compare(
+        &project,
+        None,
+        || Ok(remote),
+        &pair.right.commit_id,
+        &target,
+    )? {
         return Err(tr(
             "Git found no conflicts. Refresh the request.",
             "本地 Git 未检测到冲突，请刷新合并请求。",

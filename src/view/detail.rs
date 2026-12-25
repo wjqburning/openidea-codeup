@@ -73,7 +73,15 @@ fn valid_check_link(url: &str) -> bool {
         && !url.chars().any(char::is_control)
 }
 
-fn tab_title(mr: &Mr) -> String {
+fn tab_title(api: &Api, mr: &Mr) -> String {
+    let title = request_title(mr);
+    match &api.checkout {
+        Some(entry) => format!("{} · {title}", entry.directory()),
+        None => title,
+    }
+}
+
+fn request_title(mr: &Mr) -> String {
     format!(
         "!{} · {}",
         mr.local_id,
@@ -130,12 +138,12 @@ pub(super) fn open(
             })
         })
         .unwrap_or_else(|| (tab_key(session, mr.target_project_id, mr.local_id), window));
-    let title = tab_title(&mr);
+    let title = tab_title(api, &mr);
     let diff_session = getrandom::u64().map_err(|e| e.to_string())?;
     let mut tab = WebTab::new(TAB, &key, &title);
     tab.placement = placement;
     tab.params =
-        Some(json!({"locale":host::locale(),"sample":api.demo(),"window":window}).to_string());
+        Some(json!({"locale":host::locale(),"sample":api.demo(),"window":window,"checkout":api.checkout_id()}).to_string());
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
     let reconnect = EDITORS.with(|tabs| {
         let mut tabs = tabs.borrow_mut();
@@ -165,6 +173,7 @@ pub(super) fn open(
 struct Request {
     id: u32,
     window: Option<[u32; 4]>,
+    checkout: Option<String>,
     #[serde(default)]
     visible: bool,
     revision: u32,
@@ -267,6 +276,7 @@ fn failed_refresh_keeps_actions_for_the_visible_revision() {
     let load = |revision| Request {
         id: 1,
         window: None,
+        checkout: None,
         visible: true,
         revision,
         action: Action::Load,
@@ -397,7 +407,7 @@ impl Editor {
         }
         if matches!(request.action, Action::Load) {
             let review = loaded.ok_or_else(crate::actions::stale)?;
-            let title = tab_title(&review.mr);
+            let title = tab_title(&self.api, &review.mr);
             if title != self.tab_title {
                 let patch = WebTabPatch {
                     title: Some(title.clone()),
@@ -437,7 +447,7 @@ impl Editor {
         match request.action {
             Action::Load => {}
             Action::LocalCompare if !matches!(r.mode, Mode::Commit(..)) => {
-                inbox::commands::compare(&r.mr, &r.pair)?;
+                inbox::commands::compare(&self.api, &r.mr, &r.pair)?;
                 return Ok(Value::Null);
             }
             Action::Review {
@@ -774,14 +784,18 @@ async fn restore(
         let mut e = editor.borrow_mut();
         e.revision = req.revision;
         e.visible = req.visible;
-        if let Some(state) = pane.state() {
+        if let Some(state) = pane.state_for(&e.api) {
             e.list = Rc::downgrade(&state);
             if e.visible {
                 e.set_visible(true);
             }
         } else {
             // A tab can wake before the inbox. Let the owning WebView supply its filters.
-            inbox::notify(json!({"event":"restore","window":window}));
+            let mut event = json!({"event":"restore","window":window});
+            if let Some(id) = e.api.checkout_id() {
+                event["checkout"] = json!(id);
+            }
+            inbox::notify(event);
         }
     }
     EDITORS.with_borrow_mut(|tabs| tabs.insert(key.to_owned(), Some(editor.clone())));
@@ -870,7 +884,11 @@ pub(crate) fn handle(
                     })
                     .and_then(|window| {
                         let pane = inbox::PaneId::new(ctx, window).map_err(|e| e.to_string())?;
-                        Ok(Some((pane, Api::project(ctx)?)))
+                        let mut workspace = crate::workspace::Workspace::discover(ctx)?;
+                        if let Some(id) = &req.checkout {
+                            workspace.select(id)?;
+                        }
+                        Ok(Some((pane, workspace.project(ctx)?)))
                     })
             } else {
                 Ok(None)

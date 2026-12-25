@@ -12,7 +12,12 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   padding-inline: 8px;
 }
 #scope, #tools button, #requests button { background: transparent; border: 0; }
-#scope { grid-area: scope; justify-self: start; max-width: 100%; min-width: 0; min-height: var(--small-control); padding-inline: 6px; gap: 4px; font-weight: 600; }
+#selectors { grid-area: scope; display: flex; align-items: center; min-width: 0; gap: 2px; }
+#repository { min-width: 0; padding-inline: 5px; gap: 4px; max-width: 52%; border: 0; background: transparent; }
+.repository-mode { padding: 7px 12px; border-top: 1px solid var(--border); }
+#repository svg { flex: none; color: var(--muted); }
+#selectors:has(#repository:not([hidden])) #scope { flex-shrink: 0; max-width: 55%; }
+#scope { max-width: 100%; min-width: 0; min-height: var(--small-control); padding-inline: 6px; gap: 4px; font-weight: 600; }
 #scope svg { flex: none; color: var(--muted); }
 #tools {
   grid-area: tools;
@@ -54,7 +59,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
     grid-template-areas: "scope" "tools" "states";
     grid-template-columns: minmax(0, 1fr);
   }
-  #scope {
+  #selectors {
     max-width: calc(100% - var(--openidea-corner-inset-width, 0px) + 8px);
     min-height: max(var(--openidea-corner-inset-height, 0px), var(--small-control) + 10px);
   }
@@ -97,7 +102,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 #options .label-dot { margin: 0; }
 #options .popup-actions .text-action { display: inline-flex; align-items: center; }
 #options .popup-actions .text-action svg { width: 12px; height: 12px; }
-#scope:hover, #tools button:enabled:hover, #scope[aria-expanded=true], #tools button[aria-expanded=true],
+#repository:hover, #repository[aria-expanded=true], #scope:hover, #tools button:enabled:hover, #scope[aria-expanded=true], #tools button[aria-expanded=true],
 #requests button:enabled:hover { background: var(--toolbar-hover); }
 #requests button[aria-pressed=true] { background: var(--selection); }
 body[aria-busy=true] { cursor: progress; }

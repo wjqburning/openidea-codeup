@@ -14,12 +14,15 @@ const strings = {
   beside: ["Open to the right", "在右侧打开"],
   permissions: ["Plugin permissions", "插件权限"],
   onlyMatches: ["Show only matches", "只看匹配项"],
+  repositories: ["Search repositories", "搜索代码库"],
+  follow: ["Follow active file", "跟随当前文件"],
   searchHint: ["Title, MR link, !number or id:business-id", "输入标题、MR 链接、!编号或 id:业务ID"],
 };
 // Each mounted inbox gets its own editor keys, including duplicate project windows.
 const windowKey = Array.from(crypto.getRandomValues(new Uint32Array(4)));
-let resume;
-const send = (action, key, wait) => request(action, { key, window: windowKey, resume }, wait);
+let resume, checkout, focusedCheckout, focusTimer;
+let repositories = [], follow = true;
+const send = (action, key, wait) => request(action, { key, window: windowKey, resume, checkout }, wait);
 window.addEventListener("pagehide", event => {
   if (!event.persisted) openidea.postMessage(JSON.stringify({ id: 0, action: "release", window: windowKey }));
 });
@@ -31,17 +34,25 @@ const commands = [];
 const restoredWindows = new Map();
 function attachRestored() {
   if (!ready || !resume) return;
-  for (const previous of restoredWindows.values()) {
+  for (const [key, {window: previous, checkout: target}] of restoredWindows) {
+    if (target && target !== checkout) continue;
+    restoredWindows.delete(key);
     void send("attach", previous).catch(error => console.warn("Codeup tab attachment", error.message));
   }
-  restoredWindows.clear();
 }
 function drainCommands() {
   if (!ready || document.body.hasAttribute("aria-busy") || !commands.length) return;
-  const { action, key } = commands.shift();
-  void act(action, key);
+  const command = commands.shift();
+  if (command.checkout && command.checkout !== checkout) {
+    void act("repository", command.checkout, command);
+  } else void act(command.action, command.key);
 }
 listenForReplies(message => {
+  if (message.event === "editorRepository") {
+    focusedCheckout = message.checkout;
+    clearTimeout(focusTimer);
+    focusTimer = setTimeout(followEditor, 150);
+  }
   if (message.event === "contextChanged") scheduleRefresh(600, true);
   if (message.event === "command") {
     commands.push(message);
@@ -52,9 +63,9 @@ listenForReplies(message => {
   }
   if (message.event === "restore") {
     if (message.window.every((n, i) => n === windowKey[i])) {
-      void act("load");
+      if (!ready || !message.checkout || message.checkout === checkout) void act("load");
     } else {
-      restoredWindows.set(message.window.join(), message.window);
+      restoredWindows.set(message.window.join() + "/" + (message.checkout ?? ""), message);
       attachRestored();
     }
   }
@@ -111,7 +122,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") pendingNavigation = undefined;
 });
 
-async function act(action, key) {
+async function act(action, key, afterSwitch) {
   const query = ["scope", "options", "apply", "search"].includes(action) ||
     (action === "button" && (key.startsWith("openidea.choice.") ||
       ["reset", "refresh", "openidea.loadMore", "retry-page"].includes(key)));
@@ -139,9 +150,21 @@ async function act(action, key) {
     if (data.automatic != null) automatic = data.automatic;
     if (wasAutomatic !== automatic || (automatic && action === "load")) armRefresh();
     if (data.scopes) scopes = data.scopes;
+    if (data.repositories) {
+      repositories = data.repositories;
+      if (checkout !== data.checkout) {
+        clearTimeout(checkTimer);
+        ++checkGeneration;
+        previousReviews = null;
+        requestedTicket = undefined;
+      }
+      checkout = data.checkout;
+      renderRepository();
+    }
+    if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume) commands.unshift(afterSwitch);
     $("error").textContent = "";
     render(data.review);
-    if (action === "load" || action === "context" || action === "tick" || refresh || login || action === "scope" && key === "pending") {
+    if (action === "load" || action === "context" || action === "repository" || action === "tick" || refresh || login || action === "scope" && key === "pending") {
       if (!resume) {
         previousReviews = null;
         clearTimeout(checkTimer);
@@ -310,7 +333,7 @@ function render(data) {
   const scope = scopes?.find(s => s.selected)?.id;
   if (currentPosition) positions.set(currentPosition, { id: currentList, top: list.scrollTop });
   const status = data.states?.find(s => s.selected)?.id;
-  currentPosition = scope && status ? scope + "/" + status : undefined;
+  currentPosition = scope && status ? (checkout ?? "") + "/" + scope + "/" + status : undefined;
   const saved = positions.get(currentPosition);
   const sameList = sameQuery && currentScope === scope && currentList === data.listId;
   if (!sameList) finder.clear();
@@ -424,6 +447,80 @@ function render(data) {
   countTicket = data.countTicket;
   scheduleBackground();
 }
+
+function followEditor() {
+  if (!follow || !focusedCheckout || checkout === focusedCheckout ||
+      !repositories.some(r => r.id === focusedCheckout)) return;
+  if (deferListUpdate()) {
+    focusTimer = setTimeout(followEditor, 500);
+    return;
+  }
+  void act("repository", focusedCheckout);
+}
+
+function renderRepository() {
+  const trigger = $("repository");
+  const current = repositories.find(r => r.id === checkout);
+  trigger.hidden = !current || repositories.length < 2;
+  if (trigger.hidden) return;
+  const name = current.label.split("/").pop();
+  const duplicate = repositories.some(r => r.id !== checkout && r.label.split("/").pop() === name);
+  const label = duplicate ? current.directory || current.label : name;
+  trigger.title = current.path + (follow ? " · " + t("follow") : "");
+  trigger.replaceChildren(node("span", "picker-value", label), iconNode("chevron-down"));
+}
+
+openOnArrowDown($("repository"));
+$("repository").onclick = () => {
+  if (document.body.hasAttribute("aria-busy") || !show($("repository"))) return;
+  const input = pickerSearch(popup, t("repositories"));
+  const list = node("div", "choices");
+  popup.append(list);
+  const sync = choiceKeys(input, list);
+  const choose = id => {
+    follow = !id;
+    hide();
+    $("repository").focus({ preventScroll: true });
+    if (follow) {
+      if (focusedCheckout && repositories.some(r => r.id === focusedCheckout)) id = focusedCheckout;
+      else id = "";
+    }
+    if (id !== checkout) void act("repository", id);
+    else renderRepository();
+  };
+  const update = () => {
+    const query = input.value.trim().toLowerCase();
+    list.replaceChildren();
+    const add = (id, label, selected, title) => {
+      const row = choice(label, selected, () => choose(id));
+      row.id = list.id + "-" + list.childElementCount;
+      row.dataset.id = id;
+      row.title = title || label;
+      row.tabIndex = -1;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(selected));
+      list.append(row);
+    };
+
+    for (const r of repositories) {
+      if (!(r.path + " " + r.directory).toLowerCase().includes(query)) continue;
+      const label = r.label.split("/").pop() === r.directory ? r.label : r.label + " · " + r.directory;
+      add(r.id, label, r.id === checkout, r.path);
+    }
+    if (!list.children.length) list.append(node("div", "choice-warning", t("empty")));
+    sync(list.querySelector('[aria-selected="true"]'));
+  };
+  const mode = node("label", "checkbox repository-mode");
+  const toggle = node("input");
+  toggle.type = "checkbox";
+  toggle.checked = follow;
+  toggle.onchange = () => choose(toggle.checked ? "" : checkout);
+  mode.append(toggle, node("span", "", t("follow")));
+  popup.append(mode);
+  searchOnInput(input, update);
+  update();
+  input.focus({ preventScroll: true });
+};
 
 openOnArrowDown($("scope"));
 $("scope").onclick = () => {

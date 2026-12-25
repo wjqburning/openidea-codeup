@@ -59,6 +59,24 @@ arrive. Changing the repository, account, scope or filters clears those counts.
 Cancelling the count leaves the list usable. The overview loads labels and linked work items
 when the information sidebar is visible.
 
+## Multiple repositories in the development build
+
+Open a project with several Git roots mapped in OpenIDEA. Leave **Repository**
+empty. With two or more detected Codeup checkouts, use the repository menu
+beside the review scope to search by directory or Codeup path. Each list shows
+one checkout. A manual choice stays selected until you enable **Follow current
+file** again. Following editor changes requires the optional events permission.
+Use **Refresh** after changing Git mappings.
+
+![Choosing a repository in the inbox with sample data](screenshots/workspace.png)
+
+Switching keeps the current session's filters, selection and loaded pages for
+each checkout. Open requests and drafts stay with their original checkout,
+even when two local folders share a remote. A new form without a draft tries
+the checkout's current branch if it exists on Codeup. Check the source and
+target before submitting. For local conflict resolution, open that repository
+on its own so the IDE can target the correct working tree.
+
 ## IDE shortcuts in the development build
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.

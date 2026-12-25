@@ -811,11 +811,14 @@ mod editor {
         static EDITORS: RefCell<HashMap<String, Editor>> = RefCell::new(HashMap::new());
     }
 
-    pub(crate) fn new_key() -> String {
+    pub(crate) fn new_key(checkout: Option<&str>) -> String {
         NEXT_KEY.with(|next| {
             let id = next.get();
             next.set(id + 1);
-            format!("new-mr-{id}")
+            match checkout {
+                Some(root) => format!("new-mr-{root}-{id}"),
+                None => format!("new-mr-{id}"),
+            }
         })
     }
 
@@ -831,9 +834,18 @@ mod editor {
             .as_ref()
             .map(|b| format!("{key}-{:x}", Sha256::digest(&b.name)));
         let key = branch_key.as_deref().unwrap_or(key);
-        let mut tab = WebTab::new(TAB, key, tr("New merge request", "新建合并请求"));
+        let mut title = tr("New merge request", "新建合并请求").to_owned();
+        let mut current = None;
+        if let Some(entry) = &api.checkout {
+            title.push_str(&format!(" · {}", entry.directory()));
+            if source.is_none() {
+                let project = host::invoking_project().ok_or(Error::Stale)?;
+                current = entry.info(&project).map_err(Error::Failed)?.branch;
+            }
+        }
+        let mut tab = WebTab::new(TAB, key, &title);
         tab.params =
-            Some(json!({"locale":host::locale(),"sample":api.demo(), "source":source}).to_string());
+            Some(json!({"locale":host::locale(),"sample":api.demo(), "source":source, "currentBranch":current, "repository":api.checkout.as_ref().map(|r| r.caption())}).to_string());
         host::open_web_tab(&tab)?;
         EDITORS.with(|editors| {
             editors

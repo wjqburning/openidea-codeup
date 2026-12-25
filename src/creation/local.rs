@@ -34,7 +34,10 @@ pub(super) struct Local {
 
 impl Local {
     pub(super) fn new(api: &Api, branch: Option<&str>) -> Self {
-        let account = json!([api.org, api.uid, api.repo, branch]);
+        let mut account = json!([api.org, api.uid, api.repo, branch]);
+        if let (Some(id), Value::Array(parts)) = (api.checkout_id(), &mut account) {
+            parts.push(json!(id));
+        }
         Self {
             key: format!("creation.{:x}", Sha256::digest(account.to_string())),
             last: None,
