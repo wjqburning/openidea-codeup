@@ -1,4 +1,5 @@
 //! Tool windows own the inbox. Each editor tab owns its comparison and preview.
+pub(crate) mod clone;
 mod comparison;
 mod detail;
 pub(crate) use detail::diff_action;
@@ -170,6 +171,7 @@ impl openidea_plugin::views::Views for Codeup {
         ctx: &openidea_plugin::Invocation,
     ) -> Result<(), openidea_plugin::Error> {
         match view {
+            clone::VIEW => clone::handle(event),
             inbox::VIEW => inbox::handle(event, ctx),
             detail::TAB => detail::handle(event, ctx),
             creation::TAB => creation::handle(event, ctx),

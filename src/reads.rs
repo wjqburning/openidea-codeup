@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Owner {
     Inbox(view::inbox::PaneId),
+    Clone([u32; 4]),
     Tab(&'static str, String),
 }
 
@@ -77,6 +78,7 @@ impl Owner {
             Err(error) => json!({"id":id,"error":error}),
         };
         let sent = match self {
+            Self::Clone(_) => host::post_view_message(view::clone::VIEW, &reply.to_string()),
             Self::Inbox(_) => host::post_view_message(view::inbox::VIEW, &reply.to_string()),
             Self::Tab(tab, key) => view::send_reply(tab, key, id, reply),
         };

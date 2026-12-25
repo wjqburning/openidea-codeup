@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codeup</title>
+  <link rel="stylesheet" href="create-mr.css">
+  <link rel="stylesheet" href="clone.css">
+  <script defer src="expui.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="mr-common.js"></script>
+  <script defer src="list-navigation.js"></script>
+  <script defer src="picker-common.js"></script>
+  <script defer src="clone.js"></script>
+</head>
+<body>
+  <div id="actions" hidden>
+    <select id="org"></select>
+    <label id="find"><i data-ide-icon="search"></i><input id="query" type="search" maxlength="200" autocomplete="off" spellcheck="false"></label>
+    <select id="protocol"><option value="ssh">SSH</option><option value="https">HTTPS</option></select>
+    <button id="refresh" class="icon-button" data-ide-icon="refresh"></button>
+  </div>
+  <div id="notice" role="status"></div>
+  <div id="repos" role="listbox" hidden></div>
+  <div id="footer" hidden>
+    <output id="picked"></output><span id="total" class="muted"></span>
+  </div>
+</body>
+</html>

@@ -1798,6 +1798,72 @@ async function embeddedReview() {
   await p.close();
 }
 
+async function cloneSource() {
+  const p = await browser.newPage({viewport:{width:560,height:320},deviceScaleFactor:2});
+  p.setDefaultTimeout(4000);
+  p.on("pageerror", error => errors.push(error.stack));
+  await p.addInitScript(() => {
+    let signedIn = false;
+    window.picks = [];
+    window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
+      const msg = JSON.parse(text);
+      if (msg.op === "clone-url") return window.picks.push(msg);
+      const {action,id,org,query,page} = msg;
+      const reply = data => window.receive(JSON.stringify({id,data}));
+      if (action === "status") return reply({locale:"zh-CN",signedIn});
+      if (action === "login") { signedIn = true; return reply(null); }
+      if (action === "organizations") return reply([{id:"shop",name:"示例团队"},{id:"tools",name:"开发工具"}]);
+      if (action !== "repositories") return;
+      const row = name => ({path:org+"/"+name,ssh:"git@codeup.aliyun.com:"+org+"/"+name+".git",
+        https:"https://codeup.aliyun.com/"+org+"/"+name+".git",archived:name==="legacy"});
+      if (query === "late") {
+        window.finishOld = () => reply({rows:[row("obsolete")]});
+        return;
+      }
+      if (query === "none") return reply({rows:[],total:0});
+      if (query === "retry" && !window.retried) {
+        window.retried = true;
+        return window.receive(JSON.stringify({id,error:"HTTP 429"}));
+      }
+      if (org === "tools") return reply({rows:[row("tooling")],total:1});
+      const names = ["client","server","docs","legacy","web","checkout","ui","reports","mobile","billing","help","examples"];
+      reply({rows:(page === 1 ? names : ["examples","last"]).map(row),more:page===1,total:13});
+    }};
+  });
+  await p.goto(new URL("../plugin/web/clone.html",import.meta.url).href);
+  await p.getByRole("button",{name:"登录云效"}).click();
+  await p.locator("#query").press("ArrowDown");
+  await p.waitForSelector('.option[aria-selected="true"]');
+  assert.equal(await p.locator(".option").first().innerText(),"client");
+  assert.equal(await p.locator("#total").innerText(),"已加载 12 / 13 个代码库");
+  await p.screenshot({path:"target/codeup-clone.png"});
+  assert.deepEqual(await p.evaluate(()=>picks),[{op:"clone-url",url:"git@codeup.aliyun.com:shop/client.git",clone:false}]);
+  await p.locator("#protocol").selectOption("https");
+  assert.equal(await p.evaluate(()=>picks.at(-1).url),"https://codeup.aliyun.com/shop/client.git");
+  await p.locator("#repos").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await p.waitForSelector('[data-path="shop/last"]');
+  assert.equal(await p.locator(".option").count(),13);
+  assert.equal(await p.locator("#total").innerText(),"已加载 13 / 13 个代码库");
+  await p.locator('[data-path="shop/last"]').dblclick();
+  assert.deepEqual(await p.evaluate(()=>picks.at(-1)),{op:"clone-url",url:"https://codeup.aliyun.com/shop/last.git",clone:true});
+  await p.fill("#query","late");
+  await p.waitForFunction(()=>!!window.finishOld);
+  await p.locator("#org").selectOption("tools");
+  await p.fill("#query","tool");
+  await p.waitForSelector('[data-path="tools/tooling"]');
+  await p.evaluate(()=>finishOld());
+  assert.equal(await p.locator(".option").count(),1);
+  assert.equal(await p.locator("#picked").innerText(),"已选择 · 示例团队 / last");
+  await p.fill("#query","none");
+  await p.getByText("没有匹配结果").waitFor();
+  await p.fill("#query","retry");
+  await p.getByRole("button",{name:"重试"}).click();
+  await p.waitForSelector('[data-path="tools/tooling"]');
+  await p.setViewportSize({width:288,height:200});
+  assert(await p.evaluate(()=>document.body.scrollWidth<=innerWidth && document.body.scrollHeight<=innerHeight));
+  await p.close();
+}
+
 async function inboxRepositories() {
   const p = await browser.newPage({viewport:{width:420,height:384},deviceScaleFactor:2});
   p.setDefaultTimeout(4000);
@@ -2579,6 +2645,7 @@ async function inbox() {
 }
 
 try {
+  await cloneSource();
   await inboxRepositories();
   await inbox();
   await inboxNavigation();

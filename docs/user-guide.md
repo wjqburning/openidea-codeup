@@ -59,6 +59,23 @@ arrive. Changing the repository, account, scope or filters clears those counts.
 Cancelling the count leaves the list usable. The overview loads labels and linked work items
 when the information sidebar is visible.
 
+## Clone a Codeup repository in the development build
+
+Open **Get from Version Control** from Welcome or **File → New** and choose
+**Codeup**. Sign in if prompted. Select an organization and search by repository
+path. Scroll for additional results. The organization choice only applies to
+the dialog. It does not change the MR inbox or the project settings.
+
+![Codeup in the clone dialog with sample data](screenshots/clone.png)
+
+Select **SSH** or **HTTPS**, click the repository and check the selected path
+and destination directory. Click **Clone** to start. Double-clicking a row
+starts cloning immediately with the current directory settings. The plugin
+uses [ListOrganizations](https://help.aliyun.com/zh/yunxiao/developer-reference/listorganizations)
+and [ListRepositories](https://help.aliyun.com/zh/yunxiao/developer-reference/listrepositories-query-code-base-list)
+to browse. OpenIDEA runs Git with your normal SSH key or HTTPS credentials.
+The plugin never embeds your Yunxiao token in the clone URL.
+
 ## Multiple repositories in the development build
 
 Open a project with several Git roots mapped in OpenIDEA. Leave **Repository**

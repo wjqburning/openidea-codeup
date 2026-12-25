@@ -1,5 +1,6 @@
 //! Fixed-origin Codeup API, with review writes scoped to an explicit merge request.
 mod cache;
+pub(crate) mod catalog;
 mod comments;
 mod links;
 mod pending;
@@ -131,6 +132,14 @@ fn lookup<T: DeserializeOwned>(
             .map_err(|e| e.to_string());
     }
     decode(send(path, json, connection, Intent::Read)?, json.is_some())
+}
+
+fn response_total(response: &HttpResponse) -> Option<usize> {
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("x-total"))
+        .and_then(|(_, value)| value.trim().parse().ok())
 }
 
 fn decode<T: DeserializeOwned>(res: HttpResponse, write: bool) -> ResultOf<Option<T>> {
@@ -778,11 +787,7 @@ impl Api {
     }
 
     pub(crate) fn decode_list(response: HttpResponse) -> ResultOf<(Vec<Mr>, Option<usize>)> {
-        let total = response
-            .headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("x-total"))
-            .and_then(|(_, value)| value.trim().parse().ok());
+        let total = response_total(&response);
         let rows = decode(response, false)?.ok_or_else(not_found)?;
         Ok((rows, total))
     }

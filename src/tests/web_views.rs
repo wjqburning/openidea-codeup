@@ -4,6 +4,7 @@ use openidea_plugin::Plugin;
 use openidea_plugin::views::{TabBadge, ViewEvent, Views};
 use serde_json::{Value, json};
 
+mod clone;
 mod diff_review;
 mod workspace;
 

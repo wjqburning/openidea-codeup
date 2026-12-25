@@ -43,7 +43,7 @@ optional = ["events", "clipboard", "process:git", "ide.commands", "editor.read"]
 "editor.read" = "Identify the focused file when opening a multi-repository project and check for unsaved editors before switching branches or merging."
 "clipboard" = "Copy a commit SHA, MR link, branch name or file path on request."
 "secrets" = "Store sign-in tokens in the system keychain and use them for Codeup requests and automatic renewal."
-"net:openapi-rdc.aliyuncs.com" = "Read and create Codeup merge requests, look up reviewers, and save labels and review actions on request."
+"net:openapi-rdc.aliyuncs.com" = "List organizations and repositories for cloning, read and create Codeup merge requests, look up reviewers, and save labels and review actions on request."
 "vcs.read" = "Identify the Codeup remote and read the branch selected for a new merge request."
 
 [[contributes.secrets]]
@@ -64,6 +64,12 @@ description = "Saved by browser sign-in. Clear both browser credentials to sign 
 [contributes.settings]
 group = "tools"
 schema = "settings.schema.json"
+
+[[contributes.cloneSources]]
+id = "codeup"
+label = "Codeup"
+icon = "web/codeup.svg"
+web = "web/clone.html"
 
 [[contributes.urlHandlers]]
 hosts = ["codeup.aliyun.com"]

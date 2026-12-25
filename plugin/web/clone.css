@@ -1,0 +1,28 @@
+body { height: 100vh; display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+#actions, #footer, #repos .option { display: flex; align-items: center; gap: 8px; }
+#actions { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(100px, 2fr) auto auto; }
+select {
+  font: inherit; color: var(--strong); background: var(--input);
+  height: var(--field-height); min-width: 0; padding: 0 6px;
+  border: 1px solid var(--control-edge); border-radius: var(--control-radius);
+}
+#find { position: relative; min-width: 0; }
+#find svg { position: absolute; left: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+#query { padding-left: 28px; }
+#notice { flex: 1; display: flex; gap: 10px; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; overflow: auto; }
+#notice p { width: 100%; text-align: center; }
+#notice:empty { display: none; }
+#repos { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--control-radius); padding: 4px; }
+#repos .option { width: 100%; border: none; background: transparent; height: max(30px, var(--picker-row)); }
+#repos .option:hover { background: var(--hover); }
+#repos .option[aria-selected=true] { background: var(--selection); }
+#repos .option:focus-visible { outline-offset: -2px; }
+#repos p { padding: 10px; }
+#repos[aria-busy=true]:empty::before { display: block; padding: 10px; color: var(--muted); content: attr(data-loading); }
+#repos .path, #picked { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+#repos .muted, #total { flex: none; }
+#footer { min-height: 20px; }
+@media (max-width: 420px) {
+  #actions { grid-template-columns: 1fr auto auto; }
+  #find { grid-row: 2; grid-column: 1 / -1; }
+}
