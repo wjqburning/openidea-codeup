@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from list_repositories."
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Local MR number without ! or #."
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 1,
+      "description": "One-based page of 20 entries. Use nextPage until null."
+    }
+  },
+  "required": [
+    "number"
+  ]
+}

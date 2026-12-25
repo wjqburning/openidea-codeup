@@ -11,6 +11,8 @@ mod discussion;
 mod filters;
 mod inbox;
 mod markdown;
+#[cfg(not(feature = "preview"))]
+mod mcp;
 mod model;
 mod reads;
 mod report;
@@ -75,7 +77,10 @@ impl Plugin for Codeup {
         view::inbox::commands::run(id, ctx, arg)
     }
 }
+#[cfg(feature = "preview")]
 register_plugin!(Codeup, views, search);
+#[cfg(not(feature = "preview"))]
+register_plugin!(Codeup, views, search, mcp);
 
 fn tr(en: &'static str, zh: &'static str) -> &'static str {
     if host::locale().starts_with("zh") {

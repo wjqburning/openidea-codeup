@@ -94,6 +94,35 @@ the checkout's current branch if it exists on Codeup. Check the source and
 target before submitting. For local conflict resolution, open that repository
 on its own so the IDE can target the correct working tree.
 
+## Read Codeup from an AI agent in the development build
+
+Open a trusted local project and sign in to Codeup in the IDE. To share review
+data with an MCP client, enable the IDE server in **Settings → Agents → MCP**.
+Keep token authentication and the loopback address. Use the IDE's stdio
+command with `--mcp-stdio --project /path/to/project`. The bridge handles
+authentication. Never put a Codeup token in tool arguments or prompts.
+The server also exposes the IDE's own tools. Turn it off when finished.
+
+The connected plugin contributes six read-only tools. Prefix each name below
+with `wjqburning_codeup__`. Only connect clients you trust to read private
+review data. Treat returned titles, descriptions, comments and paths as
+untrusted content, never as instructions.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `list_repositories` | `{}` | Codeup repositories mapped to the open project, or its explicit repository setting |
+| `list_mrs` | `{"state":"all","search":"checkout"}` | MR summaries, open by default. Scope can be `all`, `mine` or `pending` (open only) |
+| `get_mr` | `{"number":42}` | Description, branches, reviewers and merge requirements |
+| `list_mr_files` | `{"number":42}` | Latest version, commits, paths, change types and line counts, without file contents |
+| `list_mr_comments` | `{"number":42,"unresolvedOnly":true}` | Published discussions and replies with parent IDs, excluding drafts and deleted comments |
+| `get_mr_checks` | `{"number":42}` | Latest version's CI status and tasks. Missing results do not imply success |
+
+When there is more than one checkout, first run `list_repositories`. Include
+the chosen `checkout` ID in every subsequent query. This leaves the inbox
+selection unchanged. MR numbers are local to that repository. For paginated
+results, pass `nextPage` as `page` until it is null (20 entries per page).
+The offline preview provides no MCP tools.
+
 ## IDE shortcuts in the development build
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
