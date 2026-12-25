@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Open current-repository MR links and search loaded titles or request numbers in Search Everywhere. Open a request beside the editor and restore detail tabs on restart.
+- Add Git branch, commit and file actions, local revision comparison, permission shortcuts and actionable creation notifications.
+- Show pending reviews in the stripe and status bar. Add optional Git and settings events, five-minute refresh and review reminders.
+- Include five sample screenshots in the package for marketplace listings.
+
 ## 0.3.0 Beta
 
 Requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) with plugin API 1.26. [Installation and upgrades](docs/installation.md#install-the-signed-beta) use the existing publisher key. The required and optional permission sets are unchanged from 0.2.0.

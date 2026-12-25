@@ -20,6 +20,7 @@ struct Editor {
     tab_title: String,
     badge_count: Option<u64>,
     tab_key: String,
+    window: [u32; 4],
     diff_session: u64,
     choices: creation::Session,
     review: Option<ReviewState>,
@@ -114,11 +115,25 @@ pub(super) fn open(
     inbox: &InboxState,
     session: &str,
     window: [u32; 4],
+    placement: openidea_plugin::views::TabPlacement,
 ) -> ResultOf<()> {
-    let key = tab_key(session, mr.target_project_id, mr.local_id);
+    // Reuse a restored tab's persisted host key only after the window and
+    // authenticated repository have been bound to this particular inbox.
+    let (key, window) = EDITORS
+        .with_borrow(|tabs| {
+            tabs.iter().find_map(|(key, tab)| {
+                let editor = tab.as_ref()?.borrow();
+                (editor.list.ptr_eq(&Rc::downgrade(inbox))
+                    && editor.api.same_scope(api)
+                    && editor.request.identity() == mr.identity())
+                .then(|| (key.clone(), editor.window))
+            })
+        })
+        .unwrap_or_else(|| (tab_key(session, mr.target_project_id, mr.local_id), window));
     let title = tab_title(&mr);
     let diff_session = getrandom::u64().map_err(|e| e.to_string())?;
     let mut tab = WebTab::new(TAB, &key, &title);
+    tab.placement = placement;
     tab.params =
         Some(json!({"locale":host::locale(),"sample":api.demo(),"window":window}).to_string());
     host::open_web_tab(&tab).map_err(|e| e.to_string())?;
@@ -128,7 +143,7 @@ pub(super) fn open(
         let editor = tabs
             .entry(key.clone())
             .or_default()
-            .get_or_insert_with(|| Editor::new(api.clone(), mr, key.clone(), diff_session));
+            .get_or_insert_with(|| Editor::new(api.clone(), mr, key.clone(), window, diff_session));
         let mut editor = editor.borrow_mut();
         editor.visible = true;
         editor.tab_title = title;
@@ -168,6 +183,7 @@ enum Action {
         key: String,
     },
     SourceExists,
+    LocalCompare,
     CopyReference {
         field: String,
         key: Option<String>,
@@ -247,7 +263,7 @@ enum Action {
 fn failed_refresh_keeps_actions_for_the_visible_revision() {
     let (host, api) = crate::tests::wire();
     let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
-    let session = Editor::new(api, mr, "test".into(), 1);
+    let session = Editor::new(api, mr, "test".into(), [0; 4], 1);
     let load = |revision| Request {
         id: 1,
         window: None,
@@ -279,7 +295,7 @@ fn failed_refresh_keeps_actions_for_the_visible_revision() {
 }
 
 impl Editor {
-    fn new(mut api: Api, mr: Mr, key: String, diff_session: u64) -> Session {
+    fn new(mut api: Api, mr: Mr, key: String, window: [u32; 4], diff_session: u64) -> Session {
         api.repo = mr.target_project_id;
         Rc::new(RefCell::new(Self {
             choices: creation::Session::new(api.clone()),
@@ -288,6 +304,7 @@ impl Editor {
             tab_title: String::new(),
             badge_count: None,
             tab_key: key,
+            window,
             diff_session,
             review: None,
             commits: None,
@@ -419,6 +436,10 @@ impl Editor {
         };
         match request.action {
             Action::Load => {}
+            Action::LocalCompare if !matches!(r.mode, Mode::Commit(..)) => {
+                inbox::commands::compare(&r.mr, &r.pair)?;
+                return Ok(Value::Null);
+            }
             Action::Review {
                 command: ReviewCommand::Button { id, key },
             } if id == "open-line" && key.is_some() && key == r.selected_thread => {
@@ -456,7 +477,9 @@ impl Editor {
                     }
                     _ => return Err(crate::actions::stale()),
                 };
-                host::copy_to_clipboard(text).map_err(|e| e.to_string())?;
+                host::copy_to_clipboard(text)
+                    .inspect_err(crate::permission_hint)
+                    .map_err(|e| e.to_string())?;
                 return Ok(Value::Null);
             }
             Action::SaveReading { update } => {
@@ -479,7 +502,9 @@ impl Editor {
                 if crate::detail::merge_result_sha(&r.mr) != Some(sha.as_str()) {
                     find_commit(&sha)?;
                 }
-                host::copy_to_clipboard(&sha).map_err(|e| e.to_string())?;
+                host::copy_to_clipboard(&sha)
+                    .inspect_err(crate::permission_hint)
+                    .map_err(|e| e.to_string())?;
                 return Ok(Value::Null);
             }
             Action::CommitDetails { sha } => {
@@ -742,6 +767,7 @@ async fn restore(
         api,
         mr,
         key.to_owned(),
+        window,
         getrandom::u64().map_err(|e| e.to_string())?,
     );
     {

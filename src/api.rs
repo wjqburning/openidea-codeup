@@ -9,7 +9,7 @@ mod templates;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use comments::{CommentEdit, Publication};
-pub(crate) use links::valid_id;
+pub(crate) use links::{request_link, request_number, valid_id};
 use openidea_plugin::{HttpRequest, HttpResponse, host};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -24,7 +24,7 @@ pub const LABEL_COLORS: [&str; 12] = [
     "#006AD4", "#2FA6A4", "#6190AC", "#4B81D0", "#4D5DBB", "#A16AD7", "#3BA630", "#95B44F",
     "#AA945F", "#B36A53", "#FD842F", "#EF433B",
 ];
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     // Keep RFC 3986 unreserved bytes literal. Codeup returns HTTP 500 for
     // file extensions encoded with %2E, even when the blob exists.
     const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
@@ -659,11 +659,17 @@ impl Api {
         if repository.is_empty() || id == Some(0) {
             return Err(repository_required());
         }
-        let connection = Connection::current()?;
         let title = tr("Connect to Codeup", "连接云效");
+        // Keychain access is synchronous. Only a call-scoped task extends the
+        // current invocation's budget. Detached progress spans the network waits.
+        let access = host::begin_task(title, false);
+        let connection = Connection::current()?;
         let _task = match io {
-            Read::Inline => Some(host::begin_task(title, false)),
-            Read::Deferred { .. } => io.task(title)?,
+            Read::Inline => Some(access),
+            Read::Deferred { .. } => {
+                drop(access);
+                io.task(title)?
+            }
         };
         let user = connection.read_identity(io).await?;
         let org = org

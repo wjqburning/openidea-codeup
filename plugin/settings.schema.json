@@ -1,4 +1,24 @@
-{"properties":{
-  "organization":{"type":"string","title":"Organization ID (optional)","default":""},
-  "repository":{"type":"string","title":"Repository ID or full Codeup path (optional)","default":""}
-}}
+{
+  "properties": {
+    "organization": {
+      "type": "string",
+      "title": "Organization ID (optional)",
+      "default": ""
+    },
+    "repository": {
+      "type": "string",
+      "title": "Repository ID or full Codeup path (optional)",
+      "default": ""
+    },
+    "autoRefresh": {
+      "type": "boolean",
+      "title": "Check for reviews every 5 minutes while the inbox is open",
+      "default": false
+    },
+    "reviewNotifications": {
+      "type": "boolean",
+      "title": "Notify about new review requests and comments during automatic checks",
+      "default": false
+    }
+  }
+}

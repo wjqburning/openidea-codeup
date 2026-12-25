@@ -6,6 +6,10 @@
 
 Headless Chrome with simulated Codeup responses.
 
+![Opening an inbox request beside the editor](codeup-split.png)
+
+![Local comparison in the request menu](codeup-comparison-menu.png)
+
 ![Review progress, file search and mapped discussions](reading-flow.png)
 
 ![Activity filters, reactions and subscriber controls](review-extras.png)

@@ -520,6 +520,7 @@ impl Session {
                     return Err(stale_comparison());
                 }
                 openidea_plugin::host::copy_to_clipboard(&sha)
+                    .inspect_err(crate::permission_hint)
                     .map_err(|error| error.to_string())?;
                 Ok(json!(null))
             }

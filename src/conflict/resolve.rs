@@ -11,6 +11,7 @@ use openidea_plugin::{Error, Project, RepositoryStatus, host};
 
 fn native(action: &str) -> ResultOf<()> {
     host::execute_command(action, None)
+        .inspect_err(crate::permission_hint)
         .map(|_| ())
         .map_err(|e| match e {
             Error::Denied(_) => tr(
@@ -51,14 +52,16 @@ fn clean(project: &Project, state: &RepositoryStatus) -> ResultOf<()> {
         )
         .into());
     }
-    let editors = host::open_editors().map_err(|e| match e {
-        Error::Denied(_) => tr(
-            "Allow editor.read to check for unsaved changes.",
-            "请为 Codeup 允许 editor.read，以检查未保存的修改。",
-        )
-        .into(),
-        _ => e.to_string(),
-    })?;
+    let editors = host::open_editors()
+        .inspect_err(crate::permission_hint)
+        .map_err(|e| match e {
+            Error::Denied(_) => tr(
+                "Allow editor.read to check for unsaved changes.",
+                "请为 Codeup 允许 editor.read，以检查未保存的修改。",
+            )
+            .into(),
+            _ => e.to_string(),
+        })?;
     let files = git(
         project,
         &[

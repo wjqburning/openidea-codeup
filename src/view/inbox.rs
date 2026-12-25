@@ -1,5 +1,7 @@
 //! One web inbox per window. Re-resolve the project on each refresh.
 mod background;
+pub(crate) mod commands;
+pub(crate) mod monitor;
 mod navigation;
 use super::{Button, Review, button, detail, group, mr_key};
 use crate::reads::{Lane, Owner};
@@ -12,6 +14,7 @@ use crate::{
     tr,
 };
 
+use openidea_plugin::views::TabPlacement;
 use openidea_plugin::{Error, Invocation, host, views::ViewEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -109,6 +112,12 @@ thread_local! {
     static PANES: RefCell<HashMap<PaneId, InboxPane>> = RefCell::new(HashMap::new());
 }
 impl Inbox {
+    fn schedule_revalidation(&mut self) {
+        if self.refreshing.is_none() && self.created_to_open.is_none() && self.error.is_none() {
+            self.refreshing = self.list.revalidation();
+        }
+    }
+
     fn activate(&mut self, list: RequestList, error: Option<String>) {
         self.refreshing = list.revalidation();
         self.saved.push(SavedList {
@@ -170,9 +179,6 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
         "open" => return host::reveal_view(VIEW),
         "new-mr" => match ctx.git_action_context() {
             Some(selection) => {
-                let Some(branch) = selection.branch else {
-                    return Err(Error::Stale);
-                };
                 let project = ctx.project().ok_or(Error::Stale)?;
                 let repository = project.vcs_repository_at(".")?.ok_or(Error::Stale)?;
                 if selection.repositories != [repository.root] {
@@ -184,6 +190,9 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
                         .into(),
                     ));
                 }
+                let Some(branch) = selection.branch else {
+                    return send("button", json!(id));
+                };
                 (
                     "fromBranch",
                     json!({"name":branch.name,"remote":branch.remote}),
@@ -194,6 +203,9 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
         name if SCOPES.iter().any(|(key, _)| *key == name) => ("scope", json!(id)),
         _ => return Err(Error::NotFound(id.into())),
     };
+    send(action, key)
+}
+fn send(action: &str, key: serde_json::Value) -> Result<(), Error> {
     // OpenIDEA queues messages for a cold view in the invoking window.
     host::reveal_view(VIEW)?;
     host::post_view_message(
@@ -247,9 +259,9 @@ impl Inbox {
         visible != was_selected
     }
 
-    fn open_detail(&mut self, mr: Mr, state: &InboxState) -> ResultOf<()> {
+    fn open_detail(&mut self, mr: Mr, state: &InboxState, placement: TabPlacement) -> ResultOf<()> {
         let key = mr_key(&mr);
-        detail::open(&self.api, mr, state, &self.session, self.window)?;
+        detail::open(&self.api, mr, state, &self.session, self.window, placement)?;
         // Focusing an already visible tab does not emit another visibility event.
         self.track_visibility(key, true);
         Ok(())
@@ -406,13 +418,18 @@ impl Inbox {
         }
     }
 
-    fn select_request(&mut self, key: &str, state: &InboxState) -> ResultOf<()> {
+    fn select_request(
+        &mut self,
+        key: &str,
+        state: &InboxState,
+        placement: TabPlacement,
+    ) -> ResultOf<()> {
         self.picker = None;
         self.error = None;
         if self.created_to_open.is_none()
             && let Some(mr) = self.list.rows.iter().find(|m| mr_key(m) == key)
         {
-            self.open_detail(mr.clone(), state)?;
+            self.open_detail(mr.clone(), state, placement)?;
         }
         Ok(())
     }
@@ -437,13 +454,14 @@ impl Inbox {
             .as_ref()
             .ok_or("No created merge request")?;
         let number = mr.local_id;
-        self.open_detail(mr.clone(), state).map_err(|error| {
-            format!(
-                "{} !{} · {error}",
-                tr("Created, but could not load", "已创建，但暂时无法加载"),
-                number
-            )
-        })?;
+        self.open_detail(mr.clone(), state, TabPlacement::Active)
+            .map_err(|error| {
+                format!(
+                    "{} !{} · {error}",
+                    tr("Created, but could not load", "已创建，但暂时无法加载"),
+                    number
+                )
+            })?;
         self.created_to_open = None;
         Ok(())
     }
@@ -496,6 +514,11 @@ pub(super) fn notify(event: serde_json::Value) {
 #[serde(tag = "action", content = "key", rename_all = "camelCase")]
 enum Action {
     Load,
+    Tick,
+    Context,
+    Arm,
+    Attach([u32; 4]),
+    Check(Option<monitor::Snapshot>),
     Release,
     Counts(u32),
     Revalidate(u32),
@@ -508,6 +531,7 @@ enum Action {
     Options(crate::model::ListOptions),
     Search(String),
     Select(String),
+    Beside(String),
     Filter(String),
     Lookup {
         query: String,
@@ -520,6 +544,15 @@ enum Action {
         color: String,
     },
     ManageLabels,
+}
+impl Action {
+    fn placement(&self) -> TabPlacement {
+        if matches!(self, Self::Beside(_)) {
+            TabPlacement::BesideRight
+        } else {
+            TabPlacement::Active
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Request {
@@ -569,6 +602,9 @@ impl InboxPane {
             if !inbox.api.same_scope(&api) {
                 return Err(Error::Stale);
             }
+            if !cfg!(feature = "preview") {
+                commands::created(&mr);
+            }
             let result = inbox.accept_created(mr, &state);
             inbox.error = result.as_ref().err().cloned();
             drop(borrowed);
@@ -600,9 +636,25 @@ impl InboxPane {
         command: Action,
         remotes: &[(String, String)],
     ) -> Result<serde_json::Value, Error> {
+        let placement = command.placement();
         match command {
-            Action::Revalidate(_) | Action::Counts(_) | Action::Load | Action::Release => {
+            Action::Revalidate(_)
+            | Action::Counts(_)
+            | Action::Load
+            | Action::Context
+            | Action::Release => {
                 unreachable!()
+            }
+            Action::Tick => {
+                if monitor::automatic()
+                    && let Ok(Some(i)) = &mut *self.state.borrow_mut()
+                    && i.refreshing.is_none()
+                    && i.created_to_open.is_none()
+                {
+                    // A scheduled check must actually read the pending list,
+                    // even if another tab just updated the cached summary.
+                    i.refreshing = Some(RequestList::empty(i.list.query.clone()));
+                }
             }
             Action::FromBranch { name, remote } => {
                 let slot = self.state.borrow();
@@ -613,6 +665,9 @@ impl InboxPane {
                         .map_err(Error::Failed)?;
                     self.open_creation(inbox, Some(source))?;
                 }
+            }
+            Action::Button(id) if id == "permissions" && !cfg!(feature = "preview") => {
+                host::open_permissions()?
             }
             Action::Button(id) if id == "repository" && !cfg!(feature = "preview") => {
                 host::open_settings(Some("#repository"))?;
@@ -627,11 +682,11 @@ impl InboxPane {
                     }
                 }
             }
-            Action::Select(key) => {
+            Action::Select(key) | Action::Beside(key) => {
                 let mut slot = self.state.borrow_mut();
                 if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
                     inbox
-                        .select_request(&key, &self.state)
+                        .select_request(&key, &self.state, placement)
                         .map_err(Error::Failed)?;
                 }
             }
@@ -650,7 +705,7 @@ impl InboxPane {
         let scopes = SCOPES.map(
             |(id, scope)| json!({"id":id,"label":scope_label(scope),"selected":scope==self.scope}),
         );
-        json!({"review":snapshot(&self.state),"locale":host::locale(),"scopes":scopes})
+        json!({"review":snapshot(&self.state),"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic()})
     }
 }
 
@@ -667,8 +722,38 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     let key = PaneId::new(ctx, window)?;
     let scope_key = format!("inbox.scope.{}", key.project);
 
+    if let Action::Arm = command {
+        return reply(id, monitor::arm(window).map(|()| serde_json::Value::Null));
+    }
+    if let Action::Attach(previous) = command {
+        // A restored tab retains its original nonce. The host delivers its
+        // handshake only to the inbox mounted in that same desktop window.
+        let old = PaneId {
+            window: previous,
+            ..key.clone()
+        };
+        if old != key
+            && old.state().is_none()
+            && let Some(state) = key.state()
+            && let Ok(Some(inbox)) = &mut *state.borrow_mut()
+        {
+            for selected in detail::bind(&old.session(&inbox.api), &state) {
+                inbox.track_visibility(selected, true);
+            }
+            notify(json!({"event":"selection","selected":inbox.visible_requests.last()}));
+        }
+        return reply(id, Ok(serde_json::Value::Null));
+    }
+    if let Action::Check(previous) = command {
+        if !cfg!(feature = "preview") {
+            monitor::check(key, id, previous);
+            return Ok(());
+        }
+        return reply(id, Ok(serde_json::Value::Null));
+    }
     let owner = Owner::Inbox(key.clone());
     if matches!(command, Action::Release) {
+        monitor::cancel(window);
         owner.cancel(&[]);
     }
 
@@ -687,8 +772,9 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             scope: Filter::Mine,
             state: Rc::new(RefCell::new(Ok(None))),
         });
-        let refresh =
-            matches!(command, Action::Load) || matches!(&command,Action::Button(s) if s=="refresh");
+        let refresh = matches!(command, Action::Load | Action::Context)
+            || (cold && matches!(command, Action::Tick))
+            || matches!(&command,Action::Button(s) if s=="refresh");
         let login =
             matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
         let remotes = if matches!(command, Action::FromBranch { .. }) {
@@ -708,6 +794,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             navigation = Some(navigation::Plan::Refresh(Box::new(navigation::Restore {
                 project,
                 resume,
+                context_changed: matches!(command, Action::Context),
                 intent: (!refresh && !login).then_some(command),
                 remotes,
             })));

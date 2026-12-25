@@ -2833,7 +2833,12 @@ fn inbox_offers_login_without_contacting_codeup_until_credentials_are_set() {
             .any(|b| b["id"] == "login" && b["enabled"] == true)
     );
     assert!(host.requests().is_empty());
-    assert!(host.tasks().is_empty());
+    // Even the signed-out path must protect the keychain probe, but it
+    // must not start a detached network task or leave progress visible.
+    let tasks = host.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].detached_id.is_none() && tasks[0].ended);
+    assert_eq!(tasks[0].title, "Connect to Codeup");
 }
 
 #[test]

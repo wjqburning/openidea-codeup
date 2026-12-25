@@ -11,5 +11,19 @@
   "Codeup: New merge request": "Codeup：新建合并请求",
   "Codeup: Needs my review": "Codeup：待我评审",
   "Codeup: Created by me": "Codeup：我发起的",
-  "Codeup: All merge requests": "Codeup：全部合并请求"
+  "Codeup: All merge requests": "Codeup：全部合并请求",
+  "Review a merge request in the editor": "在编辑器中评审合并请求",
+  "Filter merge requests": "筛选合并请求",
+  "Choose the source branch": "选择源分支",
+  "Write a line comment": "撰写行内评论",
+  "Read the discussion": "查看讨论动态",
+  "Codeup: Open merge request link": "Codeup：打开合并请求链接",
+  "Codeup: Open search result": "Codeup：打开搜索结果",
+  "Codeup: Open request in Codeup": "Codeup：在云效打开合并请求",
+  "Codeup: Open commit in Codeup": "Codeup：在云效打开提交",
+  "Codeup: Copy Codeup commit link": "Codeup：复制云效提交链接",
+  "Codeup: Open file at HEAD in Codeup": "Codeup：在云效打开 HEAD 版本的文件",
+  "Codeup: Plugin permissions": "Codeup：插件权限",
+  "Check for reviews every 5 minutes while the inbox is open": "打开列表时每 5 分钟检查待评审请求",
+  "Notify about new review requests and comments during automatic checks": "自动检查时通知新评审请求和新增评论"
 }

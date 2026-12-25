@@ -27,7 +27,24 @@ use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 pub struct Codeup;
 
 impl Plugin for Codeup {
-    fn handle_events(&mut self, events: &[openidea_plugin::Event], _: &Invocation) {
+    fn activate(&mut self, ctx: &openidea_plugin::Context) -> Result<(), Error> {
+        use openidea_plugin::EventKind;
+        if ctx.has("events") {
+            for kind in [
+                EventKind::SettingsChanged,
+                EventKind::VcsChanged,
+                EventKind::ProjectClosed,
+            ] {
+                if let Err(e) = host::subscribe(kind) {
+                    host::log(openidea_plugin::LogLevel::Warn, &e.to_string())
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_events(&mut self, events: &[openidea_plugin::Event], ctx: &Invocation) {
+        view::inbox::monitor::events(events, ctx);
         for event in events {
             match event {
                 openidea_plugin::Event::Timer(id) => view::wake(id, false),
@@ -51,19 +68,34 @@ impl Plugin for Codeup {
         &mut self,
         id: &str,
         ctx: &Invocation<'_>,
-        _: Option<&str>,
+        arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        view::inbox::run_command(id, ctx)?;
-        Ok(None)
+        view::inbox::commands::run(id, ctx, arg)
     }
 }
-register_plugin!(Codeup, views);
+register_plugin!(Codeup, views, search);
 
 fn tr(en: &'static str, zh: &'static str) -> &'static str {
     if host::locale().starts_with("zh") {
         zh
     } else {
         en
+    }
+}
+fn permission_hint(error: &Error) {
+    if let Error::Denied(capability) = error {
+        let body = format!("{} · {capability}", tr("Permission required", "需要权限"));
+        if let Err(e) = host::notify_with_actions(
+            openidea_plugin::NotificationLevel::Warning,
+            "Codeup",
+            &body,
+            &[openidea_plugin::NotificationAction::new(
+                tr("Plugin permissions", "插件权限"),
+                "permissions",
+            )],
+        ) {
+            host::log(openidea_plugin::LogLevel::Warn, &e.to_string())
+        }
     }
 }
 type ResultOf<T> = Result<T, String>;

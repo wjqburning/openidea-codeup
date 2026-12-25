@@ -6,6 +6,7 @@ use serde_json::Value;
 pub(super) struct Restore {
     pub project: ResultOf<Option<crate::api::Project>>,
     pub resume: Option<Resume>,
+    pub context_changed: bool,
     pub intent: Option<Action>,
     pub remotes: Vec<(String, String)>,
 }
@@ -75,9 +76,11 @@ impl Plan {
             let next = match self {
                 Self::Action(action) => Some(action),
                 Self::Refresh(plan) => {
+                    Owner::Inbox(key.clone()).cancel(&[Lane::Monitor]);
                     let Restore {
                         project,
                         resume,
+                        context_changed,
                         intent,
                         remotes,
                     } = *plan;
@@ -86,16 +89,17 @@ impl Plan {
                         Ok(project) => Api::resolve(&io, project).await,
                         Err(e) => Err(e),
                     };
-                    refresh(&key, &io, api, resume).await?;
+                    refresh(&key, &io, api, resume, context_changed).await?;
                     if let Some(action) = intent
                         && can_resume(&key, previous.as_deref())?
                     {
+                        let placement = action.placement();
                         match action {
                             Action::Filter(_) | Action::Lookup { .. } => {
                                 return picker(&key, &io, action).await;
                             }
-                            Action::Select(row) => {
-                                restore_selection(&key, &io, &row).await?;
+                            Action::Select(row) | Action::Beside(row) => {
+                                restore_selection(&key, &io, &row, placement).await?;
                                 None
                             }
                             action if Self::handles(&action) => Some(action),
@@ -142,7 +146,12 @@ fn can_resume(key: &PaneId, previous: Option<&str>) -> ResultOf<bool> {
         )
     })
 }
-async fn restore_selection(key: &PaneId, io: &Read, row: &str) -> ResultOf<()> {
+async fn restore_selection(
+    key: &PaneId,
+    io: &Read,
+    row: &str,
+    placement: TabPlacement,
+) -> ResultOf<()> {
     let missing = access(key, |p| {
         let mut slot = p.state.borrow_mut();
         let Ok(Some(i)) = &mut *slot else {
@@ -153,7 +162,7 @@ async fn restore_selection(key: &PaneId, io: &Read, row: &str) -> ResultOf<()> {
         {
             return Ok(Some((i.api.clone(), i.list.id, format!("!{number}"))));
         }
-        i.select_request(row, &p.state)?;
+        i.select_request(row, &p.state, placement)?;
         Ok(None)
     })?;
     if let Some((api, list, reference)) = missing {
@@ -169,7 +178,7 @@ async fn restore_selection(key: &PaneId, io: &Read, row: &str) -> ResultOf<()> {
             if i.list.id != list || !i.api.same_scope(&api) {
                 return Err(crate::actions::stale());
             }
-            i.open_detail(mr, &p.state)
+            i.open_detail(mr, &p.state, placement)
         })?;
     }
     Ok(())
@@ -207,21 +216,41 @@ async fn refresh(
     io: &Read,
     api: ResultOf<Option<Api>>,
     resume: Option<Resume>,
+    context_changed: bool,
 ) -> ResultOf<()> {
     let Some(api) = (match api {
         Ok(a) => a,
         Err(e) => {
+            monitor::display(None);
             return access(key, |pane| {
                 *pane.state.borrow_mut() = Err(e);
                 Ok(())
             });
         }
     }) else {
+        monitor::display(None);
         return access(key, |pane| {
             *pane.state.borrow_mut() = Ok(None);
             Ok(())
         });
     };
+    // Git events also arrive during ordinary edits. Keep pages and selection
+    // when the resolved account and repository still match this window.
+    if context_changed
+        && access(key, |pane| {
+            let mut slot = pane.state.borrow_mut();
+            if let Ok(Some(i)) = &mut *slot
+                && i.api.same_scope(&api)
+            {
+                i.api = api.clone();
+                i.schedule_revalidation();
+                return Ok(true);
+            }
+            Ok(false)
+        })?
+    {
+        return Ok(());
+    }
     let (scope, same) = access(key, |pane| {
         let mut slot = pane.state.borrow_mut();
         if let Ok(Some(i)) = &mut *slot
@@ -235,6 +264,9 @@ async fn refresh(
         *slot = Ok(None);
         Ok((pane.scope, None))
     })?;
+    if same.is_none() {
+        monitor::display(None);
+    }
     let result = async {
         let query = match same.as_ref() {
             Some(q) => q.clone(),
@@ -350,7 +382,7 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         && let Some(mr) = api.read_reference(io, &query.search).await?
     {
         let state = key.state().ok_or_else(crate::actions::stale)?;
-        return edit(key, |i| i.open_detail(mr, &state));
+        return edit(key, |i| i.open_detail(mr, &state, TabPlacement::Active));
     }
     let cached = switch
         && edit(key, |i| {

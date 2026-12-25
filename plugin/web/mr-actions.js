@@ -441,6 +441,7 @@ function actionVisibility(m, name) {
   $("edit-title").hidden = !(live && m.canEditMetadata);
   $("review-actions").hidden = $("merge-tip").hidden = !(live && m.active);
   $("more-actions").hidden = sample;
+  $("local-compare").hidden = !live;
   $("download").hidden = !live;
   $("delete-source").hidden = !live || m.state !== "MERGED" || !sameRepositorySource(m) || m.sourceExists !== true;
   $("lifecycle").hidden = !live || (!m.active && m.state !== "CLOSED");

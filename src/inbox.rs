@@ -114,7 +114,7 @@ impl RequestList {
         previous
     }
 
-    fn empty(query: ListQuery) -> Self {
+    pub(crate) fn empty(query: ListQuery) -> Self {
         Self {
             id: next_ticket(),
             query,

@@ -11,5 +11,19 @@
   "Codeup: New merge request": "Codeup: New merge request",
   "Codeup: Needs my review": "Codeup: Needs my review",
   "Codeup: Created by me": "Codeup: Created by me",
-  "Codeup: All merge requests": "Codeup: All merge requests"
+  "Codeup: All merge requests": "Codeup: All merge requests",
+  "Review a merge request in the editor": "Review a merge request in the editor",
+  "Filter merge requests": "Filter merge requests",
+  "Choose the source branch": "Choose the source branch",
+  "Write a line comment": "Write a line comment",
+  "Read the discussion": "Read the discussion",
+  "Codeup: Open merge request link": "Codeup: Open merge request link",
+  "Codeup: Open search result": "Codeup: Open search result",
+  "Codeup: Open request in Codeup": "Codeup: Open request in Codeup",
+  "Codeup: Open commit in Codeup": "Codeup: Open commit in Codeup",
+  "Codeup: Copy Codeup commit link": "Codeup: Copy Codeup commit link",
+  "Codeup: Open file at HEAD in Codeup": "Codeup: Open file at HEAD in Codeup",
+  "Codeup: Plugin permissions": "Codeup: Plugin permissions",
+  "Check for reviews every 5 minutes while the inbox is open": "Check for reviews every 5 minutes while the inbox is open",
+  "Notify about new review requests and comments during automatic checks": "Notify about new review requests and comments during automatic checks"
 }

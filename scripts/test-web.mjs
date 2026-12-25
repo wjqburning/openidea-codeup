@@ -101,6 +101,7 @@ async function open(name, locale = "en", versions, source, visible = true) {
           case "description": return reply(window.rawDescription ?? "**Receipt**");
           case "knownWorkItems": return reply(Object.keys(window.linkedItems || {}));
           case "linkedItem": return reply(window.linkedItems[r.itemId]);
+          case "localCompare":
           case "web": return reply(null);
           case "picker":
             if (r.picker.action === "labels") return reply({ rows: [
@@ -285,10 +286,19 @@ async function sharedMrControls() {
     await p.press(anchor, "ArrowDown");
     const menu = create ? "#templates .picker-menu" : "#more-options";
     await p.waitForSelector(menu + " button:focus");
+    if (!create) {
+      assert(await p.isVisible("#local-compare"));
+      await p.locator(menu).screenshot({path:"target/codeup-comparison-menu.png"});
+    }
     await p.keyboard.press("End");
     await p.keyboard.press("Escape");
     assert(await p.isHidden(menu));
     assert(await p.locator(anchor).evaluate(el => el === document.activeElement));
+    if (!create) {
+      await p.click("#more");
+      await p.click("#local-compare");
+      assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "localCompare").map(r => r.revision)), [1]);
+    }
 
     await p.press("#label-picker .add-choice", "ArrowDown");
     await p.waitForSelector("#label-menu .option");
@@ -927,8 +937,10 @@ async function mergedCommitCount() {
   await rows.last().dblclick({ position: { x: 8, y: 10 } });
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "commit").map(r => r.sha)), ["b".repeat(40)]);
   await p.waitForFunction(() => mounts.at(-1)?.[0] === "embedded");
+  assert(await p.locator("#local-compare").evaluate(button => button.hidden));
   await p.getByRole("button", { name: "Back to commits" }).click();
   assert(await rows.last().isVisible());
+  assert(await p.locator("#local-compare").evaluate(button => !button.hidden));
   assert.equal(await requests(), before);
   await p.click("[data-page=overview]");
   await p.evaluate(() => {
@@ -1795,7 +1807,7 @@ async function inboxNavigation() {
     const states = ["已开启","已合并","已关闭","全部"].map((label,i) =>
       ({id:"status"+i,label,count:[55,109,9,173][i],selected:i===0,enabled:true}));
     const controls = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"],["reset","重置筛选","undo"],
-      ["openidea.filter.reviewer","评审人：全部"],["openidea.filter.kinds","类型：全部"]]
+      ["openidea.filter.reviewer","评审人：全部"],["openidea.filter.kinds","类型：全部"],["openidea.filter.target","目标分支：全部"]]
       .map(([id,label,icon])=>({id,label,icon,enabled:true}));
     const people = Array.from({length:24}, (_,i) => ({id:String(i),name:"Alex " + i}));
     let size = 20, listId = 1, attempts = 0;
@@ -1994,6 +2006,7 @@ async function inboxStatusCache() {
     const names = ["opened","merged","closed","all"];
     let ticket = 101;
     window.refreshes = [];
+    window.contextReads = 0;
     window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
       const {id,action,key} = JSON.parse(text);
       const state = action === "button" ? key.split(".").at(-1) : "opened";
@@ -2002,7 +2015,8 @@ async function inboxStatusCache() {
         count:40,selected:name===state,enabled:true
       }));
       const rows = Array.from({length:40},(_,i)=>({key:"mr:1:"+i,label:state+" cached "+i,detail:"Sam"}));
-      const review = {listId:names.indexOf(state)+1,rows,states,toolbar:[]};
+      const review = {listId:names.indexOf(state)+1,rows,states,
+        toolbar:[{id:"openidea.filter.target",label:"目标分支：全部",enabled:true}],resume:{tag:state,query:{}}};
       const reply = data=>receive(JSON.stringify({id,data}));
       if (action === "revalidate") {
         refreshes.push(key);
@@ -2013,10 +2027,11 @@ async function inboxStatusCache() {
         };
         return;
       }
-      if (state === "opened" && action === "button") {
+      if (action === "context") window.contextReads++;
+      if (action === "tick" || (state === "opened" && action === "button")) {
         review.refreshTicket = ++ticket;
       }
-      reply({scopes,locale:"zh-CN",review});
+      reply({scopes,locale:"zh-CN",review,automatic:true});
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
@@ -2043,6 +2058,22 @@ async function inboxStatusCache() {
   assert.match(await first.textContent(),/refreshed/);
   assert.equal(await top(),320);
   assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103]);
+  assert.equal(await p.evaluate(()=>{
+    window.finish = null;
+    receive(JSON.stringify({event:"reviewDue",window:windowKey.map(n=>n+1)}));
+    return refreshTimer;
+  }),undefined);
+  await p.evaluate(()=>receive(JSON.stringify({event:"reviewDue",window:windowKey})));
+  await p.waitForFunction(()=>!!window.finish);
+  await p.evaluate(()=>finish());
+  assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103,104]);
+  assert.equal(await top(),320);
+  await p.evaluate(() => {
+    for (let i=0; i<3; i++) receive(JSON.stringify({event:"contextChanged"}));
+  });
+  await p.waitForFunction(() => window.contextReads > 0);
+  assert.equal(await p.evaluate(() => window.contextReads),1);
+  assert.equal(await top(),320);
   await p.close();
 }
 
@@ -2086,6 +2117,14 @@ async function inbox() {
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
   assert.match(await p.innerText("#scope"),/我发起的/);
+  const row = p.locator('[data-request="mr:1:3"]');
+  await row.click({button:"right"});
+  await p.getByText("在右侧打开", {exact:true}).waitFor();
+  await p.screenshot({path:"target/codeup-split.png"});
+  await p.getByText("在右侧打开", {exact:true}).click();
+  assert.deepEqual(await p.evaluate(() => sent.at(-1)),{action:"beside",key:"mr:1:3"});
+  await row.press("Alt+Enter");
+  assert.equal(await p.evaluate(() => sent.filter(m=>m.action==="beside").length),2);
   await p.click("#scope");
   await p.click("[data-control=list-options]");
   await p.click("[data-order=createdAsc]");
@@ -2363,8 +2402,10 @@ async function inbox() {
   assert.deepEqual(await menu.getByRole("option").locator(".ellipsis").allTextContents(), ["feature/checkout"]);
   await search.press("Escape");
   assert(await menu.isHidden());
+  assert.equal(await p.evaluate(() => deferListUpdate()), false);
   assert(await target.evaluate(el => document.activeElement === el));
   await target.press("ArrowDown");
+  assert.equal(await p.evaluate(() => deferListUpdate()), true);
   await search.fill("feature/");
   await p.clock.fastForward(250);
   await search.press("Enter");

@@ -22,14 +22,16 @@ fn git(project: &Project, args: &[&str], input: Option<&str>) -> ResultOf<Proces
     if matches!(args[0], "fetch" | "ls-remote") {
         cmd = cmd.env("GIT_TERMINAL_PROMPT", "0");
     }
-    host::run_command(&cmd, Some(project), input).map_err(|error| match error {
-        Error::Denied(_) => tr(
-            "Allow process:git for Codeup in plugin settings in a trusted project.",
-            "请在受信任项目的插件设置中为 Codeup 允许 process:git。",
-        )
-        .into(),
-        _ => error.to_string(),
-    })
+    host::run_command(&cmd, Some(project), input)
+        .inspect_err(crate::permission_hint)
+        .map_err(|error| match error {
+            Error::Denied(_) => tr(
+                "Allow process:git for Codeup in plugin settings in a trusted project.",
+                "请在受信任项目的插件设置中为 Codeup 允许 process:git。",
+            )
+            .into(),
+            _ => error.to_string(),
+        })
 }
 
 fn missing<'a>(project: &Project, tips: &[&'a str]) -> ResultOf<Vec<&'a str>> {

@@ -1,6 +1,7 @@
 "use strict";
 
 const strings = {
+  localCompare: ["Compare these two commits in local Git", "在本地 Git 中比较这两个提交"],
   ...pickerStrings, ...actionStrings, ...mrStrings,
   previous: ["Previous thread", "上一条讨论"], next: ["Next thread", "下一条讨论"],
   restored: ["Request refreshed. Review it before trying again.", "合并请求已刷新，请核对后重新操作。"],
@@ -783,6 +784,7 @@ function prepareLayout() {
 async function start() {
   const tab = await initTab(onTabEvent);
   inboxWindow = tab.window;
+  $("local-compare").onclick = () => run(() => ask("localCompare"));
   tabVisible = tab.visible;
   restoreSession = recoverRequest;
   for (const el of document.querySelectorAll("[data-text]")) el.textContent = t(el.dataset.text);

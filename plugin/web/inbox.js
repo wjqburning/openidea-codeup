@@ -11,6 +11,8 @@ const strings = {
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
   all: ["All", "全部"],
   search: ["Search", "搜索"],
+  beside: ["Open to the right", "在右侧打开"],
+  permissions: ["Plugin permissions", "插件权限"],
   onlyMatches: ["Show only matches", "只看匹配项"],
   searchHint: ["Title, MR link, !number or id:business-id", "输入标题、MR 链接、!编号或 id:业务ID"],
 };
@@ -24,22 +26,42 @@ window.addEventListener("pagehide", event => {
 const popup = $("options");
 let scopes, menu, targetPicker, reset, generation = 0;
 // A Tools command can arrive while the initial list or another action is loading.
-let ready = false;
+let ready = false, connected = false;
 const commands = [];
+const restoredWindows = new Map();
+function attachRestored() {
+  if (!ready || !resume) return;
+  for (const previous of restoredWindows.values()) {
+    void send("attach", previous).catch(error => console.warn("Codeup tab attachment", error.message));
+  }
+  restoredWindows.clear();
+}
 function drainCommands() {
   if (!ready || document.body.hasAttribute("aria-busy") || !commands.length) return;
   const { action, key } = commands.shift();
   void act(action, key);
 }
 listenForReplies(message => {
+  if (message.event === "contextChanged") scheduleRefresh(600, true);
   if (message.event === "command") {
     commands.push(message);
     drainCommands();
   }
-  if (message.event === "restore" && message.window.every((n, i) => n === windowKey[i])) {
-    void act("load");
+  if (message.event === "reviewDue" && message.window.every((n, i) => n === windowKey[i])) {
+    scheduleRefresh(0);
   }
-  if (message.event === "updated") render(message.review);
+  if (message.event === "restore") {
+    if (message.window.every((n, i) => n === windowKey[i])) {
+      void act("load");
+    } else {
+      restoredWindows.set(message.window.join(), message.window);
+      attachRestored();
+    }
+  }
+  if (message.event === "updated") {
+    render(message.review);
+    scheduleCheck();
+  }
   if (message.event === "selection") highlight(message.selected);
 });
 function hide() {
@@ -112,9 +134,21 @@ async function act(action, key) {
     const data = await send(action, key, login ? 180_000 : 0);
     if (token !== listRead) return;
     if (data.locale) setLocale(data.locale);
+    if (data.connected != null) connected = data.connected;
+    const wasAutomatic = automatic;
+    if (data.automatic != null) automatic = data.automatic;
+    if (wasAutomatic !== automatic || (automatic && action === "load")) armRefresh();
     if (data.scopes) scopes = data.scopes;
     $("error").textContent = "";
     render(data.review);
+    if (action === "load" || action === "context" || action === "tick" || refresh || login || action === "scope" && key === "pending") {
+      if (!resume) {
+        previousReviews = null;
+        clearTimeout(checkTimer);
+        ++checkGeneration;
+      } else if (refreshTicket == null) scheduleCheck();
+      attachRestored();
+    }
   } catch (error) {
     if (token === listRead) $("error").textContent = error.message;
   } finally {
@@ -136,6 +170,52 @@ function highlight(key) {
     const pressed = String(row.dataset.request === key);
     if (row.getAttribute("aria-pressed") !== pressed) row.setAttribute("aria-pressed", pressed);
   }
+}
+
+// Timers belong to this mounted window. Deferring while hidden avoids
+// polling every open project and keeps a popup or draft undisturbed.
+let automatic = false, refreshTimer, contextTimer, checkTimer, previousReviews = null, checkGeneration = 0;
+function armRefresh() {
+  clearTimeout(refreshTimer);
+  void send("arm").catch(error => {
+    // The host caps pending timers per plugin across all open windows.
+    console.warn("Codeup review timer", error.message);
+    if (automatic) scheduleRefresh(300_000);
+  });
+}
+function deferListUpdate() {
+  // The branch combobox stays expanded inside its hidden popup.
+  return document.hidden || document.body.hasAttribute("aria-busy") || !quickFind.hidden ||
+    document.querySelector(".field-popup:not([hidden])") !== null;
+}
+function scheduleRefresh(delay, context = false) {
+  clearTimeout(context ? contextTimer : refreshTimer);
+  const timer = setTimeout(() => {
+    if (!ready || deferListUpdate()) {
+      scheduleRefresh(5000, context);
+      return;
+    }
+    if (automatic && !context) armRefresh();
+    if (context) void act("context");
+    else if (automatic && resume) void act("tick");
+  }, delay);
+  if (context) contextTimer = timer;
+  else refreshTimer = timer;
+}
+function scheduleCheck() {
+  if (!connected || !resume) return;
+  clearTimeout(checkTimer);
+  const generation = ++checkGeneration;
+  checkTimer = setTimeout(async () => {
+    try {
+      const data = await send("check", previousReviews);
+      if (generation !== checkGeneration) return;
+      if (data?.snapshot) previousReviews = data.snapshot;
+      if (data?.cold && automatic) scheduleRefresh(600, true);
+    } catch (error) {
+      if (generation === checkGeneration) console.warn("Codeup review count", error.message);
+    }
+  }, 400);
 }
 
 let countTicket, refreshTicket, requestedTicket, backgroundTimer;
@@ -161,7 +241,10 @@ async function revalidate(ticket) {
       scheduleBackground();
     } else {
       refreshTicket = undefined;
-      if (data?.review) render(data.review);
+      if (data?.review) {
+        render(data.review);
+        scheduleCheck();
+      }
     }
   } catch (error) {
     if (ticket !== refreshTicket) return;
@@ -260,6 +343,23 @@ function render(data) {
     const el = button("", () => act("select", row.key));
     el.append(iconNode("toolwindow-pull-requests"), node("span", "find-text", row.label));
     el.dataset.request = row.key;
+    const beside = () => act("beside", row.key);
+    el.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      if (!show(el)) return;
+      popup.classList.add("compact");
+      const list = node("div", "choices");
+      const item = pickerRow(t("beside"), beside, "diff-side-by-side");
+      list.append(item);
+      popup.append(list);
+      item.focus();
+    });
+    el.addEventListener("keydown", event => {
+      if (event.altKey && event.key === "Enter") {
+        event.preventDefault();
+        beside();
+      }
+    });
     el.append(node("span", "muted find-text", "   " + row.detail));
     el.title = row.label + "\n" + row.detail;
     fragment.append(el);
@@ -336,6 +436,7 @@ $("scope").onclick = () => {
     item.dataset.control = "list-options";
     list.append(item);
   }
+  if (connected) list.append(pickerRow(t("permissions"), () => act("button", "permissions"), "external-link"));
   if (reset) {
     const item = pickerRow(reset.label, () => act("button", "reset"), reset.icon);
     item.dataset.control = "reset";
@@ -523,8 +624,7 @@ function schedulePage() {
   scheduled = true;
   requestAnimationFrame(() => {
     scheduled = false;
-    if (refreshTicket != null || !quickFind.hidden || document.hidden || document.body.hasAttribute("aria-busy") || !requests.clientHeight ||
-        document.querySelector('[aria-expanded="true"]')) return;
+    if (refreshTicket != null || !requests.clientHeight || deferListUpdate()) return;
     const next = requests.querySelector("[data-next]:enabled");
     if (!next || requests.scrollHeight - requests.scrollTop - requests.clientHeight > 3 * next.offsetHeight) return;
     // Stop on an empty filtered page or a failed request. The explicit button remains available.
@@ -536,10 +636,11 @@ function schedulePage() {
 }
 requests.addEventListener("scroll", schedulePage);
 new ResizeObserver(schedulePage).observe(requests);
-new MutationObserver(schedulePage).observe(document.body, { subtree: true, attributeFilter: ["aria-expanded"] });
+new MutationObserver(schedulePage).observe(document.body, { subtree: true, attributeFilter: ["hidden"] });
 document.addEventListener("visibilitychange", schedulePage);
 document.addEventListener("visibilitychange", scheduleBackground);
 void act("load").then(() => {
   ready = true;
+  attachRestored();
   drainCommands();
 });

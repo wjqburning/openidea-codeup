@@ -4,6 +4,18 @@
 Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
 
+## Development build
+
+The [IDE shortcuts](user-guide.md#ide-shortcuts-in-the-development-build) use the same API 1.26 SDK. The connected build adds optional IDE events and a host-derived URL handler grant. See [permissions](permissions.md#optional-capabilities). Network requests still use only the existing Yunxiao OpenAPI host. The preview retains storage-only access and omits the connected commands, event subscriptions and polling.
+
+On macOS, a linked development build in OpenIDEA Local restored an open MR
+after restart and reused its tab when selected again. Closing and reopening
+the MR updated the pending list. A five-minute check picked up an external
+comment and delivered a notification. The detail tab loaded the new discussion
+on manual refresh. The sandbox run also covered creation, diffs, resolving
+discussions, approval and merging into a temporary branch. The Local host
+required a manifest without the marketplace screenshot entries.
+
 ## Background reads
 
 [#11698](https://github.com/l0ng-ai/openidea/pull/11698) lets the host run inbox queries, paging, counts, cached page refreshes, MR details and patch history, file trees, discussions, CI, branch comparisons and branch, member and label searches. The plugin keeps at most four requests in flight. A newer query replaces the previous one for that window or tab. Results are checked against the active list or comparison before display.

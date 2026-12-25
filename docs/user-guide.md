@@ -59,6 +59,23 @@ arrive. Changing the repository, account, scope or filters clears those counts.
 Cancelling the count leaves the list usable. The overview loads labels and linked work items
 when the information sidebar is visible.
 
+## IDE shortcuts in the development build
+
+- Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
+- With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the configured Codeup path. Unmatched links follow normal IDE handling. With a numeric repository override, use the MR number or paste the link into the inbox.
+- Right-click an inbox row and choose **Open to the right**, or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
+- In a detail tab, select two versions and choose **More → Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
+- Open or copy a commit link from Git Log or File History. From the project tree, editor tab or Git change lists, open one file at the checkout's HEAD. Local edits, deleted files and new untracked files may have no corresponding content there.
+- The Git branch popup offers creation and pending reviews. The status bar menu also switches scopes and opens plugin permissions. A creation notification can reopen the request in the IDE or browser.
+
+### Pending reviews and reminders
+
+The stripe badge and status bar count open requests still awaiting your review. A check reuses the unfiltered pending list when possible and scans up to five pages. A trailing **+** marks a lower bound, **…** means the scan is incomplete with no matches yet. Open the inbox to load the first count.
+
+Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests or increased comment counts on pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification takes you to **Needs my review**.
+
+With the optional events permission, Git and plugin setting changes trigger a context refresh. Without it, use **Refresh** after changing settings or switching remotes. Manual refresh remains available at all times.
+
 ## Find a merge request
 
 The first visit starts on **Created by me** with **Open** selected. Use the scope

@@ -8,13 +8,18 @@ case "${1-}" in
     out=target/preview/plugin
     mkdir -p "$out"
     cp -R plugin/locales plugin/web "$out/"
-    # Drop connected-only settings and the Git branch menu along with their permissions.
+    # Keep only the offline commands and views in the preview.
     awk '/^\[capabilities\]/{print; print "required = [\"storage\"]"; skip=1}
-         /^\[\[contributes.commands\]\]/{skip=0} !skip' plugin/plugin.toml |
+         /^id = "open"$/{skip=0; print "[[contributes.commands]]"} !skip' plugin/plugin.toml |
       sed 's/wjqburning.codeup"/wjqburning.codeup-preview"/; s/name = "Codeup"/name = "Codeup Preview"/' > "$out/plugin.toml"
     set -- --features preview ;;
   *) echo "usage: scripts/build.sh [--preview]" >&2; exit 2;;
 esac
+mkdir -p "$out/screenshots"
+sed -n 's|^path = "\(screenshots/[a-z0-9-]*\.png\)"$|\1|p' "$out/plugin.toml" |
+  while IFS= read -r image; do
+    cp "docs/$image" "$out/$image"
+  done
 # Rust embeds dependency source paths in panic locations even in stripped Wasm.
 # Encode flags separately so Cargo home paths containing spaces stay intact.
 separator=$(printf '\037')

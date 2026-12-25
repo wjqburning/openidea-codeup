@@ -4,6 +4,19 @@ use openidea_plugin::{LogLevel, host};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+pub(crate) fn request_number(value: &str) -> Option<u64> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == value)
+}
+
+pub(crate) fn request_link(input: &str) -> Option<(&str, &str)> {
+    let clean = input.split(['?', '#']).next()?.trim_end_matches('/');
+    let (repo, number) = clean.rsplit_once("/change/")?;
+    Some((codeup_web_repo(repo)?, number))
+}
+
 fn invalid_reference() -> String {
     tr(
         "Enter an MR link for this repository, !number or id:business-id.",
@@ -31,13 +44,8 @@ impl Api {
         let mut expected_repo = None;
         let mut by_id = false;
         let value = if input.starts_with("https://codeup.aliyun.com/") {
-            let url = input
-                .split(['?', '#'])
-                .next()
-                .ok_or_else(invalid_reference)?
-                .trim_end_matches('/');
-            let (repo, number) = url.rsplit_once("/change/").ok_or_else(invalid_reference)?;
-            expected_repo = Some(codeup_web_repo(repo).ok_or_else(invalid_reference)?);
+            let (repo, number) = request_link(input).ok_or_else(invalid_reference)?;
+            expected_repo = Some(repo);
             number
         } else if let Some(id) = input.strip_prefix("id:") {
             by_id = true;
@@ -57,11 +65,7 @@ impl Api {
             self.read_get(io, &format!("changeRequests/{}", enc(value)))
                 .await?
         } else {
-            let number = value
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0 && n.to_string() == value)
-                .ok_or_else(invalid_reference)?;
+            let number = request_number(value).ok_or_else(invalid_reference)?;
             if let Some(path) = expected_repo
                 && path != self.read_repository_path(io).await?
             {

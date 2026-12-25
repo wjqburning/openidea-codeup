@@ -20,6 +20,7 @@ pub(crate) enum Owner {
 pub(crate) enum Lane {
     List,
     Picker,
+    Monitor,
     InitialBranches,
     Branches,
     RecentReviewers,

@@ -2069,3 +2069,321 @@ fn reading_is_local_and_rejects_stale_file_keys() {
             .is_some()
     );
 }
+
+#[test]
+fn native_search_and_split_are_project_scoped_and_do_not_fetch_on_typing() {
+    use openidea_plugin::{
+        search::{SearchProvider, SearchTarget},
+        views::TabPlacement,
+    };
+    let host = web_inbox_host();
+    let ctx = host.invocation();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    let before = host.requests().len();
+    let results = Codeup.search("requests", "金额", 5, &ctx).unwrap();
+    assert_eq!(results.items[0].id, "!42");
+    let direct = Codeup.search("requests", "#41", 1, &ctx).unwrap();
+    let SearchTarget::Command { id, arg } = &direct.items[0].target else {
+        panic!()
+    };
+    Codeup.run_command(id, &ctx, arg.as_deref()).unwrap();
+    let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(
+        msg,
+        json!({"event":"command","action":"search","key":"!41"})
+    );
+    assert_eq!(host.requests().len(), before);
+    inbox_command(&host, json!({"id":3,"action":"beside","key":"mr:7:41"}));
+    let tabs = host.web_tabs();
+    let tab = tabs.values().next().unwrap();
+    assert_eq!(tab.placement, TabPlacement::BesideRight);
+    host.set_setting("repository", r#""other/team""#);
+    assert!(Codeup.run_command(id, &ctx, arg.as_deref()).is_err());
+    assert!(
+        Codeup
+            .search("requests", "金额", 5, &ctx)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[test]
+fn codeup_routes_only_the_active_repository_and_git_links_use_full_revisions() {
+    use openidea_plugin::{GitActionCommit, RepositoryInfo};
+    let sha = "a".repeat(40);
+    let host = web_inbox_host().with_git_action_commits(vec![GitActionCommit {
+        repository: "/demo".into(),
+        hash: sha.clone(),
+        subject: "test".into(),
+    }]);
+    host.set_project_root(Some("/demo"));
+    host.set_setting("repository", r#""team/demo""#);
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/demo".into(),
+        commit: Some(sha.clone()),
+        remotes: vec![(
+            "origin".into(),
+            "git@codeup.aliyun.com:team/demo.git".into(),
+        )],
+        ..Default::default()
+    }]);
+    let before = host.requests().len();
+    host.add_file("src/a #.rs", "test");
+    host.select_paths(&["/demo/src/a #.rs"]);
+    let ctx = host.invocation();
+    for link in [
+        "https://codeup.aliyun.com/other/demo/change/41",
+        "https://codeup.aliyun.com/team/demo/change/0",
+        "https://codeup.aliyun.com/team/demo/change/41/files",
+        "https://codeup.aliyun.com.evil/team/demo/change/41",
+    ] {
+        assert_eq!(
+            Codeup
+                .run_command("open-link", &ctx, Some(link))
+                .unwrap()
+                .as_deref(),
+            Some("unhandled")
+        );
+    }
+    assert!(host.view_messages().is_empty());
+    assert_eq!(
+        Codeup
+            .run_command(
+                "open-link",
+                &ctx,
+                Some("https://codeup.aliyun.com/team/demo/change/41?tab=files#id")
+            )
+            .unwrap(),
+        None
+    );
+    let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(msg["key"], "https://codeup.aliyun.com/team/demo/change/41");
+    Codeup.run_command("web-commit", &ctx, None).unwrap();
+    Codeup.run_command("web-file", &ctx, None).unwrap();
+    assert_eq!(
+        host.opened_urls(),
+        [
+            format!("https://codeup.aliyun.com/team/demo/commit/{sha}"),
+            format!("https://codeup.aliyun.com/team/demo/blob/{sha}/src/a%20%23.rs")
+        ]
+    );
+    assert!(Codeup.run_command("copy-commit", &ctx, None).is_err());
+    assert_eq!(
+        host.notifications_with_actions().last().unwrap().actions[0].command,
+        "permissions"
+    );
+    Codeup.run_command("permissions", &ctx, None).unwrap();
+    assert_eq!(host.opened_permissions(), 1);
+    assert_eq!(host.requests().len(), before);
+}
+
+#[test]
+fn review_timer_targets_its_window_and_revalidates_before_counting() {
+    let host = web_inbox_host();
+    host.set_setting("autoRefresh", "true");
+    let cmd = |msg| inbox_command(&host, msg);
+    let list = cmd(json!({"id":1,"action":"load"}));
+    cmd(json!({"id":2,"action":"arm"}));
+    let timers = host.timers();
+    let (id, ms) = timers
+        .iter()
+        .find(|(k, _)| k.starts_with("reviews:"))
+        .unwrap();
+    assert_eq!(*ms, 300_000);
+    let due = host.fire_timer(id).unwrap();
+    Codeup.handle_events(&[due], &host.invocation());
+    let event: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(event, json!({"event":"reviewDue","window":[1,2,3,4]}));
+    let tick = cmd(json!({"id":3,"action":"tick"}));
+    let ticket = tick["review"]["refreshTicket"].as_u64().unwrap();
+    let before = host.requests().len();
+    let result = cmd(json!({"id":4,"action":"revalidate","key":ticket}));
+    assert!(host.requests().len() > before);
+    assert_eq!(result["review"]["listId"], list["review"]["listId"]);
+    cmd(json!({"id":5,"action":"arm"}));
+    host.set_setting("autoRefresh", "false");
+    cmd(json!({"id":6,"action":"arm"}));
+    assert!(!host.timers().contains_key(id));
+    cmd(json!({"id":7,"action":"release"}));
+}
+
+#[test]
+fn restored_tab_rebinds_to_new_mount_and_keeps_its_original_key() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    inbox_command(&host, json!({"id":3,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    release_sessions(&host, &key);
+    let cmd = |mut msg: Value| {
+        let id = msg["id"].clone();
+        msg["window"] = json!([5, 6, 7, 8]);
+        let start = host.view_messages().len();
+        Codeup
+            .handle(
+                "codeup",
+                ViewEvent::Message(msg.to_string()),
+                &host.invocation(),
+            )
+            .unwrap();
+        finish_reads(&host);
+        let reply = host.view_messages()[start..]
+            .iter()
+            .map(|(_, s)| serde_json::from_str::<Value>(s).unwrap())
+            .find(|v| v["id"] == id)
+            .unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["data"].clone()
+    };
+    cmd(json!({"id":4,"action":"load"}));
+    cmd(json!({"id":5,"action":"scope","key":"all"}));
+    let load = json!({"id":6,"action":"load","revision":0,"window":[1,2,3,4],"visible":true});
+    assert_eq!(
+        editor_message(&host, &tab, &key, load)["data"]["overview"]["number"],
+        "41"
+    );
+    cmd(json!({"id":7,"action":"attach","key":[1,2,3,5]}));
+    assert_ne!(
+        cmd(json!({"id":8,"action":"scope","key":"all"}))["review"]["selected"],
+        "mr:7:41"
+    );
+    cmd(json!({"id":9,"action":"attach","key":[1,2,3,4]}));
+    assert_eq!(
+        cmd(json!({"id":10,"action":"scope","key":"all"}))["review"]["selected"],
+        "mr:7:41"
+    );
+    cmd(json!({"id":11,"action":"select","key":"mr:7:41"}));
+    assert_eq!(host.web_tabs().len(), 1);
+    let before = host.view_messages().len();
+    editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":12,"action":"load","revision":1,"window":[1,2,3,4],"visible":true}),
+    );
+    assert!(
+        host.view_messages()[before..]
+            .iter()
+            .any(|(_, s)| serde_json::from_str::<Value>(s).unwrap()["event"] == "updated")
+    );
+}
+
+#[test]
+fn native_review_monitor_deduplicates_notifications_and_ignores_other_sessions() {
+    let host = web_inbox_host();
+    let data = inbox_command(&host, json!({"id":1,"action":"load"}));
+    assert_eq!(data["automatic"], false);
+    let check = |key: Value| {
+        inbox_command(&host, json!({"id":10,"action":"check","key":key}))["snapshot"].clone()
+    };
+    let baseline = check(Value::Null);
+    let count = baseline["counts"].as_object().unwrap().len();
+    assert!(count > 0);
+    assert_eq!(host.view_badges()["codeup"], count.to_string());
+    assert!(
+        host.status_items()["reviews"]
+            .text
+            .ends_with(&count.to_string())
+    );
+    assert!(!host.status_menu("reviews").is_empty());
+    let mut old = baseline.clone();
+    old["counts"] = json!({});
+    check(old.clone());
+    assert!(host.notifications().is_empty());
+    host.set_setting("autoRefresh", "true");
+    host.set_setting("reviewNotifications", "true");
+    let fresh = check(old.clone());
+    assert_eq!(host.notifications_with_actions().len(), 1);
+    check(fresh);
+    old["session"] = json!("other");
+    check(old);
+    assert_eq!(host.notifications_with_actions().len(), 1);
+    assert_eq!(
+        host.notifications_with_actions()[0].actions[0].command,
+        "pending"
+    );
+}
+
+#[test]
+fn repository_events_coalesce_and_close_only_the_matching_project() {
+    use crate::view::inbox::PaneId;
+    use openidea_plugin::{Event, RepositoryInfo};
+    let host = web_inbox_host();
+    host.set_project_root(Some("/demo"));
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/demo".into(),
+        ..Default::default()
+    }]);
+    let ctx = host.invocation();
+    let pane = PaneId::new(&ctx, [1, 2, 3, 4]).unwrap();
+    let original = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let refreshed = inbox_command(&host, json!({"id":2,"action":"context"}));
+    assert_eq!(original["review"]["listId"], refreshed["review"]["listId"]);
+    assert_eq!(original["review"]["resume"], refreshed["review"]["resume"]);
+    let before = host.view_messages().len();
+    Codeup.handle_events(&[Event::VcsChanged("/other".into())], &ctx);
+    assert_eq!(host.view_messages().len(), before);
+    Codeup.handle_events(
+        &[
+            Event::VcsChanged("/demo".into()),
+            Event::Other {
+                kind: "settings-changed".into(),
+                data: "{}".into(),
+            },
+        ],
+        &ctx,
+    );
+    let messages = host.view_messages();
+    assert_eq!(messages.len(), before + 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&messages[before].1).unwrap()["event"],
+        "contextChanged"
+    );
+    Codeup.handle_events(&[Event::ProjectClosed("/demo".into())], &ctx);
+    assert!(pane.state().is_some());
+    host.set_project_root(None);
+    Codeup.handle_events(&[Event::ProjectClosed("/demo".into())], &host.invocation());
+    assert!(pane.state().is_none());
+}
+
+#[test]
+fn ide_events_require_consent_and_plain_branch_menu_checks_the_root() {
+    use openidea_plugin::{EventKind, GitActionContext};
+    let host = branch_host(&["/demo"], "main", false);
+    Codeup.activate(&host.context("wjqburning.codeup")).unwrap();
+    assert!(host.subscriptions().is_empty());
+    let host = host.with_capabilities(&["events", "vcs.read", "project.read"]);
+    Codeup.activate(&host.context("wjqburning.codeup")).unwrap();
+    assert_eq!(
+        host.subscriptions(),
+        [
+            EventKind::SettingsChanged,
+            EventKind::VcsChanged,
+            EventKind::ProjectClosed
+        ]
+        .into()
+    );
+    let host = host.with_git_action_context(GitActionContext {
+        repositories: vec!["/other".into()],
+        branch: None,
+    });
+    assert!(
+        Codeup
+            .run_command("new-mr", &host.invocation(), None)
+            .is_err()
+    );
+    assert!(host.view_messages().is_empty());
+    let host = host.with_git_action_context(GitActionContext {
+        repositories: vec!["/demo".into()],
+        branch: None,
+    });
+    Codeup
+        .run_command("new-mr", &host.invocation(), None)
+        .unwrap();
+    let message: Value = serde_json::from_str(&host.view_messages()[0].1).unwrap();
+    assert_eq!(
+        message,
+        json!({"event":"command","action":"button","key":"new-mr"})
+    );
+}
