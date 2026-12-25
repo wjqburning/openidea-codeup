@@ -158,6 +158,7 @@ fn switch_cancels_the_previous_query_and_rejects_stale_roots() {
     for msg in [
         json!({"id":4,"action":"repository","key":client}),
         json!({"id":5,"action":"button","key":"new-mr","checkout":client}),
+        json!({"id":6,"action":"reference","key":{"row":"mr:7:41","operation":"web"},"resume":initial["review"]["resume"],"checkout":client}),
     ] {
         begin_inbox(&host, msg);
         let data: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
@@ -165,8 +166,9 @@ fn switch_cancels_the_previous_query_and_rejects_stale_roots() {
     }
     assert_eq!(host.requests().len(), count);
     assert!(host.web_tabs().is_empty());
+    assert!(host.opened_urls().is_empty());
     host.set_setting("repository", r#""7""#);
-    let manual = inbox_command(&host, json!({"id":6,"action":"context","checkout":server}));
+    let manual = inbox_command(&host, json!({"id":7,"action":"context","checkout":server}));
     assert_eq!(manual["repositories"], json!([]));
     assert!(manual["checkout"].is_null());
 }
@@ -218,4 +220,129 @@ fn duplicate_checkouts_of_one_remote_keep_distinct_detail_tabs_and_drafts() {
         let params: Value = serde_json::from_str(draft.params.as_deref().unwrap()).unwrap();
         assert_eq!(params["repository"], format!("{name} · cart"));
     }
+}
+
+#[test]
+fn current_branch_uses_the_selected_root_and_opens_only_a_unique_match() {
+    let host = workspace();
+    let data = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let client = &data["repositories"][0]["id"];
+    let server = &data["repositories"][1]["id"];
+    assert_eq!(&data["checkout"], client);
+    let lookup = |id, root: &Value| {
+        inbox_command(
+            &host,
+            json!({"id":id,"action":"button","key":"current-branch","checkout":root}),
+        )
+    };
+    let association = || {
+        inbox_command(
+            &host,
+            json!({"id":20,"action":"association","checkout":client}),
+        )
+    };
+    assert_eq!(association(), "mr:7:41");
+    let count = host.requests().len();
+    assert_eq!(association(), "mr:7:41");
+    assert_eq!(host.requests().len(), count);
+    assert!(host.web_tabs().is_empty());
+    let opened = lookup(2, client);
+    assert_eq!(opened["review"]["selected"], "mr:7:41", "{opened}");
+    assert_eq!(host.web_tabs().len(), 1);
+    inbox_command(
+        &host,
+        json!({"id":3,"action":"repository","key":server,"checkout":client}),
+    );
+    assert!(
+        inbox_command(
+            &host,
+            json!({"id":21,"action":"association","checkout":server})
+        )
+        .is_null()
+    );
+    let other = lookup(4, server);
+    assert_eq!(
+        other["review"]["resume"]["query"]["source"], "release",
+        "{other}"
+    );
+    assert_eq!(other["review"]["resume"]["query"]["scope"], "All");
+    assert_eq!(host.web_tabs().len(), 1);
+    assert!(
+        !host
+            .requests()
+            .iter()
+            .any(|r| r.url.contains("search=feature") || r.url.contains("sourceBranch="))
+    );
+    let cleared = inbox_command(
+        &host,
+        json!({"id":5,"action":"button","key":"clear-source","checkout":server}),
+    );
+    assert!(cleared["review"]["resume"]["query"]["source"].is_null());
+}
+
+#[test]
+fn branch_lookup_excludes_forks_and_keeps_paging_until_the_end() {
+    let host = workspace();
+    let data = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let client = &data["repositories"][0]["id"];
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        assert!(path.contains("/changeRequests?page="));
+        let page: usize = path
+            .split_once("page=")
+            .unwrap()
+            .1
+            .split('&')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let template = sample::response("/repositories/7/changeRequests/41", None).unwrap();
+        let items: Vec<Value> = (1..=crate::api::PAGE)
+            .map(|k| {
+                let mut row = template.clone();
+                row["localId"] = json!((page - 1) * crate::api::PAGE + k);
+                if k != 1 {
+                    row["sourceBranch"] = json!("feature/checkout-other");
+                }
+                if page < 5 {
+                    row["sourceProjectId"] = json!(8);
+                }
+                row
+            })
+            .collect();
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("X-Total".into(), (6 * crate::api::PAGE).to_string())],
+            body: serde_json::to_vec(&items).unwrap(),
+        })
+    });
+    assert!(
+        inbox_command(
+            &host,
+            json!({"id":10,"action":"association","checkout":client})
+        )
+        .is_null()
+    );
+    let before = host.requests().len();
+    let partial = inbox_command(
+        &host,
+        json!({"id":2,"action":"button","key":"current-branch","checkout":client}),
+    );
+    assert_eq!(host.requests().len() - before, 5);
+    assert!(host.web_tabs().is_empty());
+    assert_eq!(
+        partial["review"]["rows"].as_array().unwrap().len(),
+        1,
+        "{partial}"
+    );
+    let rest = inbox_command(
+        &host,
+        json!({"id":3,"action":"button","key":"openidea.loadMore","checkout":client}),
+    );
+    assert_eq!(rest["review"]["rows"].as_array().unwrap().len(), 2);
+    assert!(host.web_tabs().is_empty());
 }

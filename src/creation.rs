@@ -98,6 +98,15 @@ pub(crate) fn ai_review_limit(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(crate) enum Action {
+    CheckDuplicate {
+        source: String,
+        target: String,
+    },
+    OpenExisting {
+        source: String,
+        target: String,
+        number: u64,
+    },
     LocalForm,
     SaveForm {
         form: Option<local::Form>,
@@ -269,6 +278,7 @@ pub(crate) struct Session {
     last_revision: u32,
     commit: Option<CommitPreview>,
     unconfirmed: bool,
+    existing: Option<Mr>,
     pub(crate) created: Option<Mr>,
 }
 
@@ -291,6 +301,7 @@ impl Session {
             last_revision: 0,
             commit: None,
             unconfirmed: false,
+            existing: None,
             created: None,
         }
     }
@@ -334,6 +345,7 @@ impl Session {
                     .filter(|tip| tip.listed == sha)
                     .ok_or_else(stale_comparison)?;
                 tip.selected = sha;
+                self.existing = None;
                 // Equal branches don't trigger a new comparison to retire the old one.
                 self.comparison = None;
                 self.comparison_id = 0;
@@ -534,6 +546,7 @@ impl Session {
                 openidea_plugin::host::open_url(&url).map_err(|error| error.to_string())?;
                 Ok(json!(null))
             }
+            Action::CheckDuplicate { .. } | Action::OpenExisting { .. } => Err(stale_comparison()),
             Action::Submit { draft } => self.submit(&draft),
         }
     }
@@ -789,6 +802,11 @@ fn bounded(s: &str, bytes: usize) -> &str {
     &s[..s.floor_char_boundary(s.len().min(bytes))]
 }
 
+pub(crate) enum Origin {
+    Existing,
+    Created,
+}
+
 mod editor {
     use super::*;
     use openidea_plugin::{
@@ -798,12 +816,12 @@ mod editor {
     use std::cell::{Cell, RefCell};
 
     pub(crate) const TAB: &str = "create-mr";
-    type OpenCreated = Box<dyn FnOnce(Mr) -> Result<(), Error>>;
+    type OpenRequest = Box<dyn Fn(Mr, Origin) -> Result<(), Error>>;
 
     struct Editor {
         session: Session,
         local: local::Local,
-        open_created: Option<OpenCreated>,
+        open_request: Option<OpenRequest>,
     }
 
     thread_local! {
@@ -826,7 +844,7 @@ mod editor {
         key: &str,
         api: &Api,
         source: Option<crate::api::Branch>,
-        open_created: impl FnOnce(Mr) -> Result<(), Error> + 'static,
+        open_request: impl Fn(Mr, Origin) -> Result<(), Error> + 'static,
     ) -> Result<(), Error> {
         use sha2::{Digest, Sha256};
         // Branch commands must never replace a draft started in the inbox.
@@ -863,7 +881,7 @@ mod editor {
                     Editor {
                         session,
                         local,
-                        open_created: Some(Box::new(open_created)),
+                        open_request: Some(Box::new(open_request)),
                     }
                 });
         });
@@ -928,7 +946,7 @@ mod editor {
                 request.action,
                 Action::SelectBranch { .. } | Action::Submit { .. }
             ) {
-                owner.cancel(&[Lane::Compare, Lane::CommitPreview]);
+                owner.cancel(&[Lane::Compare, Lane::CommitPreview, Lane::Duplicate]);
             }
             if let Action::Compare { source, target, .. } | Action::CommitNotes { source, target } =
                 &request.action
@@ -945,6 +963,31 @@ mod editor {
                     }
                     with_session(&key, |s| s.handle_in(request.action, None))
                 });
+                return Ok(());
+            }
+            if let Action::OpenExisting {
+                source,
+                target,
+                number,
+            } = &request.action
+            {
+                let result = EDITORS.with_borrow(|editors| {
+                    let editor = editors.get(&key).ok_or_else(stale_comparison)?;
+                    let mr = editor
+                        .session
+                        .existing
+                        .as_ref()
+                        .filter(|m| {
+                            m.local_id == *number
+                                && m.source_branch == *source
+                                && m.target_branch == *target
+                        })
+                        .ok_or_else(stale_comparison)?;
+                    let open = editor.open_request.as_ref().ok_or_else(stale_comparison)?;
+                    open(mr.clone(), Origin::Existing).map_err(|e| e.to_string())?;
+                    Ok::<_, String>(Value::Null)
+                });
+                owner.reply(request.id, result);
                 return Ok(());
             }
             let (result, completion) = EDITORS.with(|editors| {
@@ -976,7 +1019,7 @@ mod editor {
                         .session
                         .created
                         .clone()
-                        .zip(editor.open_created.take())
+                        .zip(editor.open_request.take())
                 } else {
                     None
                 };
@@ -988,7 +1031,7 @@ mod editor {
             };
             crate::view::send_reply(TAB, &message.key, request.id, response)?;
             if let Some((mr, open_created)) = completion
-                && open_created(mr).is_ok()
+                && open_created(mr, Origin::Created).is_ok()
             {
                 host::close_web_tab(TAB, &message.key)?;
             }

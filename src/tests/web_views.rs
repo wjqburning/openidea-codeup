@@ -78,18 +78,86 @@ fn inbox_command(host: &MockHost, message: Value) -> Value {
 }
 
 #[test]
+fn inbox_references_use_current_rows_without_opening_tabs_or_fetching_details() {
+    let host = web_inbox_host();
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let mut response = sample::response(path, None).unwrap();
+        if path.split('?').next().unwrap().ends_with("/changeRequests") {
+            for row in response.as_array_mut().unwrap() {
+                row["detailUrl"] =
+                    json!("https://codeup.aliyun.com/team/demo/change/41?tab=files#L2");
+            }
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&response).unwrap(),
+        })
+    });
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    let list = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    let action = |row: &str, operation: &str| json!({"id":3,"action":"reference","resume":list["review"]["resume"],"key":{"row":row,"operation":operation}});
+    let sent = host.requests().len();
+    let rejected = |h: &MockHost, msg: Value| {
+        begin_inbox(h, msg);
+        let reply: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+        assert!(reply["error"].is_string(), "{reply}");
+    };
+    rejected(&host, action("mr:7:41", "link"));
+    assert_eq!(host.clipboard(), None);
+    assert_eq!(
+        host.notifications_with_actions().last().unwrap().actions[0].command,
+        "permissions"
+    );
+    let host = host.with_capabilities(&[
+        "secrets",
+        "storage",
+        "net:openapi-rdc.aliyuncs.com",
+        "project.read",
+        "vcs.read",
+        "clipboard",
+    ]);
+    let url = "https://codeup.aliyun.com/team/demo/change/41";
+    for (op, value) in [
+        ("link", url),
+        ("source", "feature/checkout"),
+        ("target", "main"),
+    ] {
+        assert_eq!(inbox_command(&host, action("mr:7:41", op)), Value::Null);
+        assert_eq!(host.clipboard().as_deref(), Some(value));
+    }
+    let mut stale = action("mr:7:41", "web");
+    stale["resume"]["tag"] = json!("previous");
+    rejected(&host, stale);
+    rejected(&host, action("mr:8:41", "web"));
+    rejected(&host, action("mr:7:42", "web"));
+    assert!(host.opened_urls().is_empty());
+    inbox_command(&host, action("mr:7:41", "web"));
+    assert_eq!(host.opened_urls(), [url]);
+    assert_eq!(host.requests().len(), sent);
+    assert!(host.web_tabs().is_empty());
+}
+
+#[test]
 fn refresh_discards_the_old_inbox_when_the_repository_is_unlinked() {
     let host = web_inbox_host();
     host.set_project_root(Some("/demo"));
     inbox_command(&host, json!({"id":1, "action":"load"}));
     let all = inbox_command(&host, json!({"id":2, "action":"scope", "key":"all"}));
-    assert!(
-        all["review"]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["key"] == "mr:7:41")
-    );
+    let row = all["review"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "mr:7:41")
+        .unwrap();
+    assert_eq!(row["source"], "feature/checkout");
+    assert_eq!(row["target"], "main");
+    assert!(row["author"].is_string() && row["state"].is_string());
+    assert!(row["detail"].as_str().unwrap().contains("Comments"));
     host.set_setting("repository", r#""""#);
     host.set_vcs_remotes(&[("origin", "https://github.com/example/repo.git")]);
     let refreshed = inbox_command(&host, json!({"id":3, "action":"button", "key":"refresh"}));
@@ -469,6 +537,47 @@ fn submitted_search_preserves_filters_across_direct_navigation_and_clears() {
 }
 
 #[test]
+fn preload_requires_current_list_and_never_opens_a_tab_or_replays_a_write() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    let data = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    let list = data["review"]["listId"].as_u64().unwrap();
+    let warm = |list| {
+        inbox_command(
+            &host,
+            json!({"id":3,"action":"preload","key":{"list":list,"row":"mr:7:41"}}),
+        )
+    };
+    let before = host.requests().len();
+    warm(list + 1);
+    assert_eq!(host.requests().len(), before);
+    warm(list);
+    warm(list);
+    assert_eq!(host.requests().len(), before + 2);
+    assert!(host.web_tabs().is_empty());
+    inbox_command(&host, json!({"id":4,"action":"select","key":"mr:7:41"}));
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let opened = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":5,"revision":0,"action":"load"}),
+    );
+    assert!(opened["data"]["overview"]["title"].is_string(), "{opened}");
+    assert_eq!(opened["timing"]["calls"], 0);
+    assert_eq!(host.requests().len(), before + 2);
+    let refreshed = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":6,"revision":1,"action":"load"}),
+    );
+    assert_eq!(refreshed["timing"]["calls"], 2);
+    assert!(refreshed["timing"]["network"].is_number());
+    assert!(refreshed["timing"]["plugin"].is_number());
+}
+
+#[test]
 fn web_inbox_to_revision_bound_review() {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);
@@ -743,6 +852,15 @@ fn inbox_label_editor_requires_confirmation_and_keeps_the_created_label_selectab
 
 #[test]
 fn switching_inbox_scopes_keeps_pages_until_the_list_is_replaced() {
+    check_scope_pages(false);
+}
+
+#[test]
+fn preloaded_page_survives_scope_switch_until_refresh() {
+    check_scope_pages(true);
+}
+
+fn check_scope_pages(preload: bool) {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);
     inbox(json!({"id":1, "action":"load"}));
@@ -771,7 +889,13 @@ fn switching_inbox_scopes_keeps_pages_until_the_list_is_replaced() {
         })
     });
     let first = inbox(json!({"id":2,"action":"scope","key":"all"}));
+    let before = host.requests().len();
+    if preload {
+        inbox(json!({"id":23,"action":"preload","key":{"list":first["review"]["listId"]}}));
+        assert_eq!(host.requests().len(), before + 1);
+    }
     let more = inbox(json!({"id":3,"action":"button","key":"openidea.loadMore"}));
+    assert_eq!(host.requests().len(), before + 1);
     assert_eq!(
         more["review"]["rows"].as_array().unwrap().last().unwrap()["key"],
         "mr:7:99"
@@ -1636,8 +1760,15 @@ fn oversized_change_tree_does_not_block_overview_or_commits() {
     let retry = ask("fileTree", 1);
     assert!(retry["data"]["count"].as_u64().unwrap() > 0);
     let reads = host.requests().len();
-    assert_eq!(ask("fileTree", 1), retry);
-    assert_eq!(ask("commits", 1), history);
+    for (action, mut fetched) in [("fileTree", retry), ("commits", history)] {
+        let mut cached = ask(action, 1);
+        assert_eq!(cached["timing"]["calls"], 0);
+        assert!(fetched["timing"]["calls"].as_u64().unwrap() > 0);
+        for reply in [&mut cached, &mut fetched] {
+            reply.as_object_mut().unwrap().remove("timing");
+        }
+        assert_eq!(cached, fetched);
+    }
     assert_eq!(host.requests().len(), reads);
 }
 
@@ -1713,6 +1844,14 @@ fn creation_review_tracks_confirmed_branch_choices_and_current_revision() {
         let picked = select(name);
         assert!(picked.get("error").is_none(), "{picked}");
     }
+    let duplicate = ask(json!({"id":14,"action":"checkDuplicate","source":source,"target":"main"}));
+    assert_eq!(duplicate["data"]["existing"]["number"], 42, "{duplicate}");
+    let existing =
+        json!({"id":15,"action":"openExisting","number":42,"source":source,"target":"main"});
+    assert!(ask(existing.clone()).get("error").is_none());
+    assert_eq!(host.web_tabs().len(), 2);
+    assert!(select(source).get("error").is_none());
+    assert!(ask(existing).get("error").is_some());
     let pending=ViewEvent::from_tab_message(&key,json!({"id":20,"action":"compare","source":source,"target":"main","list":"files","offset":0}).to_string());
     Codeup
         .handle("create-mr", pending, &host.invocation())
@@ -2251,7 +2390,9 @@ fn restored_tab_rebinds_to_new_mount_and_keeps_its_original_key() {
         cmd(json!({"id":8,"action":"scope","key":"all"}))["review"]["selected"],
         "mr:7:41"
     );
+    assert!(!crate::view::inline::tab_bound(&key, &host.invocation()));
     cmd(json!({"id":9,"action":"attach","key":[1,2,3,4]}));
+    assert!(crate::view::inline::tab_bound(&key, &host.invocation()));
     assert_eq!(
         cmd(json!({"id":10,"action":"scope","key":"all"}))["review"]["selected"],
         "mr:7:41"
@@ -2298,7 +2439,7 @@ fn native_review_monitor_deduplicates_notifications_and_ignores_other_sessions()
     host.set_setting("reviewNotifications", "true");
     let fresh = check(old.clone());
     assert_eq!(host.notifications_with_actions().len(), 1);
-    check(fresh);
+    check(fresh.clone());
     old["session"] = json!("other");
     check(old);
     assert_eq!(host.notifications_with_actions().len(), 1);
@@ -2306,6 +2447,18 @@ fn native_review_monitor_deduplicates_notifications_and_ignores_other_sessions()
         host.notifications_with_actions()[0].actions[0].command,
         "pending"
     );
+    let mut edited = fresh;
+    let (_, first) = edited["counts"]
+        .as_object_mut()
+        .unwrap()
+        .iter_mut()
+        .next()
+        .unwrap();
+    first["summary"] = json!("previous-title");
+    let latest = check(edited);
+    assert_eq!(host.notifications_with_actions().len(), 2);
+    check(latest);
+    assert_eq!(host.notifications_with_actions().len(), 2);
 }
 
 #[test]
@@ -2390,4 +2543,118 @@ fn ide_events_require_consent_and_plain_branch_menu_checks_the_root() {
         message,
         json!({"event":"command","action":"button","key":"new-mr"})
     );
+}
+
+#[test]
+fn saved_search_replays_filters_and_scope_after_release_without_storing_links() {
+    let host = web_inbox_host();
+    let send = |m| inbox_command(&host, m);
+    send(json!({"id":1,"action":"load"}));
+    send(json!({"id":2,"action":"scope","key":"all"}));
+    send(json!({"id":3,"action":"search","key":"cart"}));
+    let list = send(json!({"id":4,"action":"options","key":{"order":"createdAsc"}}));
+    let expected = &list["review"]["resume"]["query"];
+    let tag = &list["review"]["history"][0]["tag"];
+    assert!(tag.is_string(), "{list}");
+    send(json!({"id":5,"action":"search","key":"!41"}));
+    send(json!({"id":6,"action":"scope","key":"mine"}));
+    send(json!({"id":7,"action":"release"}));
+    let list = send(json!({"id":8,"action":"load"}));
+    let resume = &list["review"]["resume"];
+    assert_eq!(list["review"]["history"].as_array().unwrap().len(), 2);
+    let recalled = send(json!({"id":9,"action":"recall","key":tag,"resume":resume}));
+    assert_eq!(&recalled["review"]["resume"]["query"], expected);
+    assert_eq!(recalled["scopes"][2]["selected"], true);
+    assert_eq!(recalled["review"]["history"].as_array().unwrap().len(), 2);
+    for n in 0..12 {
+        send(json!({"id":10+n,"action":"search","key":format!("search{n}")}));
+    }
+    let recent = send(json!({"id":27,"action":"context"}));
+    let history = recent["review"]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 10);
+    assert!(history[0]["label"].as_str().unwrap().contains("search11"));
+    let cleared = send(
+        json!({"id":28,"action":"button","key":"clear-history","resume":recent["review"]["resume"]}),
+    );
+    assert!(cleared["review"]["history"].is_null());
+    assert_eq!(cleared["review"]["resume"], recent["review"]["resume"]);
+}
+
+#[test]
+fn read_state_survives_reload_and_changes_on_new_list_revision() {
+    let host = web_inbox_host();
+    let send = |m| inbox_command(&host, m);
+    send(json!({"id":1,"action":"load"}));
+    let list = send(json!({"id":2,"action":"scope","key":"all"}));
+    let unread = |l: &Value| {
+        l["review"]["unread"]
+            .as_array()
+            .is_some_and(|rows| rows.contains(&json!("mr:7:41")))
+    };
+    assert!(unread(&list));
+    let mark = |read| {
+        send(
+            json!({"id":3,"action":"mark","resume":list["review"]["resume"],"key":{"row":"mr:7:41","read":read}}),
+        )
+    };
+    let sent = host.requests().len();
+    assert!(!unread(&mark(true)));
+    assert!(unread(&mark(false)));
+    assert_eq!(host.requests().len(), sent);
+    send(json!({"id":4,"action":"select","key":"mr:7:41"}));
+    let ((tab, key), _) = host.web_tabs().into_iter().next().unwrap();
+    Codeup
+        .handle(
+            &tab,
+            ViewEvent::from_tab_message(
+                &key,
+                json!({"action":"load","id":1,"revision":0,"visible":true}).to_string(),
+            ),
+            &host.invocation(),
+        )
+        .unwrap();
+    finish_reads(&host);
+    assert!(!unread(&send(json!({"id":5,"action":"context"}))));
+    assert!(unread(&mark(false)));
+    assert!(!unread(&send(
+        json!({"id":51,"action":"select","key":"mr:7:41"})
+    )));
+    assert!(unread(&mark(false)));
+    for visible in [false, true] {
+        Codeup
+            .handle(
+                &tab,
+                ViewEvent::from_tab_visibility(&key, visible),
+                &host.invocation(),
+            )
+            .unwrap();
+    }
+    assert!(!unread(&send(json!({"id":52,"action":"context"}))));
+    send(json!({"id":6,"action":"release"}));
+    assert!(!unread(&send(json!({"id":7,"action":"load"}))));
+    let now = std::rc::Rc::new(std::cell::Cell::new(0));
+    let day = now.clone();
+    host.on_fetch(move |req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let mut data = sample::response(path, None).unwrap();
+        if let Some(rows) = data.as_array_mut() {
+            for row in rows {
+                row["updatedAt"] = json!(format!("2026-10-0{}T08:00:00Z", day.get() + 1));
+            }
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    let refresh = || send(json!({"id":8,"action":"button","key":"refresh"}));
+    refresh();
+    assert!(!unread(&mark(true)));
+    assert!(!unread(&refresh()));
+    now.set(1);
+    assert!(unread(&refresh()));
 }

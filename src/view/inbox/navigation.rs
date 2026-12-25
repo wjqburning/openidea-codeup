@@ -34,17 +34,35 @@ pub(super) fn edit<T>(key: &PaneId, f: impl FnOnce(&mut Inbox) -> ResultOf<T>) -
 impl Plan {
     pub(super) fn handles(action: &Action) -> bool {
         match action {
-            Action::Revalidate(_)
+            Action::Preload { .. }
+            | Action::Revalidate(_)
             | Action::Counts(_)
             | Action::Options(_)
             | Action::Scope(_)
             | Action::Apply(_)
+            | Action::Recall(_)
             | Action::Search(_)
             | Action::Filter(_)
             | Action::Lookup { .. } => true,
             Action::Button(id) => {
-                matches!(id.as_str(), LOAD_MORE | "retry-page" | "reset")
-                    || id.starts_with("openidea.choice.")
+                matches!(
+                    id.as_str(),
+                    LOAD_MORE
+                        | "retry-page"
+                        | "reset"
+                        | "current-branch"
+                        | "current-files"
+                        | "current-unresolved"
+                ) || id.starts_with("openidea.choice.")
+                    || matches!(
+                        id.as_str(),
+                        "clear-source"
+                            | "clear-author"
+                            | "clear-reviewer"
+                            | "clear-kinds"
+                            | "clear-target"
+                            | "clear-label"
+                    )
             }
             _ => false,
         }
@@ -54,6 +72,17 @@ impl Plan {
         let Owner::Inbox(key) = owner.clone() else {
             unreachable!()
         };
+        if let Self::Action(Action::Preload { list, row }) = self {
+            let lane = if row.is_some() {
+                Lane::WarmDetail
+            } else {
+                Lane::WarmPage
+            };
+            owner.start(lane, id, |io| async move {
+                background::preload(&key, &io, list, row).await
+            });
+            return;
+        }
         if let Self::Action(action @ (Action::Filter(_) | Action::Lookup { .. })) = self {
             owner.start(Lane::Picker, id, |io| async move {
                 picker(&key, &io, action).await
@@ -70,13 +99,17 @@ impl Plan {
             });
             return;
         }
-        owner.cancel(&[Lane::Picker]);
+        owner.cancel(&[Lane::Picker, Lane::WarmPage, Lane::WarmDetail]);
         let previous = edit(&key, |i| Ok(i.tickets())).ok();
         owner.start(Lane::List, id, |io| async move {
             let next = match self {
                 Self::Action(action) => Some(action),
                 Self::Refresh(plan) => {
-                    Owner::Inbox(key.clone()).cancel(&[Lane::Monitor]);
+                    Owner::Inbox(key.clone()).cancel(&[
+                        Lane::Monitor,
+                        Lane::Association,
+                        Lane::Worktree,
+                    ]);
                     let Restore {
                         project,
                         resume,
@@ -91,7 +124,7 @@ impl Plan {
                     };
                     refresh(&key, &io, api, resume, context_changed).await?;
                     if let Some(action) = intent
-                        && can_resume(&key, previous.as_deref())?
+                        && access(&key, |pane| Ok(pane.can_resume(previous.as_deref())))?
                     {
                         let placement = action.placement();
                         match action {
@@ -137,15 +170,6 @@ impl Plan {
     }
 }
 
-// An intent from a reclaimed WebView only applies to the restored account,
-// repository, window and query. A row can come from a later page.
-fn can_resume(key: &PaneId, previous: Option<&str>) -> ResultOf<bool> {
-    access(key, |p| {
-        Ok(
-            matches!(&*p.state.borrow(),Ok(Some(i)) if previous.is_none_or(|tag|tag==Resume::tag(&i.session,&i.list.query))),
-        )
-    })
-}
 async fn restore_selection(
     key: &PaneId,
     io: &Read,
@@ -222,6 +246,7 @@ async fn refresh(
         Ok(a) => a,
         Err(e) => {
             monitor::display(None);
+            detail::inline::retire(key.window);
             return access(key, |pane| {
                 *pane.state.borrow_mut() = Err(e);
                 Ok(())
@@ -229,6 +254,7 @@ async fn refresh(
         }
     }) else {
         monitor::display(None);
+        detail::inline::retire(key.window);
         return access(key, |pane| {
             *pane.state.borrow_mut() = Ok(None);
             Ok(())
@@ -260,6 +286,8 @@ async fn refresh(
         {
             i.refreshing = None;
             i.picker = None;
+            i.association = None;
+            detail::inline::retire(key.window);
             api.invalidate_reviews();
             return Ok((pane.scope, Some(i.list.query.clone())));
         }
@@ -268,6 +296,7 @@ async fn refresh(
     })?;
     if same.is_none() {
         monitor::display(None);
+        detail::inline::retire(key.window);
     }
     let result = async {
         let query = match same.as_ref() {
@@ -345,16 +374,52 @@ impl Inbox {
                 .ok_or("Reopen the filter")?
                 .apply(&self.list, ids)?,
             Action::Search(text) => self.list.search(text),
+            Action::Recall(tag) => Some(self.recall(tag)?),
             Action::Button(id) => self.list.choose(id),
             _ => return Err(crate::actions::stale()),
         })
     }
 }
 
+pub(super) fn branch(api: &Api) -> ResultOf<(String, String, Option<String>)> {
+    let project = host::invoking_project().ok_or_else(crate::workspace::stale)?;
+    let info = match &api.checkout {
+        Some(entry) => entry.info(&project)?,
+        None => project
+            .vcs_repository_at(".")
+            .map_err(|e| e.to_string())?
+            .ok_or_else(crate::workspace::stale)?,
+    };
+    let path = crate::workspace::remote(&info.remotes).ok_or_else(crate::workspace::stale)?;
+    let name = info
+        .branch
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| tr("Check out a branch first.", "请先切换到一个 Git 分支。").to_owned())?;
+    Ok((path.to_owned(), name, info.commit))
+}
+
 async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> ResultOf<()> {
     let more = matches!(&action,Action::Button(id) if matches!(id.as_str(),LOAD_MORE|"retry-page"));
-    let (api, list, query, switch, page) = edit(key, |i| {
-        let query = i.query_for(&action)?;
+    let destination = match &action {
+        Action::Button(id) if id == "current-branch" => Some("overview"),
+        Action::Button(id) if id == "current-files" => Some("files"),
+        Action::Button(id) if id == "current-unresolved" => Some("unresolved"),
+        _ => None,
+    };
+    let current = destination.is_some();
+    let (api, list, query, switch, page, checkout) = edit(key, |i| {
+        let checkout = current.then(|| branch(&i.api)).transpose()?;
+        let query = if let Some((_, name, _)) = &checkout {
+            if i.created_to_open.is_some() {
+                return Err(crate::actions::stale());
+            }
+            Some(ListQuery {
+                source: Some(name.clone()),
+                ..ListQuery::opened(Filter::All)
+            })
+        } else {
+            i.query_for(&action)?
+        };
         let switch = query.as_ref().is_some_and(|q| {
             q.scope != i.list.query.scope
                 || (q.state != i.list.query.state && i.list.same_filters(q))
@@ -367,11 +432,14 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         if more {
             i.refreshing = None;
         }
-        Ok((i.api.clone(), i.list.id, query, switch, page))
+        Ok((i.api.clone(), i.list.id, query, switch, page, checkout))
     })?;
     if let Some(page) = page {
-        let query = edit(key, |i| Ok(i.list.query.clone()))?;
-        let result = api.read_list(io, &query, page).await;
+        let (query, warm) = edit(key, |i| Ok((i.list.query.clone(), i.warm.page(list, page))))?;
+        let result = match warm {
+            Some(rows) => Ok(rows),
+            None => api.read_list(io, &query, page).await,
+        };
         return edit(key, |i| {
             if i.list.id != list || i.list.next_page() != page {
                 return Err(crate::actions::stale());
@@ -387,7 +455,16 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         let state = key.state().ok_or_else(crate::actions::stale)?;
         return edit(key, |i| i.open_detail(mr, &state, TabPlacement::Active));
     }
-    let cached = switch
+    // The single-root path also permits a manually configured repository.
+    // Check its identity before associating a local branch with any MR.
+    if let Some((path, _, _)) = &checkout
+        && api.checkout.is_none()
+        && api.read_repository_path(io).await? != *path
+    {
+        return Err(crate::workspace::stale());
+    }
+    let cached = !current
+        && switch
         && edit(key, |i| {
             Ok(i.saved
                 .iter()
@@ -396,7 +473,37 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
     let next = if cached {
         None
     } else {
-        Some(RequestList::read(&api, io, query.clone()).await?)
+        let result = match &checkout {
+            Some((_, name, _)) => RequestList::branch_matches(&api, io, name, None).await?,
+            None => RequestList::read(&api, io, query.clone()).await?,
+        };
+        if current {
+            if Some(branch(&api)?) != checkout {
+                return Err(crate::workspace::stale());
+            }
+            if !result.more
+                && let [mr] = result.rows.as_slice()
+            {
+                let state = key.state().ok_or_else(crate::actions::stale)?;
+                return edit(key, |i| {
+                    if i.list.id != list || !i.api.same_scope(&api) {
+                        return Err(crate::actions::stale());
+                    }
+                    detail::open(
+                        &i.api,
+                        mr.clone(),
+                        &state,
+                        &i.session,
+                        i.window,
+                        TabPlacement::Active,
+                        destination,
+                    )?;
+                    i.track_visibility(mr_key(mr), true);
+                    Ok(())
+                });
+            }
+        }
+        Some(result)
     };
     edit(key, |i| {
         if i.list.id != list {
@@ -416,14 +523,22 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         } else if let Some(list) = next {
             i.replace_query(list);
         }
+        if !matches!(action, Action::Scope(_)) {
+            i.remember();
+        }
         Ok(())
     })?;
-    if let Action::Scope(name) = action {
+    if matches!(action, Action::Scope(_) | Action::Recall(_)) || current {
+        let name = SCOPES
+            .iter()
+            .find(|(_, scope)| *scope == query.scope)
+            .ok_or_else(crate::actions::stale)?
+            .0;
         access(key, |pane| {
             pane.scope = query.scope;
             Ok(())
         })?;
-        if let Err(e) = host::storage::set(scope_key, &name) {
+        if let Err(e) = host::storage::set(scope_key, name) {
             host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
         }
     }

@@ -12,7 +12,11 @@ pub(super) enum Destination {
 }
 
 impl Editor {
-    fn show_discussion(&mut self, destination: Destination, rows: Vec<Comment>) -> ResultOf<Value> {
+    pub(super) fn show_discussion(
+        &mut self,
+        destination: Destination,
+        rows: Vec<Comment>,
+    ) -> ResultOf<Value> {
         match destination {
             Destination::Activity => {
                 let review = self.review.as_ref().ok_or("Review is not loaded")?;
@@ -23,6 +27,7 @@ impl Editor {
                     .iter()
                     .map(|c| crate::detail::comment_row(c, &self.api.uid))
                     .collect();
+                self.inline.reset(self.diff_session);
                 self.anchors.clear();
                 for thread in grouped.groups.values().flatten() {
                     let c = &grouped.comments[thread.index];
@@ -42,6 +47,9 @@ impl Editor {
                             diff::position(c, &review.pair, &files.changes[i])
                             && let Some(key) = c.key()
                         {
+                            if self.inline.add(&key, c, i, side, line, review) {
+                                row["editor"] = json!(true);
+                            }
                             self.anchors.insert(key, (i, side, line));
                             row["jump"] = json!(true);
                         }
@@ -51,7 +59,22 @@ impl Editor {
             }
             Destination::Threads { unresolved, step } => {
                 let review = self.review.as_mut().ok_or("Review is not loaded")?;
+                self.inline.reset(self.diff_session);
                 review.set_discussion(rows, unresolved);
+                if let Mode::Comments(d) = &review.mode
+                    && let Some(files) = &review.files
+                {
+                    for thread in d.groups.values().flatten() {
+                        let c = &d.comments[thread.index];
+                        if let Some(i) = thread.file
+                            && let Some(key) = c.key()
+                            && let Some((side, line)) =
+                                diff::position(c, &review.pair, &files.changes[i])
+                        {
+                            self.inline.add(&key, c, i, side, line, review);
+                        }
+                    }
+                }
                 if let (Some(backward), Mode::Comments(d)) = (step, &mut review.mode) {
                     review.selected_thread = d.step(None, backward);
                 }
@@ -71,6 +94,7 @@ pub(super) fn lane(action: &Action) -> Option<Lane> {
         Action::AttachedLabels => Some(Lane::AttachedLabels),
         Action::LinkedItem { item_id } => Some(Lane::LinkedItem(item_id.clone())),
         Action::WorkItemRelation { item_id } => Some(Lane::Relation(item_id.clone())),
+        Action::Drafts => Some(Lane::Drafts),
         Action::Checks => Some(Lane::Checks),
         Action::Activity | Action::Comments { .. } | Action::StepThread { .. } => {
             Some(Lane::Discussion)
@@ -225,6 +249,16 @@ pub(super) async fn execute(session: &Session, req: Request, io: &Read) -> Resul
                 e.request.labels = updated;
             }
             return Ok(json!(labels));
+        }
+        Action::Drafts => {
+            // The tab identifies one account, repository and MR. Reloads
+            // and replacement reads cancel this lane, file navigation does not.
+            let rows = api.read_drafts(io, &mr).await?;
+            return Ok(Value::Array(
+                rows.iter()
+                    .map(|c| crate::detail::comment_row(c, &api.uid))
+                    .collect(),
+            ));
         }
         Action::Checks => {
             let pair = current()?

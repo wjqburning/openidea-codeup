@@ -20,7 +20,7 @@ async function open(name, locale = "en", versions, source, visible = true) {
       description: {}, reviewers: [], tree: { files: [], count: 0 }, comments: 0, unresolved: 0,
       versions: [{ id: "base", sha: "a".repeat(40), version: 1, source: false }, { id: "one", sha: "b".repeat(40), version: 1, source: true },
         { id: "two", sha: "c".repeat(40), version: 2, source: true }],
-      sameRepo: true, base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
+      sameRepo: true, canReviewWorktree: true, base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
     };
     if (versions) {
       overview.versions = versions;
@@ -101,6 +101,10 @@ async function open(name, locale = "en", versions, source, visible = true) {
           case "description": return reply(window.rawDescription ?? "**Receipt**");
           case "knownWorkItems": return reply(Object.keys(window.linkedItems || {}));
           case "linkedItem": return reply(window.linkedItems[r.itemId]);
+          case "worktreeStatus": return reply(!!window.existingWorktree);
+          case "checkDuplicate": return reply(window.duplicate || {partial:false});
+          case "openExisting":
+          case "reviewWorktree":
           case "localCompare":
           case "web": return reply(null);
           case "picker":
@@ -200,6 +204,7 @@ async function open(name, locale = "en", versions, source, visible = true) {
               return;
             }
             return reply(null);
+          case "editorComment":
           case "jumpComment":
           case "copyReference": return reply(null);
           case "checkSource": return reply(null);
@@ -288,6 +293,7 @@ async function sharedMrControls() {
     await p.waitForSelector(menu + " button:focus");
     if (!create) {
       assert(await p.isVisible("#local-compare"));
+      assert(await p.isVisible("#review-worktree"));
       await p.locator(menu).screenshot({path:"target/codeup-comparison-menu.png"});
     }
     await p.keyboard.press("End");
@@ -295,6 +301,11 @@ async function sharedMrControls() {
     assert(await p.isHidden(menu));
     assert(await p.locator(anchor).evaluate(el => el === document.activeElement));
     if (!create) {
+      await p.click("#more");
+      await p.click("#review-worktree");
+      const [worktree] = await p.evaluate(() => sent.filter(r => r.action === "reviewWorktree"));
+      assert.equal(worktree.revision, 1);
+      assert(!("path" in worktree || "sha" in worktree));
       await p.click("#more");
       await p.click("#local-compare");
       assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "localCompare").map(r => r.revision)), [1]);
@@ -838,12 +849,16 @@ async function collapsedFacts() {
 
 async function independentReviewSections() {
   const p = await open("mr-detail", "en", undefined, undefined, false);
-  await p.waitForSelector("#overview");
+  await p.waitForFunction(() => !!window.tabChanged);
+  assert.deepEqual(await p.evaluate(() => sent), []);
   assert(!await p.evaluate(() => sent.some(r => r.action === "files")));
   const extras = () => p.evaluate(() => sent.filter(r =>
     ["commits", "attachedLabels", "knownWorkItems"].includes(r.action)).map(r => r.action));
   assert.deepEqual(await extras(), []);
   await p.evaluate(() => { tabChanged({visible:true}); tabChanged({visible:true}); });
+  await p.waitForSelector("#overview");
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "load").length), 1);
+  assert(!await p.evaluate(() => sent.some(r => r.action === "files")));
   assert.deepEqual((await extras()).sort(), ["attachedLabels", "commits", "knownWorkItems"]);
   await p.evaluate(async () => {
     tabChanged({visible:false});
@@ -938,9 +953,11 @@ async function mergedCommitCount() {
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "commit").map(r => r.sha)), ["b".repeat(40)]);
   await p.waitForFunction(() => mounts.at(-1)?.[0] === "embedded");
   assert(await p.locator("#local-compare").evaluate(button => button.hidden));
+  assert(await p.locator("#review-worktree").evaluate(button => button.hidden));
   await p.getByRole("button", { name: "Back to commits" }).click();
   assert(await rows.last().isVisible());
   assert(await p.locator("#local-compare").evaluate(button => !button.hidden));
+  assert(await p.locator("#review-worktree").evaluate(button => !button.hidden));
   assert.equal(await requests(), before);
   await p.click("[data-page=overview]");
   await p.evaluate(() => {
@@ -1130,6 +1147,85 @@ async function detail() {
   assert(await p.isHidden(".comment"));
 }
 
+async function reviewSafeguards() {
+  const p = await open("mr-detail", "zh-CN");
+  await p.waitForSelector("#content");
+  await p.evaluate(() => {
+    window.myDrafts = [{key:"one",author:"Alex",mine:true,content:"核对金额"}];
+    const send = openidea.postMessage;
+    openidea.postMessage = text => {
+      const {id,action} = JSON.parse(text);
+      if (action !== "drafts") return send(text);
+      window.answer = ok => ok ? send(text) : receive(JSON.stringify({id,error:"Offline"}));
+    };
+  });
+  await p.click("#approve");
+  await p.waitForFunction(() => !!window.answer);
+  assert(await p.isDisabled("#apply"));
+  await p.evaluate(() => {
+    document.querySelector("#operation form").requestSubmit();
+    answer(false);
+  });
+  await p.waitForSelector(".review-drafts .error");
+  assert(await p.isDisabled("#apply"));
+  assert(!await p.evaluate(()=>sent.some(r=>r.action==="change")));
+  await p.locator(".review-drafts button").first().click();
+  await p.evaluate(()=>answer(true));
+  await p.waitForSelector(".review-drafts input");
+  assert(await p.isEnabled("#apply"));
+  assert.equal(await p.locator(".review-drafts input:checked").count(),0);
+  await p.check(".review-drafts input");
+  assert.match(await p.innerText("#apply"),/1/);
+  await p.click("#dismiss");
+  await p.click("#approve");
+  await p.evaluate(()=>answer(false));
+  await p.getByRole("button",{name:"本次不附带草稿"}).click();
+  assert(await p.isEnabled("#apply"));
+  assert.match(await p.innerText("#apply"), /将发布草稿 0/);
+  assert.equal(await p.locator(".review-drafts input").count(),0);
+  await p.click("#dismiss");
+  await p.evaluate(()=>{ refreshDrafts(); });
+  await p.click("#tab-files");
+  await p.evaluate(()=>answer(true));
+  await p.waitForFunction(()=>document.querySelector("#draft-shortcut").textContent === "草稿 1");
+  await p.click("#draft-shortcut");
+  await p.waitForSelector("#draft-list[aria-busy=true]");
+  await p.evaluate(()=>answer(true));
+  await p.waitForSelector("#draft-list .comment");
+  await p.close();
+}
+
+async function continuousReading() {
+  const p = await open("mr-detail", "zh-CN");
+  await p.waitForSelector("#left");
+  await p.evaluate(()=>{
+    window.updates = {tree:{count:4,files:["a","b","c","d"].map(key=>({
+      parent:null,key,label:key+".ts",file:{path:key+".ts",status:"modified"}
+    }))}};
+    return load();
+  });
+  await p.click("#file-filter");
+  await p.getByRole("option",{name:"未读",exact:true}).click();
+  await p.click('.file-entry[data-key=b] .path');
+  await p.click("#mark-selected");
+  await p.waitForFunction(()=>readKeys.has("b"));
+  await p.click("#file-after");
+  await p.waitForFunction(()=>mounts.at(-1)?.[2]?.endsWith(":c"));
+  assert.match(await p.innerText("#file-position"), /3\s*\/\s*4/);
+  await p.evaluate(()=>{ window.holdMark = true; });
+  await p.click("#mark-next");
+  await p.waitForFunction(()=>!!window.finishMark);
+  assert(await p.isDisabled("#mark-next"));
+  assert.equal(await p.evaluate(()=>selectedFile),"c");
+  await p.evaluate(()=>finishMark());
+  await p.waitForFunction(()=>mounts.at(-1)?.[2]?.endsWith(":d"));
+  assert(await p.isDisabled("#file-after"));
+  assert(await p.isDisabled("#mark-next"));
+  await p.keyboard.press("Alt+ArrowUp");
+  await p.waitForFunction(()=>mounts.at(-1)?.[2]?.endsWith(":a"));
+  await p.close();
+}
+
 async function collaboration() {
   const p = await open("mr-detail");
   await p.waitForSelector("#content");
@@ -1142,6 +1238,7 @@ async function collaboration() {
   assert.equal(await p.locator("#draft-list .comment").count(), 2);
   assert.equal(await p.inputValue("#content"), "");
   assert.equal(await p.locator("#timeline .comment").count(), 0);
+  assert.match(await p.innerText("#draft-shortcut"),/2/);
   await p.click("#approve");
   await p.waitForSelector(".review-drafts input");
   assert.equal(await p.locator(".review-drafts input:checked").count(), 0);
@@ -1152,6 +1249,7 @@ async function collaboration() {
       text.width > 0 && text.right <= row.getBoundingClientRect().right;
   })));
   await p.locator(".review-drafts label").filter({ hasText: "One more" }).click();
+  await p.locator("#operation").screenshot({path:"target/codeup-draft-review.png"});
   await p.click("#apply");
   assert.deepEqual(await p.evaluate(() => sent.find(r => r.action === "change").change.drafts), ["new"]);
   await p.click("#dismiss");
@@ -1273,6 +1371,45 @@ async function requestActivity() {
   await p.close();
 }
 
+async function branchShortcuts() {
+  const create = await open("create-mr", "zh-CN", undefined, {name:"feature"});
+  await create.evaluate(() => { window.duplicate = { existing:{ number:42, title:"统一购物车与结算页金额" } }; });
+  await create.waitForSelector("#duplicate button");
+  assert.match(await create.innerText("#duplicate"), /!42/);
+  await create.fill("#title", "Keep the draft");
+  await create.locator("#branches").screenshot({path:"target/codeup-duplicate.png"});
+  await create.click("#duplicate button");
+  await create.waitForFunction(() => sent.some(r=>r.action==="openExisting" && r.number===42));
+  assert.equal(await create.evaluate(()=>JSON.parse(sessionStorage.localForm).title), "Keep the draft");
+  assert(!await create.evaluate(()=>sent.some(r=>r.action==="submit") || window.tabClosed));
+  await create.close();
+
+  const p = await open("mr-detail","zh-CN");
+  await p.waitForSelector("#source-ref");
+  await p.evaluate(() => {
+    window.existingWorktree = true;
+    window.updates = {viewer:"sam",reviewers:[{userId:"sam",name:"Sam",reviewed:false}],
+      tree:{count:1,files:[{parent:null,key:"a",label:"cart.ts",file:{path:"src/cart.ts",status:"modified"}}]}};
+    return load();
+  });
+  assert(await p.isVisible("#approve.primary"));
+  assert(!await p.isVisible("#merge.primary"));
+  await p.press("#source-ref","ArrowDown");
+  await p.waitForSelector("#source-copy:focus");
+  assert.equal(await p.innerText("#source-worktree"),"打开已有工作树…");
+  await p.click("#source-worktree");
+  assert.equal(await p.evaluate(()=>sent.filter(r=>r.action==="reviewWorktree").length),1);
+  await p.evaluate(() => { window.updates.isAuthor=true; return load(); });
+  assert(await p.isVisible("#merge.primary"));
+  await p.evaluate(()=>onTabEvent({event:"navigate",page:"files"}));
+  await p.evaluate(()=>rememberFile("a"));
+  await p.click("#compose-line");
+  await p.waitForSelector("#review-compose input[type=number]");
+  assert.equal(await p.locator(".line-options button").count(),2);
+  assert(await p.isVisible("#embedded"));
+  await p.close();
+}
+
 async function draftRestore() {
   const p = await open("create-mr", "zh-CN", undefined, {name:"feature"});
   await p.waitForFunction(()=>document.querySelector("#target-value").textContent==="main");
@@ -1320,12 +1457,13 @@ async function readingFlow() {
       tree:{count:2,files:[{parent:null,key:"dir",label:"src"},
         {parent:"dir",key:"a",label:"cart.ts",file:{path:"src/cart.ts",status:"modified"}},
         {parent:"dir",key:"b",label:"checkout.ts",file:{path:"src/checkout.ts",status:"added"}}]}};
-    window.myActivity = [{key:"thread",fileKey:"a",jump:true,author:"Alex",content:"Check this line",resolved:false,
+    window.myActivity = [{key:"thread",fileKey:"a",jump:true,editor:true,author:"Alex",content:"Check this line",resolved:false,
       patchId:"one",currentVersion:true,relocated:{path:"src/cart.ts",line:3},date:"2026-01-01T00:00:00Z"},
       ...Array.from({length:45},(_,i)=>({key:String(i),author:"Sam",content:"Comment "+i,resolved:true}))];
     return load();
   });
   await p.waitForSelector("#more-activity");
+  assert.match(await p.innerText("#review-update"), /自上次评审以来的改动/);
   assert(await p.locator("#timeline .comment").count()<46);
   await p.click("#more-activity");
   assert.equal(await p.locator("#timeline .comment").count(),46);
@@ -1334,6 +1472,8 @@ async function readingFlow() {
   await p.click("#activity-filter");
   await p.getByRole("option",{name:"当前版本",exact:true}).click();
   assert.equal(await p.locator("#timeline .comment").count(),1);
+  await p.getByRole("button",{name:"在编辑器中打开"}).click();
+  assert.equal(await p.evaluate(()=>sent.find(r=>r.action==="editorComment").key),"thread");
   await p.getByRole("button",{name:"定位到差异行"}).click();
   assert.equal(await p.evaluate(()=>sent.find(r=>r.action==="jumpComment").key),"thread");
   await p.fill("#file-search","src/cart");
@@ -1351,7 +1491,8 @@ async function readingFlow() {
     window.holdMark = false;
     finishMark();
   });
-  await p.getByText("已读 1/2").waitFor();
+  await p.locator("#read-progress").filter({ hasText: /^已读 1\/2$/ }).waitFor();
+  assert.match(await p.innerText("#file-position"), /已读 1\/2/);
   assert(await p.isEnabled("#mark-selected"));
   assert.equal(await p.evaluate(() => sent.filter(r=>r.update?.kind==="mark").length), 1);
   await p.click("#description-box .fold-button");
@@ -1751,8 +1892,9 @@ async function embeddedReview() {
   await p.locator(".rv-cell.del button").click();
   await p.fill("#review-note-input", "Pending");
   await p.getByRole("button",{name:"保存草稿",exact:true}).click();
-  assert.equal(await p.evaluate(() => sent.at(-1).command.publication), "draft");
-  assert.equal(await p.evaluate(() => sent.at(-1).command.target.side),"left");
+  assert.equal(await p.evaluate(() => sent.at(-2).command.publication), "draft");
+  assert.equal(await p.evaluate(() => sent.at(-2).command.target.side),"left");
+  assert.equal(await p.evaluate(() => sent.at(-1).action), "drafts");
   await p.click('[aria-label="在 IDE Diff 中打开"]');
   assert.deepEqual(await p.evaluate(() => sent.at(-1).command),{kind:"open",key:"b.rs"});
   await p.click(".rv-row[aria-expanded=true]");
@@ -1931,7 +2073,8 @@ async function inboxRepositories() {
 }
 
 async function inboxNavigation() {
-  const p = await browser.newPage({viewport:{width:700,height:640}});
+  // Start with room for more than a page of two-line rows to exercise auto-fill.
+  const p = await browser.newPage({viewport:{width:700,height:1200}});
   p.setDefaultTimeout(4000);
   p.on("pageerror", error => errors.push(error.stack));
   await p.addInitScript(() => {
@@ -1962,8 +2105,13 @@ async function inboxNavigation() {
       const publish = () => {
         const toolbar = [...controls];
         if (mine && size < 60) toolbar.push({id:"openidea.loadMore",label:"加载更多",enabled:true});
+        const titles = ["调整结算页的优惠展示并补充金额边界校验", "购物车空状态", "修正订单金额精度", "新增配送方式", "同步会员积分", "完善退款校验", "更新文档", "订单列表分页", "Repair checkout", "折扣明细", "新增发票入口", "更新账单样式", "优化搜索", "本地化日期"];
         const rows = Array.from({length:mine ? size : 50}, (_,i) => ({
-          key:"mr:7:" + i, label:"!" + i + (i===8 ? " Repair checkout" : " Update price"), detail:"评审中 · 评论 2 · Lin · feature/checkout → main"
+          key:"mr:7:" + i, label:"!" + (80-i) + " " + (titles[i] || "Update price"),
+          detail:"评审中 · 评论 2", author:["Lin","Alex","Sam"][i%3],
+          source:["feature/checkout","ui/cart","fix/price","feature/delivery"][i%4], target:"main",
+          state:"评审中", updated:new Date(Date.UTC(2026,11,25,9,10-i*21)).toISOString(),
+          unresolved:i===0 ? 2 : i===3 ? 1 : 0, conflict:i===0
         }));
         const review = {rows,toolbar,states,listId:mine ? listId : 9};
         window.updateFromDetail = () => receive(JSON.stringify({event:"updated", review}));
@@ -2002,6 +2150,17 @@ async function inboxNavigation() {
   await p.setViewportSize({width:700,height:760});
   await p.evaluate(() => nextPage());
   assert.equal(await rows.count(),40);
+  for (const width of [320,420,500,640]) {
+    await p.setViewportSize({width,height:760});
+    assert(await rows.first().evaluate(row => {
+      const rect = selector => row.querySelector(selector).getBoundingClientRect();
+      const title = rect(".request-title"), meta = rect(".request-meta"), flag = rect(".request-flags");
+      return title.width > 60 && title.right <= flag.left && flag.right <= row.getBoundingClientRect().right &&
+        meta.width > 80 && meta.top >= title.bottom && /2/.test(row.querySelector(".request-flags").textContent);
+    }));
+    if (width===420) await p.screenshot({path:"target/codeup-request-rows.png"});
+  }
+  await p.setViewportSize({width:700,height:760});
   assert.equal(await pages(),1);
   const bounds = await p.evaluate(() => ["scope","states","tools"].map(id => {
     const el = document.getElementById(id);
@@ -2072,7 +2231,7 @@ async function inboxNavigation() {
   await p.evaluate(()=>finishRefresh());
   assert.equal(await top(),0);
   assert.equal(await p.locator("#tools [aria-busy]").count(),0);
-  await p.setViewportSize({width:700,height:1100});
+  await p.setViewportSize({width:700,height:2100});
   await p.waitForFunction(() => sent.filter(r => r.key === "openidea.loadMore").length === 2);
   await p.click(".inbox-more");
   await p.waitForSelector('[data-control="retry-page"]');
@@ -2215,7 +2374,9 @@ async function inbox() {
   p.on("pageerror", error => errors.push(error.stack));
   await p.addInitScript(() => {
     const scopes=[{id:"mine",label:"我发起的",selected:true},{id:"all",label:"全部合并请求"}];
-    const review={resume:{query:{},tag:"list"},rows:[{key:"mr:1:3",label:"!3 Review",detail:"Alex"}],
+    const review={listId:17,resume:{query:{reviewers:[{id:"a",name:"Alex"}]},tag:"list"},rows:[{key:"mr:1:3",worktree:true,label:"!3 Review",detail:"评审中 · 评论 1",author:"Alex",source:"feature/checkout",target:"main",state:"评审中"}],
+      unread:["mr:1:3"],history:[{tag:"cart",label:"我发起的 · 已开启 · cart · 目标分支 main"},
+        {tag:"fix",label:"全部合并请求 · 已合并 · fix"}],
       states:[["opened","已开启",1],["merged","已合并",123],["closed","已关闭",0],["all","全部",124]]
         .map(([key,label,count]) => ({id:"openidea.choice."+(key==="opened"?"on.":"off.")+key,
           label, count, selected:key==="opened", enabled:true})), toolbar:
@@ -2228,12 +2389,22 @@ async function inbox() {
     window.sent=[];
     window.openidea={onMessage:cb=>window.receive=cb,postMessage:text=>{
       const {id,action,key,window:pane}=JSON.parse(text);
+      if (action === "check") return receive(JSON.stringify({id,data:{}}));
+      if (action === "association") return receive(JSON.stringify({id,data:"mr:1:3"}));
       window.pane ??= pane;
       if (pane?.length !== 4 || JSON.stringify(window.pane) !== JSON.stringify(pane)) throw new Error("Missing or inconsistent inbox key");
       window.sent.push({action,key});
+      if (action === "reference" || action === "reviewWorktree") return receive(JSON.stringify({id,data:null}));
+      if(action==="mark") review.unread=key.read?[]:[key.row];
+      if(action==="button" && key==="clear-history") review.history=[];
+      if (action==="button" && key==="clear-reviewer") {
+        review.resume.query.reviewers=[];
+        review.listId++;
+      }
       if(action==="search") {
         if (key==="timeout") return;
         review.search = key;
+        review.listId++;
       }
       if (action==="button" && key.startsWith("openidea.choice.")) {
         for (const state of review.states) {
@@ -2243,20 +2414,73 @@ async function inbox() {
       }
       if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
       const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
-        action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,locale:"zh-CN"};
-      receive(JSON.stringify({id,data}));
+        action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,connected:true,associate:true,locale:"zh-CN"};
+      receive(JSON.stringify({id,data:action==="preload"?null:data,timing:{calls:2,network:83,plugin:3.25}}));
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
   assert.match(await p.innerText("#scope"),/我发起的/);
   const row = p.locator('[data-request="mr:1:3"]');
+  await row.hover();
+  await p.waitForFunction(()=>sent.some(m=>m.action==="preload"&&m.key.list===17&&m.key.row==="mr:1:3"));
+  assert(!await p.evaluate(()=>sent.some(m=>m.action==="select")));
+  await p.click("#scope");
+  await p.getByText("耗时报告",{exact:true}).click();
+  await p.waitForSelector("dialog.timings");
+  assert.match(await p.innerText("dialog.timings"),/83\.0/);
+  assert(!await p.innerText("dialog.timings").then(text=>text.includes("mr:1:3")));
+  await p.screenshot({path:"target/codeup-timings.png"});
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("dialog.timings",{state:"detached"});
+  await p.click("[data-control=clear-reviewer]");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"clear-reviewer"});
+  assert(!await p.isVisible("[data-control=clear-reviewer]"));
   await row.click({button:"right"});
   await p.getByText("在右侧打开", {exact:true}).waitFor();
+  assert.deepEqual(await p.locator("#options .choices button > .ellipsis").allTextContents(),
+    ["在右侧打开","在云效打开","复制 MR 链接","复制源分支","复制目标分支","在独立工作树中评审…","标为已读"]);
+  await row.locator(".branch-badge").waitFor();
   await p.screenshot({path:"target/codeup-split.png"});
+  await p.getByText("在独立工作树中评审…",{exact:true}).click();
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)), {action:"reviewWorktree",key:{row:"mr:1:3",list:18}});
+  await row.press("Shift+F10");
+  await p.keyboard.press("ArrowDown");
+  await p.keyboard.press("Enter");
+  assert.deepEqual(await p.evaluate(() => sent.at(-1)),{action:"reference",key:{row:"mr:1:3",operation:"web"}});
+  for (const [label,operation] of [["复制 MR 链接","link"],["复制源分支","source"],["复制目标分支","target"]]) {
+    await row.press("Shift+F10");
+    await p.getByText(label, {exact:true}).click();
+    assert.deepEqual(await p.evaluate(() => sent.at(-1)),{action:"reference",key:{row:"mr:1:3",operation}});
+    assert.equal(await p.innerText("#copy-status"),"已复制");
+    assert(await row.evaluate(el => document.activeElement === el));
+  }
+  await row.press("Shift+F10");
+  await p.keyboard.press("Escape");
+  assert(await p.isHidden("#options"));
+  await row.click({button:"right"});
   await p.getByText("在右侧打开", {exact:true}).click();
   assert.deepEqual(await p.evaluate(() => sent.at(-1)),{action:"beside",key:"mr:1:3"});
   await row.press("Alt+Enter");
   assert.equal(await p.evaluate(() => sent.filter(m=>m.action==="beside").length),2);
+  for (const [text,read] of [["标为已读",true],["标为未读",false]]) {
+    await row.press("Shift+F10");
+    await p.getByText(text,{exact:true}).click();
+    assert.deepEqual(await p.evaluate(() => sent.at(-1)), {action:"mark",key:{row:"mr:1:3",read}});
+    assert.equal(await row.evaluate(el=>el.classList.contains("unread")),!read);
+  }
+  await p.click("[data-control=search]");
+  await p.getByText("最近搜索与筛选").waitFor();
+  await p.locator("#copy-status").waitFor({state:"hidden"});
+  await p.screenshot({path:"target/codeup-history.png"});
+  await p.keyboard.press("ArrowDown");
+  await p.keyboard.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"recall",key:"cart"});
+  await p.click("[data-control=search]");
+  await p.getByText("清空历史").click();
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"clear-history"});
+  await p.click("#scope");
+  await p.getByText("查找当前分支的 MR").click();
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"current-branch"});
   await p.click("#scope");
   await p.click("[data-control=list-options]");
   await p.click("[data-order=createdAsc]");
@@ -2389,7 +2613,7 @@ async function inbox() {
   assert.equal(await p.evaluate(() => document.activeElement.dataset.request),"mr:1:3");
   await p.evaluate(() => act("load"));
   await p.clock.install();
-  for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","搜索"],["reset","重置筛选"]]) {
+  for (const [id, label] of [["refresh","刷新"],["new-mr","新建 MR"],["search","云端搜索"],["reset","重置筛选"]]) {
     if (id === "reset") await p.click("#scope");
     const control = p.getByRole("button", {name:label, exact:true});
     const icon = control.locator("svg[aria-hidden=true]");
@@ -2672,12 +2896,15 @@ try {
   await independentReviewSections();
   await idleRecovery();
   await detail();
+  await reviewSafeguards();
+  await continuousReading();
   await collaboration();
   await requestOverview();
   await finishedRequestMetadata();
   await requestActivity();
   await reviewExtras();
   await readingFlow();
+  await branchShortcuts();
   await draftRestore();
   assert.deepEqual(errors, []);
   console.log("Inbox, creation and detail interactions passed");

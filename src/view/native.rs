@@ -107,7 +107,7 @@ fn item(t: super::TreeItem) -> TreeItem {
 
 fn row(r: super::Row, prefix: &str) -> Row {
     match r {
-        super::Row::Group(t) => Row::Group(item(t)),
+        super::Row::Group(t) | super::Row::Request { item: t, .. } => Row::Group(item(t)),
         super::Row::File(f) => Row::File(File {
             comparison_key: format!("{prefix}{}", f.item.key),
             item: item(f.item),

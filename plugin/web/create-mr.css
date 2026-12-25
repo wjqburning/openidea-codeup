@@ -185,6 +185,8 @@ svg.ide-icon {
   background: var(--surface);
   border-block: 1px solid var(--border);
 }
+#duplicate { grid-column: 1 / -1; min-width: 0; display: flex; gap: 8px; align-items: center; background: var(--selection); padding: 4px 8px; border-radius: 4px; }
+#duplicate button { flex: none; margin-left: auto; }
 .merge-direction {
   grid-row: span 2;
   align-self: center;
@@ -868,3 +870,19 @@ body:has(dialog[open], .picker[open]) .native-review {
   border-color: transparent;
 }
 #add-reviewers .popup-actions { justify-content: flex-end; }
+
+dialog.timings {
+  color: var(--strong);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--toolbar-radius);
+  width: min(520px, calc(100vw - 20px));
+  max-height: 80vh;
+  padding: 12px;
+  overflow: auto;
+  user-select: text;
+}
+.timings > div { display: flex; justify-content: space-between; align-items: center; }
+.timings table { width: 100%; font-variant-numeric: tabular-nums; font-size: 12px; border-collapse: collapse; }
+.timings :is(th,td) { text-align: right; padding: 4px 2px; border-bottom: 1px solid var(--border); }
+.timings :is(th,td):first-child { text-align: left; overflow-wrap: anywhere; }

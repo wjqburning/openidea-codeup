@@ -127,6 +127,10 @@ details[open] > :is(.folder, .check-row) > [data-icon="chevron-right"] { transfo
 .event-icon svg { width: 14px; height: 14px; }
 .event:has(+ .event)::after { content: ""; position: absolute; left: 10px; top: calc(50% + 11px); height: calc(100% - 22px); width: 1px; background: var(--border); }
 .link { color: var(--link); padding: 0 3px; }
+#draft-shortcut { min-width: 6em; font-variant-numeric: tabular-nums; }
+#draft-shortcut.has-drafts { background: var(--selection); }
+.review-drafts > strong { display: block; margin-bottom: 4px; }
+.review-drafts .link { margin-left: 8px; }
 #draft-panel { margin-top: 16px; border-top: 1px solid var(--border); }
 #draft-panel summary { cursor: pointer; padding: 10px 0; }
 .review-drafts { max-height: 32vh; overflow: auto; }
@@ -200,7 +204,13 @@ summary.check-row:hover { background: var(--hover); }
   right: 0; left: auto; z-index: 10; width: max-content; min-width: 115px;
 }
 #discussion-options { top: auto; bottom: calc(100% + 4px); }
-#lifecycle { color: var(--danger); }
+#source-actions { max-width: 100%; min-width: 0; }
+#source-ref { padding: 0; min-height: 0; }
+#source-ref:enabled:hover { text-decoration: underline; }
+#source-options { left: 0; right: auto; max-width: calc(100vw - 32px); }
+.menu-group:not(:has(button:not([hidden]))) { display: none; }
+.menu-group:has(button:not([hidden])) ~ .menu-group { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); }
+#lifecycle.danger, #delete-source { color: var(--danger); }
 #resolve-local { margin-left: 10px; }
 #conditions .link:hover { color: var(--link); }
 #conditions > span { display: flex; align-items: center; flex-wrap: wrap; }
@@ -248,7 +258,9 @@ summary.check-row:hover { background: var(--hover); }
 .file-query:focus-within { box-shadow: inset 0 0 0 1px var(--focus); }
 #file-search { padding: 0; flex: 1; width: 0; border: none; outline: none; box-shadow: none; background: transparent; }
 #file-filter { max-width: 48%; }
-#file-navigation { flex: none; }
+#file-navigation { flex-wrap: wrap; padding-block: 3px; }
+#file-position { font-variant-numeric: tabular-nums; font-size: .92rem; }
+#file-navigation .link { white-space: nowrap; }
 .file-entry { border-radius: var(--control-radius); gap: 0; padding-right: 3px; }
 .file-entry .path { flex: 1; min-width: 0; width: auto; padding-left: min(var(--indent),35%); }
 .file-entry:hover { background: var(--hover); }

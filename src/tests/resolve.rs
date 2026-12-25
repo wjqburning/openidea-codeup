@@ -204,3 +204,128 @@ fn resolve_only_the_confirmed_pair_in_a_clean_checkout() {
     assert_eq!(repo.git(&["rev-parse", "main"]), target);
     assert!(host.opened_urls().is_empty());
 }
+
+#[test]
+fn review_worktree_pins_the_patch_and_preserves_both_checkouts() {
+    use crate::git::worktree::{eligible, open};
+    let temp = std::env::temp_dir().join(format!("codeup-review-{:x}", getrandom::u64().unwrap()));
+    fs::create_dir(&temp).unwrap();
+    let parent = Checkout(temp.canonicalize().unwrap());
+    let path = parent.0.join("review fixture");
+    fs::create_dir(&path).unwrap();
+    let repo = Rc::new(Checkout(path));
+    repo.git(&["init", "-b", "main"]);
+    let source = repo.commit("reviewed");
+    let current = repo.commit("newer");
+    let url = "https://codeup.aliyun.com/sample/team/demo.git";
+    repo.git(&["remote", "add", "origin", url]);
+    fs::write(repo.0.join("file.txt"), "staged").unwrap();
+    repo.git(&["add", "file.txt"]);
+    fs::write(repo.0.join("file.txt"), "unsaved local work").unwrap();
+    let (host, api) = wire();
+    let host = host.with_capabilities(&[
+        "project.read",
+        "vcs.read",
+        "process:git",
+        "secrets",
+        "net:openapi-rdc.aliyuncs.com",
+    ]);
+    let root = repo.0.to_str().unwrap();
+    host.set_project_root(Some(root));
+    host.set_vcs_repositories(vec![RepositoryInfo {
+        root: root.into(),
+        remotes: vec![("origin".into(), url.into())],
+        ..Default::default()
+    }]);
+    host.set_vcs_remotes(&[("origin", url)]);
+    let work = repo.clone();
+    host.on_process("git", move |args, input| {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        Ok(work.run(&args, input))
+    });
+    let patches = json!([
+        {"versionNo":1,"commitId":source,"patchSetBizId":"s","relatedMergeItemType":"MERGE_SOURCE"},
+        {"versionNo":2,"commitId":current,"patchSetBizId":"s2","relatedMergeItemType":"MERGE_SOURCE"}
+    ]);
+    let patch: Patch = serde_json::from_value(patches[0].clone()).unwrap();
+    let mut mr: Mr =
+        serde_json::from_value(sample::response("/changeRequests/41", None).unwrap()).unwrap();
+    host.on_fetch(move |req| {
+        assert!(req.body.is_none());
+        assert!(
+            req.url
+                .starts_with("https://openapi-rdc.aliyuncs.com/oapi/v1/")
+        );
+        let body = if req.url.ends_with("/repositories/7") {
+            json!({"id":7,"webUrl":"https://codeup.aliyun.com/sample/team/demo"})
+        } else {
+            assert!(req.url.ends_with("/diffs/patches"));
+            patches.clone()
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&body).unwrap(),
+        })
+    });
+    let mut invalid = patch.clone();
+    invalid.related_merge_item_type = Side::MergeTarget;
+    assert!(!eligible(&api, &mr, &invalid));
+    invalid = patch.clone();
+    invalid.commit_id = "--force".into();
+    assert!(open(&api, &mr, &invalid).is_err());
+    mr.source_project_id = 99;
+    assert!(open(&api, &mr, &patch).is_err());
+    mr.source_project_id = mr.target_project_id;
+    assert!(host.process_runs().is_empty());
+    open(&api, &mr, &patch).unwrap(); // Cancel the native prompt.
+    assert!(host.opened_projects().is_empty());
+    invalid = patch.clone();
+    invalid.patch_set_biz_id = "gone".into();
+    host.answer_next_prompt(Some(&[]));
+    assert!(open(&api, &mr, &invalid).is_err());
+    let review = || {
+        host.answer_next_prompt(Some(&[]));
+        open(&api, &mr, &patch)
+    };
+    repo.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://codeup.aliyun.com/sample/another.git",
+    ]);
+    assert!(review().is_err());
+    assert_eq!(
+        repo.git(&["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+    repo.git(&["remote", "set-url", "origin", url]);
+    review().unwrap();
+    let (dest, new_window) = host.opened_projects().pop().unwrap();
+    assert!(new_window);
+    assert_eq!(PathBuf::from(&dest).parent().unwrap(), parent.0);
+    assert_eq!(repo.git(&["-C", &dest, "rev-parse", "HEAD"]), source);
+    assert_eq!(repo.git(&["-C", &dest, "branch", "--show-current"]), "");
+    review().unwrap();
+    assert_eq!(host.opened_projects(), vec![(dest.clone(), true); 2]);
+    let file = PathBuf::from(&dest).join("file.txt");
+    fs::write(&file, "keep this").unwrap();
+    assert!(review().is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep this");
+    assert_eq!(host.opened_projects().len(), 2);
+    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), current);
+    assert_eq!(repo.git(&["show", ":file.txt"]), "staged");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("file.txt")).unwrap(),
+        "unsaved local work"
+    );
+    assert_eq!(
+        repo.git(&["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        2
+    );
+}

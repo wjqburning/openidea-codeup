@@ -3,6 +3,7 @@ pub(crate) mod clone;
 mod comparison;
 mod detail;
 pub(crate) use detail::diff_action;
+pub(crate) use detail::inline;
 
 fn login() -> ResultOf<()> {
     crate::auth::login()?;
@@ -54,6 +55,10 @@ use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default, Serialize)]
 pub(crate) struct Review {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    history: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<String>,
     rows: Vec<Row>,
     #[serde(skip_serializing_if = "String::is_empty")]
     search: String,
@@ -83,6 +88,18 @@ struct Button {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Row {
+    Request {
+        #[serde(flatten)]
+        item: TreeItem,
+        state: String,
+        author: String,
+        source: String,
+        target: String,
+        updated: Option<String>,
+        conflict: bool,
+        unresolved: Option<u64>,
+        worktree: bool,
+    },
     File(File),
     Group(TreeItem),
 }
@@ -188,7 +205,11 @@ impl openidea_plugin::views::Views for Codeup {
 }
 
 fn group(key: &str, title: &str, detail: Option<String>, icon: Option<&str>) -> Row {
-    Row::Group(TreeItem {
+    Row::Group(group_item(key, title, detail, icon))
+}
+
+fn group_item(key: &str, title: &str, detail: Option<String>, icon: Option<&str>) -> TreeItem {
+    TreeItem {
         key: key.into(),
         parent: None,
         label: title
@@ -200,7 +221,7 @@ fn group(key: &str, title: &str, detail: Option<String>, icon: Option<&str>) -> 
         detail,
         expandable: false,
         expanded: false,
-    })
+    }
 }
 fn button(id: &str, label: &str, icon: Option<&str>) -> Button {
     Button {
@@ -220,7 +241,7 @@ impl ReviewState {
     }
 
     async fn read(api: &Api, io: &crate::reads::Read, m: &Mr, reuse: bool) -> ResultOf<Self> {
-        let (mut mr, patches) = if reuse && let Some(cached) = api.cached_review(m) {
+        let (mr, patches) = if reuse && let Some(cached) = api.cached_review(m) {
             let patches = match cached.patches {
                 Some(patches) => return Self::from_snapshot(cached.mr, patches),
                 None => api.read_patches(io, &cached.mr).await?,
@@ -229,15 +250,19 @@ impl ReviewState {
         } else {
             crate::reads::join(api.read_detail(io, m), api.read_patches(io, m)).await?
         };
+        let review = Self::complete_snapshot(m, mr, patches)?;
+        api.remember_review(&review.mr, Some(&review.patches));
+        Ok(review)
+    }
+
+    fn complete_snapshot(m: &Mr, mut mr: Mr, patches: Vec<Patch>) -> ResultOf<Self> {
         if mr.state().is_none() {
             mr.status = m.state().map(str::to_owned);
         }
         if mr.labels.is_none() {
             mr.labels.clone_from(&m.labels);
         }
-        let review = Self::from_snapshot(mr, patches)?;
-        api.remember_review(&review.mr, Some(&review.patches));
-        Ok(review)
+        Self::from_snapshot(mr, patches)
     }
 
     fn from_snapshot(mr: Mr, patches: Vec<Patch>) -> ResultOf<Self> {

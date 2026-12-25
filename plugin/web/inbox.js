@@ -1,6 +1,10 @@
 "use strict";
 const strings = {
-  ...sharedPickerStrings, ...branchStrings,
+  ...sharedPickerStrings, ...branchStrings, ...referenceStrings,
+  branchBadge: ["Current branch", "当前分支"],
+  cloudSearch: ["Search Codeup", "云端搜索"],
+  localFind: ["Find in loaded rows", "本地查找"],
+  clearFilter: ["Clear filter", "清除筛选"],
   listOptions: ["Sort & creation dates", "排序与创建日期"],
   updatedDesc: ["Recently updated", "最近更新"], updatedAsc: ["Least recently updated", "最早更新"],
   createdDesc: ["Newest first", "最新创建"], createdAsc: ["Oldest first", "最早创建"],
@@ -11,6 +15,14 @@ const strings = {
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
   all: ["All", "全部"],
   search: ["Search", "搜索"],
+  recent: ["Recent searches & filters", "最近搜索与筛选"],
+  clearHistory: ["Clear history", "清空历史"],
+  currentBranch: ["Find MRs for current branch", "查找当前分支的 MR"],
+  source: ["Source", "源分支"],
+  unread: ["Unread", "未读"],
+  conflict: ["Conflict", "冲突"], unresolved: ["Unresolved", "未解决"],
+  markRead: ["Mark as read", "标为已读"],
+  markUnread: ["Mark as unread", "标为未读"],
   beside: ["Open to the right", "在右侧打开"],
   permissions: ["Plugin permissions", "插件权限"],
   onlyMatches: ["Show only matches", "只看匹配项"],
@@ -28,6 +40,7 @@ window.addEventListener("pagehide", event => {
 });
 const popup = $("options");
 let scopes, menu, targetPicker, reset, generation = 0;
+let recent = [];
 // A Tools command can arrive while the initial list or another action is loading.
 let ready = false, connected = false;
 const commands = [];
@@ -123,9 +136,10 @@ document.addEventListener("keydown", event => {
 });
 
 async function act(action, key, afterSwitch) {
-  const query = ["scope", "options", "apply", "search"].includes(action) ||
+  const query = ["scope", "options", "apply", "search", "recall"].includes(action) ||
     (action === "button" && (key.startsWith("openidea.choice.") ||
-      ["reset", "refresh", "openidea.loadMore", "retry-page"].includes(key)));
+      (key.startsWith("clear-") && key !== "clear-history") ||
+      ["reset", "refresh", "openidea.loadMore", "retry-page", "current-branch"].includes(key)));
   if (document.body.hasAttribute("aria-busy") && !(listRead && query)) return;
   if (listRead) pendingNavigation = undefined;
   const token = listRead = query ? Symbol() : null;
@@ -144,7 +158,14 @@ async function act(action, key, afterSwitch) {
     const login = action === "button" && key === "login";
     const data = await send(action, key, login ? 180_000 : 0);
     if (token !== listRead) return;
+    if (action === "reviewWorktree" && data === null) return;
+    if (action === "reference" && data === null) {
+      $("error").textContent = "";
+      if (key.operation !== "web") showCopied();
+      return;
+    }
     if (data.locale) setLocale(data.locale);
+    if (data.associate != null) canAssociate = data.associate;
     if (data.connected != null) connected = data.connected;
     const wasAutomatic = automatic;
     if (data.automatic != null) automatic = data.automatic;
@@ -155,6 +176,7 @@ async function act(action, key, afterSwitch) {
       if (checkout !== data.checkout) {
         clearTimeout(checkTimer);
         ++checkGeneration;
+        clearAssociation();
         previousReviews = null;
         requestedTicket = undefined;
       }
@@ -166,6 +188,7 @@ async function act(action, key, afterSwitch) {
     render(data.review);
     if (action === "load" || action === "context" || action === "repository" || action === "tick" || refresh || login || action === "scope" && key === "pending") {
       if (!resume) {
+        clearAssociation();
         previousReviews = null;
         clearTimeout(checkTimer);
         ++checkGeneration;
@@ -225,10 +248,39 @@ function scheduleRefresh(delay, context = false) {
   if (context) contextTimer = timer;
   else refreshTimer = timer;
 }
+let canAssociate = false, associatedRow, associationTimer, associationGeneration = 0;
+
+function markBranch(row) {
+  associatedRow = row;
+  for (const badge of requests.querySelectorAll(".branch-badge")) {
+    badge.hidden = badge.closest("[data-request]").dataset.request !== row;
+  }
+}
+
+function clearAssociation() {
+  clearTimeout(associationTimer);
+  ++associationGeneration;
+  markBranch(null);
+}
+
 function scheduleCheck() {
   if (!connected || !resume) return;
   clearTimeout(checkTimer);
   const generation = ++checkGeneration;
+  if (canAssociate) {
+    clearTimeout(associationTimer);
+    const token = ++associationGeneration;
+    associationTimer = setTimeout(async () => {
+      try {
+        const row = await send("association");
+        if (token === associationGeneration) markBranch(row);
+      } catch (error) {
+        if (token !== associationGeneration) return;
+        markBranch(null);
+        console.warn("Codeup branch association", error.message);
+      }
+    }, 300);
+  }
   checkTimer = setTimeout(async () => {
     try {
       const data = await send("check", previousReviews);
@@ -317,11 +369,82 @@ function renderStates(states = []) {
   }, t("states"));
 }
 
+function bindRowMenu(el, row, unread, worktree) {
+  const beside = () => act("beside", row);
+  const open = event => {
+    event.preventDefault();
+    if (document.body.hasAttribute("aria-busy") || !show(el)) return;
+    popup.classList.add("compact");
+    const list = node("div", "choices");
+    list.append(pickerRow(t("beside"), beside, "diff-side-by-side"));
+    if (connected) {
+      const item = (operation, label, icon = "copy") => pickerRow(t(label), () => {
+        el.focus({ preventScroll: true });
+        void act("reference", { row, operation });
+      }, icon);
+      list.append(item("web", "web", "external-link"), item("link", "copyLink"),
+        item("source", "copySource"), item("target", "copyTarget"));
+    }
+    if (connected && worktree) {
+      list.append(pickerRow(t("reviewWorktree"), () => act("reviewWorktree", { list: currentList, row }), "branch"));
+    }
+    list.append(pickerRow(t(unread ? "markRead" : "markUnread"), () => {
+      el.focus({ preventScroll: true });
+      void act("mark", { row, read: unread });
+    }, "eye"));
+    popup.append(list);
+    list.firstElementChild.focus({ preventScroll: true });
+  };
+  el.addEventListener("contextmenu", open);
+  el.addEventListener("keydown", event => {
+    if (event.altKey && event.key === "Enter") {
+      event.preventDefault();
+      beside();
+    } else if (event.shiftKey && event.key === "F10") open(event);
+  });
+}
+
 const positions = new Map();
 let currentScope, currentList, currentPosition;
+function requestButton(row, unread) {
+  const el = button("", () => act("select", row.key));
+  el.dataset.request = row.key;
+  const warm = () => schedulePreload(el);
+  el.addEventListener("pointerenter", warm);
+  el.addEventListener("focus", warm);
+  el.classList.toggle("unread", unread);
+  bindRowMenu(el, row.key, unread, row.worktree);
+
+  const flags = node("span", "request-flags");
+  const badge = node("span", "branch-badge", t("branchBadge"));
+  badge.hidden = associatedRow !== row.key;
+  flags.append(badge);
+  if (row.conflict) flags.append(node("span", "conflict find-text", t("conflict")));
+  if (row.unresolved) {
+    flags.append(node("span", "pending find-text", t("unresolved") + " " + row.unresolved));
+  }
+  flags.append(node("span", "request-state", row.state));
+  const top = node("span", "request-line");
+  top.append(iconNode("toolwindow-pull-requests"), node("span", "find-text request-title", row.label), flags);
+
+  const meta = node("span", "request-meta muted");
+  const updated = dateText(row.updated);
+  const byline = [row.author, row.source && row.source + " → " + row.target].filter(Boolean).join(" · ");
+  meta.append(node("span", "find-text request-route", byline));
+  if (updated) meta.append(node("span", "request-time", updated.slice(5)));
+  // Keep the full vote and discussion summary searchable even in a narrow pane.
+  const summary = node("span", "find-text request-summary", row.detail);
+  el.append(top, meta, summary);
+  el.title = [row.label, byline, row.conflict && t("conflict"), row.detail, updated].filter(Boolean).join("\n");
+  el.setAttribute("aria-label", (unread ? t("unread") + " · " : "") + el.title.replaceAll("\n", " · "));
+  return el;
+}
+
 function render(data) {
   const sameQuery = resume?.tag === data.resume?.tag;
   resume = data.resume;
+  quickFind.dataset.label = t("localFind");
+  recent = data.history || [];
   if (scopes) {
     const label = scopes.find(s => s.selected).label;
     $("scope").replaceChildren(node("span", "picker-value", label), iconNode("chevron-down"));
@@ -356,36 +479,23 @@ function render(data) {
     reset = null;
     $("tools").replaceChildren();
     $("filters").replaceChildren();
+    if (resume?.query?.source) {
+      const label = t("source") + " · " + resume.query.source;
+      const chip = button("", () => act("button", "clear-source"), "choice-trigger");
+      chip.append(node("span", "picker-value", label), node("span", "", "×"));
+      chip.title = label;
+      chip.dataset.control = "clear-source";
+      $("filters").append(chip);
+    }
   }
+  const unread = new Set(data.unread);
   const fragment = document.createDocumentFragment();
   for (const row of data.rows) {
     if (!row.key.startsWith("mr:")) {
       fragment.append(node("p", row.key === "error" ? "inbox-error" : "", row.label));
       continue;
     }
-    const el = button("", () => act("select", row.key));
-    el.append(iconNode("toolwindow-pull-requests"), node("span", "find-text", row.label));
-    el.dataset.request = row.key;
-    const beside = () => act("beside", row.key);
-    el.addEventListener("contextmenu", event => {
-      event.preventDefault();
-      if (!show(el)) return;
-      popup.classList.add("compact");
-      const list = node("div", "choices");
-      const item = pickerRow(t("beside"), beside, "diff-side-by-side");
-      list.append(item);
-      popup.append(list);
-      item.focus();
-    });
-    el.addEventListener("keydown", event => {
-      if (event.altKey && event.key === "Enter") {
-        event.preventDefault();
-        beside();
-      }
-    });
-    el.append(node("span", "muted find-text", "   " + row.detail));
-    el.title = row.label + "\n" + row.detail;
-    fragment.append(el);
+    fragment.append(requestButton(row, unread.has(row.key)));
   }
   for (const { id, enabled, label, icon } of data.toolbar) {
     const paging = id === "openidea.loadMore" || id === "retry-page";
@@ -413,11 +523,20 @@ function render(data) {
       el.setAttribute("aria-controls", popup.id);
       if (field !== "target") openOnArrowDown(el);
     }
-    el.title = label;
-    el.setAttribute("aria-label", label);
+    el.title = id === "search" ? t("cloudSearch") : label;
+    el.setAttribute("aria-label", el.title);
     el.disabled = !enabled;
     if (field) {
-      $("filters").append(el);
+      const name = { author: "authors", reviewer: "reviewers", label: "labels" }[field] || field;
+      if (resume?.query?.[name]?.length) {
+        const group = node("span", "active-filter");
+        const clear = button("×", () => act("button", "clear-" + field));
+        clear.dataset.control = "clear-" + field;
+        clear.title = t("clearFilter") + " · " + label;
+        clear.setAttribute("aria-label", clear.title);
+        group.append(el, clear);
+        $("filters").append(group);
+      } else $("filters").append(el);
       if (field === "target") targetPicker = targetFilter(el);
     } else if (paging) {
       el.className = "inbox-more";
@@ -446,6 +565,7 @@ function render(data) {
   refreshTicket = data.refreshTicket;
   countTicket = data.countTicket;
   scheduleBackground();
+  schedulePreload();
 }
 
 function followEditor() {
@@ -528,6 +648,7 @@ $("scope").onclick = () => {
   const list = node("div", "choices");
   for (const s of scopes) list.append(choice(s.label, s.selected, () => act("scope", s.id)));
   if (resume?.query) {
+    if (connected) list.append(pickerRow(t("currentBranch"), () => act("button", "current-branch"), "branch"));
     const item = pickerRow(t("listOptions"), showListOptions);
     item.setAttribute("aria-pressed", String(!!resume.query.options));
     item.dataset.control = "list-options";
@@ -539,6 +660,7 @@ $("scope").onclick = () => {
     item.dataset.control = "reset";
     list.append(item);
   }
+  list.append(pickerRow(t("timings"), () => { hide(); showTimings(); }));
   popup.append(list);
   list.querySelector("[aria-pressed=true]").focus();
 };
@@ -600,7 +722,7 @@ function search(el, value = "") {
   const input = pickerSearch(form, t("searchHint"));
   input.setAttribute("aria-label", t("search"));
   input.value = value;
-  const submit = node("button", "primary", t("search"));
+  const submit = node("button", "primary", t("cloudSearch"));
   submit.type = "submit";
   form.onsubmit = event => {
     event.preventDefault();
@@ -608,6 +730,23 @@ function search(el, value = "") {
   };
   const actions = node("div", "popup-actions");
   appendPickerActions(actions, () => { hide(); el.focus(); }, submit);
+  if (recent.length) {
+    const header = node("div", "recent-title");
+    header.append(node("span", "muted", t("recent")),
+      button(t("clearHistory"), () => act("button", "clear-history"), "text-action"));
+    const list = node("div", "choices");
+    for (const {tag, label, options} of recent) {
+      const parts = [label];
+      if (options) {
+        if (options.order !== "updatedDesc") parts.push(t(options.order));
+        if (options.from) parts.push(t("createdFrom") + " " + new Date(options.from).toLocaleDateString());
+        if (options.through) parts.push(t("createdThrough") + " " + new Date(options.through).toLocaleDateString());
+      }
+      list.append(pickerRow(parts.join(" · "), () => act("recall", tag), "search"));
+    }
+    form.className = "history-form";
+    form.append(header, list);
+  }
   form.append(actions);
   popup.append(form);
   input.focus();
@@ -707,6 +846,26 @@ async function filter(el, field) {
   await initialize();
 }
 
+let warmDetailTimer, warmPageTimer;
+function schedulePreload(el) {
+  const list = currentList;
+  if (!connected || !resume || list == null || refreshTicket != null) return;
+  const run = () => {
+    if (currentList !== list || refreshTicket != null || deferListUpdate() ||
+        document.querySelector("dialog[open]")) return;
+    if (el ? !el.isConnected || !el.matches(":hover,:focus") :
+        !requests.querySelector("[data-next]:enabled")) return;
+    void send("preload", { list, row: el?.dataset.request }).catch(() => console.warn("Codeup preload failed"));
+  };
+  if (el) {
+    clearTimeout(warmDetailTimer);
+    warmDetailTimer = setTimeout(run, 420);
+  } else {
+    clearTimeout(warmPageTimer);
+    warmPageTimer = setTimeout(run, 900);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) schedulePreload(); });
 const requests = $("requests");
 const quickFind = $("quick-find");
 const onlyMatches = node("button", "text-action");

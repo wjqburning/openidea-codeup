@@ -56,6 +56,7 @@ struct Snapshot {
 }
 
 thread_local! {
+    static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static BLOBS: RefCell<Vec<FileContent>> = const { RefCell::new(Vec::new()) };
     static REVIEWS: RefCell<Vec<Snapshot>> = const { RefCell::new(Vec::new()) };
 }
@@ -139,7 +140,13 @@ impl Api {
         });
     }
 
+    // Speculative reads in other panes may still be in flight during a write.
+    pub(crate) fn review_epoch() -> u64 {
+        EPOCH.get()
+    }
+
     pub(crate) fn invalidate_reviews(&self) {
+        EPOCH.set(EPOCH.get().wrapping_add(1));
         REVIEWS.with_borrow_mut(|items| items.retain(|item| !item.scope.matches(self, self.repo)));
     }
 }

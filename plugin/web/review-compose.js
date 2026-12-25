@@ -120,6 +120,7 @@ function composeReview({key, path, target, preview, reply, send}) {
       status.textContent = "";
       try {
         await send(reply ? {kind:"reply",key,content} : {kind:"line",target,publication,content});
+        if (!reply && publication === "draft") refreshDrafts();
         reviewNotes.delete(identity);
         form.remove();
       } catch (e) {

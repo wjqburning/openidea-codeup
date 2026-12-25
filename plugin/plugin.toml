@@ -38,9 +38,9 @@ optional = ["events", "clipboard", "process:git", "ide.commands", "editor.read"]
 "events" = "Follow the focused file across repositories and react to Git, settings and project changes. Manual selection and refresh remain available without this permission."
 "url.handle:codeup.aliyun.com" = "Open merge request links for the current Codeup repository inside the IDE."
 "storage" = "Remember the public OAuth client ID, renewal time, list status, work item IDs, local MR drafts and review preferences."
-"process:git" = "Check conflicts and fetch missing commits. After confirmation, switch to the source branch and merge the target locally without committing."
+"process:git" = "Check conflicts and fetch missing commits. With confirmation, create a detached review worktree or switch to the source branch and merge the target locally without committing."
 "ide.commands" = "Refresh Git status and open OpenIDEA's native Resolve Conflicts dialog."
-"editor.read" = "Identify the focused file when opening a multi-repository project and check for unsaved editors before switching branches or merging."
+"editor.read" = "Match unresolved threads to unchanged source lines, identify the focused file when opening a multi-repository project and check for unsaved editors before switching branches or merging."
 "clipboard" = "Copy a commit SHA, MR link, branch name or file path on request."
 "secrets" = "Store sign-in tokens in the system keychain and use them for Codeup requests and automatic renewal."
 "net:openapi-rdc.aliyuncs.com" = "List organizations and repositories for cloning, read and create Codeup merge requests, look up reviewers, and save labels and review actions on request."
@@ -134,6 +134,10 @@ command = "new-mr"
 
 [[contributes.menus]]
 menu = "git.branches.popup"
+command = "current-branch"
+
+[[contributes.menus]]
+menu = "git.branches.popup"
 command = "pending"
 
 [[contributes.menus]]
@@ -165,6 +169,11 @@ id = "open-link"
 title = "Codeup: Open merge request link"
 category = "Codeup"
 hidden = true
+
+[[contributes.commands]]
+id = "open-thread"
+title = "Codeup: Open discussion in Diff"
+category = "Codeup"
 
 [[contributes.commands]]
 id = "open-result"
@@ -213,6 +222,21 @@ category = "Codeup"
 [[contributes.commands]]
 id = "new-mr"
 title = "Codeup: New merge request"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "current-branch"
+title = "Codeup: Find merge requests for current branch"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "current-files"
+title = "Codeup: Show current branch MR files"
+category = "Codeup"
+
+[[contributes.commands]]
+id = "current-unresolved"
+title = "Codeup: Show current branch unresolved discussions"
 category = "Codeup"
 
 [[contributes.commands]]

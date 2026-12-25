@@ -150,7 +150,7 @@ impl Change {
             Self::Reopen => tr("Reopen merge request", "重新打开合并请求"),
             _ => return Ok(true),
         };
-        let prompt = format!(
+        let mut prompt = format!(
             "#{} · !{} {}\n{} → {}\n{}",
             m.target_project_id,
             m.local_id,
@@ -159,6 +159,13 @@ impl Change {
             m.target_branch,
             pair.right.label()
         );
+        if let Self::Review { drafts, .. } = self {
+            prompt.push_str(&format!(
+                "\n{} {}",
+                tr("Drafts to publish", "将发布草稿"),
+                drafts.len()
+            ));
+        }
         openidea_plugin::host::confirm(action, &prompt).map_err(|e| e.to_string())
     }
 

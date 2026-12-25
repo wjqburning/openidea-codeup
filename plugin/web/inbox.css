@@ -70,7 +70,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 #requests button { min-height: var(--picker-row); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #requests { flex: 1; min-height: 0; padding: 5px; overflow: auto; }
 #requests > * { display: block; text-align: left; width: 100%; }
-#quick-find {
+#quick-find, #copy-status:not(:empty) {
   position: fixed;
   bottom: 8px;
   right: 8px;
@@ -113,3 +113,42 @@ body[aria-busy=true] #requests button { pointer-events: none; }
 #options .list-options { display: grid; gap: 6px; }
 .date-option { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 0 12px; }
 .date-option input { min-width: 0; width: 55%; color-scheme: inherit; }
+
+#requests button.unread { position: relative; }
+#requests button.unread::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#requests button[data-request] { position: relative; padding: 4px 8px 4px 10px; }
+.request-line, .request-meta, .request-flags { display: flex; align-items: center; }
+.request-line, .request-meta { line-height: 1.45; min-height: calc(var(--picker-row) - 5px); }
+.request-line svg { flex: none; width: 16px; }
+.request-title, .request-route, .request-state { overflow: hidden; text-overflow: ellipsis; }
+.request-title, .request-route { flex: 1; }
+.unread .request-title { font-weight: 600; }
+.request-meta, .request-flags { font-size: .92rem; gap: 6px; }
+.request-meta { padding-left: 22px; }
+.request-flags { margin-left: 6px; max-width: 55%; color: var(--muted); }
+.request-flags .pending { color: var(--link); }
+.request-flags .conflict { color: var(--danger); }
+.request-time { font-variant-numeric: tabular-nums; }
+.request-summary { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 300px) {
+  .request-time, .request-flags :not(:only-child).request-state { display: none; }
+}
+#options .history-form { display: flex; flex-direction: column; min-height: 0; }
+#options .recent-title { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px 0; }
+#options .history-form .choices { flex: 0 1 auto; max-height: calc(7 * var(--picker-row)); }
+
+#quick-find::before { content: attr(data-label); white-space: nowrap; }
+.branch-badge, .active-filter .choice-trigger, .active-filter button { color: var(--accent); }
+.active-filter { display: inline-flex; min-width: 0; max-width: 100%; }
+.active-filter button { background: var(--selection); border-color: var(--accent); }
+.active-filter .choice-trigger { border-radius: 4px 0 0 4px; min-width: 0; }
+.active-filter button:last-child { border-radius: 0 4px 4px 0; border-left: none; min-height: var(--small-control); padding-inline: 5px; }

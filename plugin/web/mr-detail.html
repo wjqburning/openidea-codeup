@@ -20,6 +20,7 @@
   <script defer src="mr-activity.js"></script>
   <script defer src="mr-items.js"></script>
   <script defer src="mr-reading.js"></script>
+  <script defer src="mr-drafts.js"></script>
   <script defer src="mr-detail.js"></script>
 </head>
 <body>
@@ -42,20 +43,44 @@
         <div class="more" id="more-actions" hidden>
           <button id="more" class="icon-button" data-label="more" aria-controls="more-options" aria-expanded="false" data-ide-icon="more-horizontal"></button>
           <div class="action-menu" id="more-options" hidden>
-            <button id="web" data-text="web"></button>
-            <button id="local-compare" data-text="localCompare"></button>
-            <button id="copy-link" data-text="copyLink"></button>
-            <button id="copy-source" data-text="copySource"></button>
-            <button id="copy-target" data-text="copyTarget"></button>
-            <button id="delete-source" data-text="deleteSource" hidden></button>
-            <button id="lifecycle"></button>
-            <button id="download" data-text="download"></button>
-            <button id="wip"></button>
+            <div class="menu-group">
+              <button id="web" data-text="web"></button>
+              <button id="download" data-text="download"></button>
+            </div>
+            <div class="menu-group">
+              <button id="local-compare" data-text="localCompare"></button>
+              <button id="review-worktree" data-text="reviewWorktree" hidden></button>
+            </div>
+            <div class="menu-group">
+              <button id="copy-link" data-text="copyLink"></button>
+              <button id="copy-source" data-text="copySource"></button>
+              <button id="copy-target" data-text="copyTarget"></button>
+            </div>
+            <div class="menu-group">
+              <button id="wip"></button>
+            </div>
+            <div class="menu-group">
+              <button id="lifecycle"></button>
+              <button id="delete-source" data-text="deleteSource" hidden></button>
+            </div>
+            <div class="menu-group">
+              <button id="timings" data-text="timings"></button>
+            </div>
           </div>
         </div>
       </div>
     </div>
-    <div id="meta"></div>
+    <div id="meta">
+      <span id="source-actions" class="more" hidden>
+        <button id="source-ref" class="link ref" aria-controls="source-options" aria-expanded="false"></button>
+        <span class="action-menu" id="source-options" hidden>
+          <button id="source-copy" data-text="copySource"></button>
+          <button id="source-compare" data-text="localCompare"></button>
+          <button id="source-worktree" data-text="reviewWorktree" hidden></button>
+        </span>
+      </span>
+      <button id="review-update" class="link" hidden></button>
+      <button id="draft-shortcut" class="link" aria-controls="draft-panel" hidden></button></div>
     <div id="conditions" hidden></div>
   </header>
   <div id="notice" role="status" hidden></div>
@@ -165,8 +190,10 @@
   </main>
   <div id="file-navigation" hidden>
     <button id="file-before" class="icon-button" data-label="fileBefore" data-ide-icon="arrow-up"></button>
+    <span id="file-position" class="muted"></span>
     <button id="file-after" class="icon-button" data-label="fileAfter" data-ide-icon="arrow-down"></button>
     <button id="mark-selected" class="link"></button>
+    <button id="mark-next" class="link" data-text="markNext"></button>
   </div>
   <section id="commits" class="panel" role="tabpanel" aria-labelledby="tab-commits" tabindex="0" hidden></section>
   <section id="checks" class="panel" role="tabpanel" aria-labelledby="tab-checks" tabindex="0" hidden><div id="report"></div></section>

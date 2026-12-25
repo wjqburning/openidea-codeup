@@ -83,6 +83,17 @@ impl Api {
         })
     }
 
+    pub(crate) async fn unresolved_lines(
+        &self,
+        io: &crate::reads::Read,
+        m: &Mr,
+    ) -> ResultOf<Vec<Comment>> {
+        let [inline, _] = Self::DISCUSSIONS;
+        let mut rows = self.discussion_page(io, m, "OPENED", inline, false).await?;
+        Self::retain_published(&mut rows);
+        Ok(rows)
+    }
+
     pub(crate) async fn read_discussion(
         &self,
         io: &crate::reads::Read,
@@ -124,13 +135,7 @@ impl Api {
         Ok(rows)
     }
 
-    fn discussion_rows(
-        &self,
-        m: &Mr,
-        state: &str,
-        unresolved: bool,
-        kinds: &[&str],
-    ) -> ResultOf<Vec<Comment>> {
+    fn discussion_rows(&self, m: &Mr, unresolved: bool, kinds: &[&str]) -> ResultOf<Vec<Comment>> {
         let task = (!self.demo()).then(|| {
             openidea_plugin::host::begin_task(tr("Load Codeup discussions", "加载云效讨论"), true)
         });
@@ -144,7 +149,7 @@ impl Api {
             rows.extend(crate::reads::immediate(self.discussion_page(
                 &crate::reads::Read::Inline,
                 m,
-                state,
+                "OPENED",
                 kind,
                 resolved,
             ))?);
@@ -156,12 +161,26 @@ impl Api {
     }
 
     pub(crate) fn drafts(&self, m: &Mr) -> ResultOf<Vec<Comment>> {
+        crate::reads::immediate(self.read_drafts(&crate::reads::Read::Inline, m))
+    }
+
+    pub(crate) async fn read_drafts(
+        &self,
+        io: &crate::reads::Read,
+        m: &Mr,
+    ) -> ResultOf<Vec<Comment>> {
         if self.repo != m.target_project_id {
             return Err(stale());
         }
         let mut result = Vec::new();
         let mut seen = HashSet::new();
-        for mut row in self.discussion_rows(m, "DRAFT", true, &Self::DISCUSSIONS)? {
+        let [inline, global] = Self::DISCUSSIONS;
+        let (lines, general) = crate::reads::join(
+            self.discussion_page(io, m, "DRAFT", inline, false),
+            self.discussion_page(io, m, "DRAFT", global, false),
+        )
+        .await?;
+        for mut row in lines.into_iter().chain(general) {
             if row.is_deleted || !row.owned_by(&self.uid) || row.state.as_deref() != Some("DRAFT") {
                 continue;
             }
@@ -260,7 +279,7 @@ impl Api {
         unresolved: bool,
         kinds: &[&str],
     ) -> ResultOf<Vec<Comment>> {
-        let mut rows = self.discussion_rows(m, "OPENED", unresolved, kinds)?;
+        let mut rows = self.discussion_rows(m, unresolved, kinds)?;
         Self::retain_published(&mut rows);
         Ok(rows)
     }

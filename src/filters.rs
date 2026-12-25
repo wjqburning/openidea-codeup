@@ -16,7 +16,7 @@ fn kinds() -> [(&'static str, &'static str); 2] {
     ]
 }
 
-fn caption(id: &str) -> &'static str {
+pub(crate) fn caption(id: &str) -> &'static str {
     match id {
         "opened" => tr("Open", "已开启"),
         "merged" => tr("Merged", "已合并"),
@@ -64,7 +64,13 @@ impl RequestList {
     }
 
     pub(crate) fn fields(&self) -> Vec<(&'static str, Option<String>)> {
-        let q = &self.query;
+        self.query.fields()
+    }
+}
+
+impl ListQuery {
+    pub(crate) fn fields(&self) -> Vec<(&'static str, Option<String>)> {
+        let q = self;
         let names = |choices: &[Choice]| {
             (!choices.is_empty()).then(|| {
                 choices
@@ -94,7 +100,8 @@ impl RequestList {
         fields.push(("label", names(&q.labels)));
         fields
     }
-
+}
+impl RequestList {
     pub fn state_tabs(&self) -> Vec<StateTab> {
         let enabled = self.query.scope != Filter::Pending;
         ListState::OPTIONS
@@ -142,8 +149,15 @@ impl RequestList {
             }
             return Some(q);
         }
-        if action == "reset" {
-            q = ListQuery::opened(q.scope);
+        match action {
+            "clear-author" => q.authors.clear(),
+            "clear-reviewer" => q.reviewers.clear(),
+            "clear-kinds" => q.kinds.clear(),
+            "clear-target" => q.target = None,
+            "clear-label" => q.labels.clear(),
+            "clear-source" => q.source = None,
+            "reset" => q = ListQuery::opened(q.scope),
+            _ => {}
         }
         (q != self.query).then_some(q)
     }

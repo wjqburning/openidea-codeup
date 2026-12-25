@@ -215,7 +215,7 @@ function renderTree(m) {
   } else if (m.treeError) {
     selectedFile = undefined;
     readKeys.clear();
-    visibleFiles = [];
+    fileNavigation = {};
     updateProgress();
     root.replaceChildren(treeFailure());
   }
@@ -286,7 +286,7 @@ function render(result) {
   if (!retain) {
     discussions = [];
     selectedFile = undefined;
-    visibleFiles = [];
+    fileNavigation = {};
     readKeys.clear();
   }
   current = m;
@@ -298,8 +298,13 @@ function render(result) {
   const state = node("span", "state", m.stateLabel);
   state.dataset.state = m.state;
   const meta = $("meta");
+  const draftShortcut = $("draft-shortcut");
+  const sourceActions = $("source-actions");
+  const update = $("review-update");
+  update.hidden = true;
+  $("source-ref").textContent = $("source-ref").title = m.source;
   meta.replaceChildren(state, node("span", "", "#" + m.number), node("span", "", m.author),
-    node("span", "", t("merge")), ref(m.source), node("span", "", t("into")), ref(m.target));
+    node("span", "", t("merge")), sourceActions, ...(sample ? [ref(m.source)] : []), node("span", "", t("into")), ref(m.target));
   if (m.behind != null && m.ahead != null) {
     const divergence = node("span", "divergence");
     divergence.append(m.behind, iconNode("vcs-incoming"), m.ahead, iconNode("vcs-outgoing"));
@@ -307,7 +312,7 @@ function render(result) {
     meta.append(divergence);
   }
   totals.id = "change-totals";
-  meta.append(totals);
+  meta.append(totals, draftShortcut, update);
   const conditions = $("conditions");
   conditions.replaceChildren();
   if (m.conflicts !== "HAS_CONFLICT") resolvingLocally = false;
@@ -339,47 +344,13 @@ function render(result) {
   setVersions();
   const patch = m.versions.find(p => p.id === m.right);
   $("draft-panel").hidden = sample;
+  draftShortcut.hidden = sample || !m.active;
   $("publish").hidden = sample || !patch?.source;
   $("comment-version").textContent = patch?.source ? t("version") + patch.version : "";
 }
 
-const draftLoads = new WeakMap();
-async function loadDrafts(target, selecting) {
-  const list = node("div");
-  draftLoads.set(target, list);
-  target.inert = true;
-  target.setAttribute("aria-busy", "true");
-  try {
-    const drafts = await ask("drafts");
-    if (!drafts.length) list.append(node("small", "muted", t("noDrafts")));
-    else if (selecting) list.append(node("strong", "", t("includeDrafts")));
-    for (const c of drafts) {
-      if (selecting) {
-        const label = node("label", "checkbox");
-        const box = node("input");
-        box.type = "checkbox";
-        box.value = c.key;
-        label.append(box, node("span", "plain", [locationLabel(c), c.content].filter(Boolean).join(" · ")));
-        list.append(label);
-      } else {
-        list.append(commentRow(c, true));
-      }
-    }
-  } catch (error) {
-    list.append(node("span", "error", error.message), button(t("retry"), () => loadDrafts(target, selecting)));
-  } finally {
-    if (draftLoads.get(target) === list) {
-      draftLoads.delete(target);
-      target.inert = false;
-      target.removeAttribute("aria-busy");
-      if (selecting || $("draft-panel").open) target.replaceChildren(list);
-    }
-  }
-}
-
 let activityRequest = 0;
 async function activity() {
-  if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
   const target = $("discussion");
   const token = ++activityRequest;
   const data = current;
@@ -419,10 +390,13 @@ async function activity() {
 function rememberFile(key) {
   if (!current.tree || !key) return;
   selectedFile = current.tree.selected = key;
+  if ($("compose-line") && !$("embedded").hidden) $("compose-line").hidden = false;
   filterTree();
 }
 
 function onTabEvent(message) {
+  if (message.event === "navigate" && current && !$("operation").open &&
+      ["files", "unresolved", "overview"].includes(message.page)) return navigate(message.page);
   if (message.event === "composeLine" && message.revision === revision && page === "files" && !$("embedded").hidden) {
     composeReview({key:message.key, path:message.preview.path, preview:message.preview,
       send: command => request("review", {revision:message.revision, command})});
@@ -433,7 +407,7 @@ function onTabEvent(message) {
     rememberFile(message.key);
     return;
   }
-  if (message.event === "reconnected" && !current) return load();
+  if (message.event === "reconnected" && !current && tabVisible) return load();
   if (message.event === "restore" && current && !recovering && !$("operation").open) return load();
   if (message.event !== "discussionChanged" || !current || message.revision !== revision) return;
   current.activityUntil = 0;
@@ -603,8 +577,23 @@ async function show(name, args) {
       const mount = rowKey => openidea.tab.review(native, revision, rowKey && comparisonPrefix + rowKey);
       await mount(args?.rowKey ?? (name === "files" ? selectedFile : undefined));
       if (name === "files" && current.active && current.base && current.latest && !sample) {
+        const line = button(reviewLabel("line"), async () => {
+          if (busy || !selectedFile) return;
+          const key = selectedFile, at = revision;
+          line.disabled = true;
+          try {
+            const preview = await ask("review", { command: {kind:"lineOptions", key, number:1} });
+            if (line.isConnected && !native.hidden && selectedFile === key)
+              onTabEvent({ event:"composeLine", revision:at, key, preview });
+          } catch (error) {
+            if (line.isConnected && at === revision && selectedFile === key) notice(error.message, true);
+          } finally { line.disabled = false; }
+        }, "text-action");
+        line.id = "compose-line";
+        line.hidden = !selectedFile;
         const toggle = button(reviewLabel("draft"), () => run(async () => {
           closeComposer();
+          line.hidden = discussion.hidden;
           if (discussion.hidden) {
             native.hidden = true;
             discussion.hidden = false;
@@ -620,7 +609,7 @@ async function show(name, args) {
             await mount(selectedFile);
           }
         }), "text-action");
-        comparison.append(toggle);
+        comparison.append(toggle, line);
       }
     }
   }
@@ -641,6 +630,7 @@ let historyPending = false;
 
 function loadVisibleSections() {
   if (!tabVisible || !current) return;
+  if (draftsPending) refreshDrafts();
   if (historyPending) {
     historyPending = false;
     void loadCommits();
@@ -675,12 +665,13 @@ async function reloadPage() {
   ++itemRequest;
   $("linked").inert = true;
   render(data);
+  draftsPending = !sample && (current.active || $("draft-panel").open);
   const { remount } = data;
   if (remount?.draft) {
     if (current.right === remount.patch) $("content").value = remount.draft;
     else commentDrafts.set(remount.patch, remount.draft);
   }
-  const destination = remount?.page || (page === "commit" ? "commits" : page || "overview");
+  const destination = remount?.page || data.destination || (page === "commit" ? "commits" : page || "overview");
   historyPending = destination !== "commits";
   await show(destination);
   if (destination !== "overview") loadVisibleSections();
@@ -803,7 +794,7 @@ async function start() {
     scheduleChecks();
     if (visible && page === "overview" && current?.activityUntil <= Date.now()) activityPending = true;
     if (!visible) return;
-    if (resolvingLocally && !busy && !$("operation").open) void load();
+    if ((!current || resolvingLocally) && !busy && !$("operation").open) void load();
     else loadVisibleSections();
   });
   prepareActions();
@@ -820,10 +811,7 @@ async function start() {
     option.onclick = () => navigate(option.dataset.page);
   }
   $("content").placeholder = t("commentHint");
-  $("draft-panel").ontoggle = () => {
-    if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
-    else $("draft-list").replaceChildren();
-  };
+  prepareDrafts();
   $("publish").onsubmit = event => {
     event.preventDefault();
     void run(async () => {
@@ -837,11 +825,13 @@ async function start() {
       if (!result.overview.tree) result.overview.treeError = current.treeError;
       render(result);
       if (publication === "draft") {
-        if ($("draft-panel").open) void loadDrafts($("draft-list"), false);
-        else $("draft-panel").open = true;
+        $("draft-panel").open = true;
+        refreshDrafts();
       } else void activity();
     });
   };
-  await load();
+  // A hot reload remounts all tabs at once. Hidden tabs must not consume
+  // the limited host timers needed by the active review and inbox.
+  if (tabVisible) await load();
 }
 start().catch(error => notice(error.message, true));

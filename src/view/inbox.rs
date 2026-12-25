@@ -1,5 +1,7 @@
 //! One web inbox per window. Re-resolve the project on each refresh.
+pub(super) mod activity;
 mod background;
+mod branch;
 pub(crate) mod commands;
 pub(crate) mod monitor;
 mod navigation;
@@ -116,11 +118,14 @@ pub(crate) struct Inbox {
     creation_key: String,
     session: String,
     window: [u32; 4],
-    api: Api,
+    pub(super) api: Api,
     list: RequestList,
     picker: Option<crate::filters::Picker>,
     saved: Vec<SavedList>,
     refreshing: Option<RequestList>,
+    warm: background::Preload,
+    association: Option<branch::Match>,
+    pending_label: Option<String>,
 
     created_to_open: Option<Mr>,
     visible_requests: Vec<String>,
@@ -183,7 +188,9 @@ impl Inbox {
             picker: None,
             saved: vec![],
             refreshing: None,
-
+            warm: Default::default(),
+            association: None,
+            pending_label: None,
             list,
             api,
             created_to_open: None,
@@ -196,6 +203,7 @@ impl Inbox {
 pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
     let (action, key) = match id {
         "open" => return host::reveal_view(VIEW),
+        "current-branch" | "current-files" | "current-unresolved" => ("button", json!(id)),
         "new-mr" => match ctx.git_action_context() {
             Some(selection) => {
                 let project = ctx.project().ok_or(Error::Stale)?;
@@ -261,6 +269,18 @@ impl Inbox {
         if !self.api.same_scope(api) {
             return;
         }
+        if let Some(branch) = &mut self.association
+            && branch
+                .mr
+                .as_ref()
+                .is_some_and(|m| m.identity() == mr.identity())
+        {
+            branch.mr = (mr.active() && mr.source_branch == branch.name).then(|| mr.clone());
+            if self.active {
+                monitor::status(self.pending_label.as_deref(), branch.mr.as_ref());
+            }
+        }
+        self.warm = Default::default();
         self.refreshing = None;
         for saved in &mut self.saved {
             // A suspended list can defer its server-side search until it is visible.
@@ -292,7 +312,15 @@ impl Inbox {
 
     fn open_detail(&mut self, mr: Mr, state: &InboxState, placement: TabPlacement) -> ResultOf<()> {
         let key = mr_key(&mr);
-        detail::open(&self.api, mr, state, &self.session, self.window, placement)?;
+        detail::open(
+            &self.api,
+            mr,
+            state,
+            &self.session,
+            self.window,
+            placement,
+            None,
+        )?;
         // Focusing an already visible tab does not emit another visibility event.
         self.track_visibility(key, true);
         Ok(())
@@ -343,6 +371,7 @@ impl Inbox {
             ));
             r.toolbar
                 .push(button("search", tr("Search", "搜索"), Some("search")));
+            self.activity(&mut r);
             r.states = self.list.state_tabs();
             for (id, label) in self.list.filter_controls() {
                 let icon = (id == "reset").then_some("undo");
@@ -356,18 +385,25 @@ impl Inbox {
                 });
             }
             for m in &self.list.rows {
-                r.rows.push(group(
-                    &mr_key(m),
-                    &format!("!{}  {}", m.local_id, m.title),
-                    Some(format!(
-                        "{} · {} · {} → {}",
-                        crate::report::summary(m),
-                        m.author.name,
-                        m.source_branch,
-                        m.target_branch
-                    )),
-                    Some("branch"),
-                ));
+                r.rows.push(super::Row::Request {
+                    item: super::group_item(
+                        &mr_key(m),
+                        &format!("!{}  {}", m.local_id, m.title),
+                        Some(crate::report::summary(m)),
+                        Some("branch"),
+                    ),
+                    state: crate::report::state_label(m).into(),
+                    author: m.author.name.clone(),
+                    source: m.source_branch.clone(),
+                    target: m.target_branch.clone(),
+                    updated: m.update_time.clone(),
+                    conflict: m.active()
+                        && m.conflict_check_status.as_deref() == Some("HAS_CONFLICT"),
+                    unresolved: m.un_resolved_comment_count,
+                    worktree: !self.api.demo()
+                        && m.source_project_id == self.api.repo
+                        && m.target_project_id == self.api.repo,
+                });
             }
             if self.list.more && !self.list.can_load_more() {
                 r.rows.push(group(
@@ -449,6 +485,17 @@ impl Inbox {
         }
     }
 
+    fn current_row(&self, row: &str) -> Result<&Mr, Error> {
+        if self.created_to_open.is_some() {
+            return Err(Error::Stale);
+        }
+        self.list
+            .rows
+            .iter()
+            .find(|m| m.target_project_id == self.api.repo && mr_key(m) == row)
+            .ok_or(Error::Stale)
+    }
+
     fn select_request(
         &mut self,
         key: &str,
@@ -460,13 +507,18 @@ impl Inbox {
         if self.created_to_open.is_none()
             && let Some(mr) = self.list.rows.iter().find(|m| mr_key(m) == key)
         {
-            self.open_detail(mr.clone(), state, placement)?;
+            let mr = self
+                .warm
+                .detail(&self.api, self.list.id, mr)
+                .unwrap_or_else(|| mr.clone());
+            self.open_detail(mr, state, placement)?;
         }
         Ok(())
     }
 
     fn accept_created(&mut self, mr: Mr, state: &InboxState) -> ResultOf<()> {
         self.refreshing = None;
+        self.association = None;
         for list in
             std::iter::once(&mut self.list).chain(self.saved.iter_mut().map(|s| &mut s.list))
         {
@@ -554,7 +606,16 @@ enum Action {
     Arm,
     Attach([u32; 4]),
     Check(Option<monitor::Snapshot>),
+    Association,
+    ReviewWorktree {
+        list: u32,
+        row: String,
+    },
     Release,
+    Preload {
+        list: u32,
+        row: Option<String>,
+    },
     Counts(u32),
     Revalidate(u32),
     Scope(String),
@@ -565,8 +626,17 @@ enum Action {
     },
     Options(crate::model::ListOptions),
     Search(String),
+    Recall(String),
+    Mark {
+        row: String,
+        read: bool,
+    },
     Select(String),
     Beside(String),
+    Reference {
+        row: String,
+        operation: commands::Reference,
+    },
     Filter(String),
     Lookup {
         query: String,
@@ -622,6 +692,16 @@ impl Inbox {
 }
 
 impl InboxPane {
+    // A pending intent belongs to the account, repository, window and query
+    // that produced it, even when the host has reclaimed the WebView.
+    fn can_resume(&self, previous: Option<&str>) -> bool {
+        let slot = self.state.borrow();
+        let Ok(Some(inbox)) = &*slot else {
+            return false;
+        };
+        previous.is_none_or(|tag| tag == Resume::tag(&inbox.session, &inbox.list.query))
+    }
+
     fn scope_key(&self, key: &PaneId) -> String {
         let mut name = format!("inbox.scope.{}", key.project);
         if let Some(id) = &self.workspace.selected {
@@ -642,6 +722,8 @@ impl InboxPane {
                 && next.entries.iter().any(|r| &r.id == id)
                 && let Ok(Some(inbox)) = &mut *self.state.borrow_mut()
             {
+                detail::inline::retire(inbox.window);
+                inbox.association = None;
                 inbox.active = false;
                 inbox.picker = None;
                 inbox.refreshing = None;
@@ -679,27 +761,37 @@ impl InboxPane {
     ) -> Result<(), Error> {
         let pane = Rc::downgrade(&self.state);
         let api = inbox.api.clone();
-        creation::open(&inbox.creation_key, &inbox.api, source, move |mr| {
-            let state = pane.upgrade().ok_or(Error::Stale)?;
-            let mut borrowed = state.borrow_mut();
-            let Ok(Some(inbox)) = &mut *borrowed else {
-                return Err(Error::Stale);
-            };
-            if !inbox.api.same_scope(&api) {
-                return Err(Error::Stale);
-            }
-            if !cfg!(feature = "preview") {
-                commands::created(&mr);
-            }
-            let result = inbox.accept_created(mr, &state);
-            inbox.error = result.as_ref().err().cloned();
-            drop(borrowed);
-            publish(&state);
-            if result.is_err() {
-                host::reveal_view(VIEW)?;
-            }
-            result.map_err(Error::Failed)
-        })
+        creation::open(
+            &inbox.creation_key,
+            &inbox.api,
+            source,
+            move |mr, origin| {
+                let state = pane.upgrade().ok_or(Error::Stale)?;
+                let mut borrowed = state.borrow_mut();
+                let Ok(Some(inbox)) = &mut *borrowed else {
+                    return Err(Error::Stale);
+                };
+                if !inbox.api.same_scope(&api) {
+                    return Err(Error::Stale);
+                }
+                if matches!(origin, creation::Origin::Existing) {
+                    return inbox
+                        .open_detail(mr, &state, TabPlacement::Active)
+                        .map_err(Error::Failed);
+                }
+                if !cfg!(feature = "preview") {
+                    commands::created(&mr);
+                }
+                let result = inbox.accept_created(mr, &state);
+                inbox.error = result.as_ref().err().cloned();
+                drop(borrowed);
+                publish(&state);
+                if result.is_err() {
+                    host::reveal_view(VIEW)?;
+                }
+                result.map_err(Error::Failed)
+            },
+        )
         .map_err(|e| Error::Failed(e.to_string()))
     }
 
@@ -759,6 +851,13 @@ impl InboxPane {
             Action::Button(id) if id == "repository" && !cfg!(feature = "preview") => {
                 host::open_settings(Some("#repository"))?;
             }
+            Action::Button(id) if id == "clear-history" => {
+                let slot = self.state.borrow();
+                let Ok(Some(inbox)) = &*slot else {
+                    return Err(Error::Stale);
+                };
+                inbox.clear_history().map_err(Error::Failed)?;
+            }
             Action::Button(id) => {
                 let mut slot = self.state.borrow_mut();
                 if let Some(inbox) = slot.as_mut().map_err(|e| Error::Failed(e.clone()))? {
@@ -768,6 +867,25 @@ impl InboxPane {
                         inbox.error = Some(e);
                     }
                 }
+            }
+            Action::Mark { row, read } => {
+                let slot = self.state.borrow();
+                let Ok(Some(inbox)) = &*slot else {
+                    return Err(Error::Stale);
+                };
+                activity::mark(&inbox.api, inbox.current_row(&row)?, read)
+                    .map_err(Error::Failed)?;
+            }
+            Action::Reference { row, operation } => {
+                let slot = self.state.borrow();
+                let Ok(Some(inbox)) = &*slot else {
+                    return Err(Error::Stale);
+                };
+                if inbox.api.demo() || inbox.created_to_open.is_some() {
+                    return Err(Error::Stale);
+                }
+                operation.run(inbox, &row)?;
+                return Ok(serde_json::Value::Null);
             }
             Action::Select(key) | Action::Beside(key) => {
                 let mut slot = self.state.borrow_mut();
@@ -798,7 +916,7 @@ impl InboxPane {
             .iter()
             .map(|r| json!({"id":r.id,"label":r.label(),"directory":r.directory(),"path":r.path}))
             .collect();
-        json!({"review":snapshot(&self.state),"repositories":repositories,"checkout":self.workspace.selected,"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic()})
+        json!({"review":snapshot(&self.state),"repositories":repositories,"checkout":self.workspace.selected,"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic(),"associate":!cfg!(feature="preview")})
     }
 }
 
@@ -850,6 +968,39 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         }
         return owner.send_reply(id, Ok(serde_json::Value::Null));
     }
+    if let Action::Association = command {
+        if cfg!(feature = "preview") || key.state().is_none() {
+            return owner.send_reply(id, Ok(serde_json::Value::Null));
+        }
+        let focused = ctx.editor().map(|e| e.path().to_owned());
+        owner.start(Lane::Association, id, |io| async move {
+            branch::associate(&key, &io, focused).await
+        });
+        return Ok(());
+    }
+    if let Action::ReviewWorktree { list, row } = command {
+        owner.start(Lane::Worktree, id, |io| async move {
+            let lookup = |i: &mut Inbox| {
+                if i.list.id != list || i.api.demo() {
+                    return Err(crate::actions::stale());
+                }
+                let mr = i.current_row(&row).map_err(|e| e.to_string())?;
+                if mr.source_project_id != i.api.repo {
+                    return Err(crate::actions::stale());
+                }
+                Ok((i.api.clone(), mr.clone()))
+            };
+            let (api, mr) = navigation::edit(&key, lookup)?;
+            let review = super::ReviewState::read(&api, &io, &mr, false).await?;
+            let (live, shown) = navigation::edit(&key, lookup)?;
+            if !live.same_scope(&api) || shown.identity() != review.mr.identity() {
+                return Err(crate::actions::stale());
+            }
+            crate::git::worktree::open(&api, &review.mr, &review.pair.right)?;
+            Ok(serde_json::Value::Null)
+        });
+        return Ok(());
+    }
     if let Action::Check(previous) = command {
         if !cfg!(feature = "preview") {
             monitor::check(key, id, previous);
@@ -858,6 +1009,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         return owner.send_reply(id, Ok(serde_json::Value::Null));
     }
     if matches!(command, Action::Release) {
+        detail::inline::retire(window);
         monitor::cancel(window);
         owner.cancel(&[]);
     }
@@ -870,7 +1022,12 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             return Ok(serde_json::Value::Null);
         }
         let cold = !panes.contains_key(&key);
-        if cold && matches!(command, Action::Counts(_) | Action::Revalidate(_)) {
+        if cold
+            && matches!(
+                command,
+                Action::Counts(_) | Action::Revalidate(_) | Action::Preload { .. }
+            )
+        {
             return Ok(serde_json::Value::Null);
         }
         let pane = panes.entry(key.clone()).or_insert_with(|| InboxPane {
@@ -879,6 +1036,16 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             parked: HashMap::new(),
             state: Rc::new(RefCell::new(Ok(None))),
         });
+        if matches!(
+            command,
+            Action::Reference { .. } | Action::Mark { .. } | Action::Recall(_)
+        ) || matches!(&command,Action::Button(id) if id=="clear-history")
+        {
+            let previous = resume.as_ref().ok_or(Error::Stale)?;
+            if !cold && !pane.can_resume(Some(&previous.tag)) {
+                return Err(Error::Stale);
+            }
+        }
         let switching = matches!(command, Action::Repository(_));
         let refresh = switching
             || matches!(command, Action::Load | Action::Context)
@@ -911,7 +1078,13 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
                         workspace.select(id).map_err(Error::Failed)?;
                     }
                     if pane.workspace.selected != workspace.selected {
-                        owner.cancel(&[Lane::Monitor, Lane::Picker, Lane::List]);
+                        owner.cancel(&[
+                            Lane::Monitor,
+                            Lane::Picker,
+                            Lane::List,
+                            Lane::Association,
+                            Lane::Worktree,
+                        ]);
                         if let Ok(Some(inbox)) = &*pane.state.borrow() {
                             for ticket in inbox.tickets().into_iter().flatten() {
                                 owner.cancel(&[Lane::Background(ticket)]);
@@ -946,6 +1119,9 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         if navigation::Plan::handles(&command) {
             navigation = Some(navigation::Plan::Action(command));
             return Ok(serde_json::Value::Null);
+        }
+        if matches!(command, Action::Select(_) | Action::Beside(_)) {
+            owner.cancel(&[Lane::WarmDetail]);
         }
         pane.dispatch(command, &remotes)
     });

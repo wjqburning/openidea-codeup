@@ -205,6 +205,8 @@ function commentRow(c, draft = false, reply = false, expanded) {
   if (c.relocated) heading.append(node("small", "muted", "→ " + c.relocated.path + ":" + c.relocated.line));
   if (!draft && c.jump && c.key) heading.append(iconButton(t("jumpLine"),"locate",
     () => run(()=>ask("jumpComment",{key:c.key}))));
+  if (!draft && c.editor && c.key) heading.append(button(t("editorLine"),
+    () => run(()=>ask("editorComment",{key:c.key})), "link"));
   if (c.outdated) heading.append(node("small", "muted", t("outdatedComment")));
   if (c.path && c.locatable === false) heading.append(node("small", "muted", t("unlocated")));
   if (c.editedAt) heading.append(node("small", "muted", t("edited")));

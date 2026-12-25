@@ -8,11 +8,13 @@ const readingStrings = {
   renamedFiles: ["Renamed", "重命名"], deletedFiles: ["Deleted", "删除"],
   pendingFiles: ["Unresolved", "待解决"], noMatch: ["No matching files", "没有匹配的文件"],
   checkpoint: ["Remember this review version", "记为上次评审版本"],
+  reviewUpdate: ["Changes since your last review", "自上次评审以来的改动"],
   sinceReview: ["Since review", "自上次评审"],
+  markNext: ["Mark read and next", "已读并查看下一个"],
   markRead: ["Mark as read", "标为已读"], markUnread: ["Mark as unread", "标为未读"],
-  copyLink: ["Copy MR link", "复制 MR 链接"], copyPath: ["Copy path", "复制路径"],
-  copySource: ["Copy source branch", "复制源分支"], copyTarget: ["Copy target branch", "复制目标分支"],
+  copyPath: ["Copy path", "复制路径"],
   fileBefore: ["Previous file", "上一个文件"], fileAfter: ["Next file", "下一个文件"],
+  editorLine: ["Open in editor", "在编辑器中打开"],
   jumpLine: ["Go to line in Diff", "定位到差异行"],
   moreText: ["Show more", "展开更多"], lessText: ["Collapse", "收起"],
   moreActivity: ["Show more activity", "加载更多动态"],
@@ -23,7 +25,7 @@ const readingStrings = {
 const fileFilters = ["anyFile", "unread", "read", "pendingFiles", "addedFiles", "modifiedFiles", "renamedFiles", "deletedFiles"];
 let restoreLayout, saveLayout;
 let selectedFile;
-let visibleFiles = [];
+let fileNavigation = {};
 let readKeys = new Set();
 const pendingMarks = new Map();
 let baseline;
@@ -33,16 +35,13 @@ function saveReading(update) {
 function copyReference(field, key) {
   return run(async () => {
     await ask("copyReference", {field,key});
-    const tip = $("copy-status");
-    tip.textContent = t("copied");
-    clearTimeout(tip.timer);
-    tip.timer = setTimeout(() => { tip.textContent = ""; }, 1600);
+    showCopied();
   });
 }
 
 function filterTree() {
   const tree = current?.tree;
-  visibleFiles = [];
+  fileNavigation = {};
   if (!tree) return;
   const search = $("file-search").value.trim().toLowerCase();
   const filter = $("file-filter").value;
@@ -50,16 +49,31 @@ function filterTree() {
   const root = $("paths");
   const shown = new Set();
   const folders = new Set();
+  let position = 0;
   for (const entry of tree.files) {
     const file = entry.file;
-    if (!file || !file.path.toLowerCase().includes(search)) continue;
+    if (!file) continue;
+    position++;
+    if (entry.key === selectedFile) fileNavigation.position = position;
+    if (!file.path.toLowerCase().includes(search)) continue;
     const match = filter === "anyFile" || (filter === "unread" && !readKeys.has(entry.key)) ||
       (filter === "read" && readKeys.has(entry.key)) || (filter === "pendingFiles" && pending.has(entry.key)) ||
       filter === file.status + "Files";
     if (!match) continue;
-    visibleFiles.push(entry.key);
     shown.add(entry.key);
     folders.add(entry.parent);
+  }
+  // A read toggle can remove the selection from the filter. Keep its original
+  // place in tree order, while a fresh search should start at its first hit.
+  const anchored = shown.has(selectedFile) || (["unread","read"].includes(filter) &&
+    tree.files.some(e => e.key === selectedFile && e.file?.path.toLowerCase().includes(search)));
+  let after = !anchored;
+  for (const entry of tree.files) {
+    if (entry.key === selectedFile) after = true;
+    else if (shown.has(entry.key)) {
+      if (after) { fileNavigation.next = entry.key; break; }
+      fileNavigation.previous = entry.key;
+    }
   }
   for (let i=tree.files.length-1;i>=0;i--) {
     const entry = tree.files[i];
@@ -86,7 +100,7 @@ function filterTree() {
       delete folder.dataset.expanded;
     }
   }
-  $("file-empty").hidden = !tree.count || !!visibleFiles.length;
+  $("file-empty").hidden = !tree.count || !!shown.size;
   $("file-empty").textContent = filter === "pendingFiles" && !$("discussion").hasAttribute("aria-busy") && $("discussion").childElementCount
     ? t("readFailed") : t("noMatch");
   updateProgress();
@@ -100,14 +114,21 @@ function updateProgress() {
   const latest = current.versions.filter(p=>p.source).sort((a,b)=>b.version-a.version)[0];
   const since = $("since-review");
   since.hidden = !previous || !latest || previous.version >= latest.version;
+  const update = $("review-update");
+  update.hidden = since.hidden || (current.left === previous.id && current.right === latest.id);
   if (!since.hidden) {
     since.title = previous.label + " → " + latest.label;
-    since.onclick = () => compare(previous.id, latest.id, "overview");
+    update.textContent = t("reviewUpdate") + " · " + since.title;
+    update.onclick = since.onclick = () => compare(previous.id, latest.id, "overview");
   }
-  const pos = visibleFiles.indexOf(selectedFile);
-  $("file-before").disabled = pos <= 0;
-  $("file-after").disabled = pos + 1 >= visibleFiles.length;
-  $("mark-selected").disabled = !selectedFile || pendingMarks.get(selectedFile) === current.tree;
+  const { position, next } = fileNavigation;
+  const progress = $("read-progress").textContent;
+  $("file-position").textContent = (position ? position + "/" + count + " · " : "") + progress;
+  $("file-before").disabled = !fileNavigation.previous;
+  $("file-after").disabled = !next;
+  const saving = pendingMarks.get(selectedFile) === current.tree;
+  $("mark-selected").disabled = !position || saving;
+  $("mark-next").disabled = !next || !position || saving || readKeys.has(selectedFile);
   $("mark-selected").textContent = t(readKeys.has(selectedFile) ? "markUnread" : "markRead");
 }
 
@@ -121,6 +142,7 @@ async function markFile(key, read) {
     if (tree !== current.tree) return;
     if (read) readKeys.add(key); else readKeys.delete(key);
     tree.read = [...readKeys];
+    return true;
   } catch (e) {
     if (current.tree === tree) notice(e.message, true);
   } finally {
@@ -130,7 +152,7 @@ async function markFile(key, read) {
 }
 
 function fileStep(delta) {
-  const key = visibleFiles[visibleFiles.indexOf(selectedFile) + delta];
+  const key = delta < 0 ? fileNavigation.previous : fileNavigation.next;
   if (key && !busy) navigate("files", {rowKey:key});
 }
 
@@ -166,6 +188,14 @@ function prepareReading(layout) {
   });
   $("file-before").onclick = () => fileStep(-1);
   $("file-after").onclick = () => fileStep(1);
+  $("mark-next").onclick = async () => {
+    if (busy || savedNeedsRefresh) return;
+    const key = selectedFile;
+    const at = revision;
+    const next = fileNavigation.next;
+    if (await markFile(key, true) && at === revision && page === "files" &&
+        selectedFile === key && next === fileNavigation.next) fileStep(1);
+  };
   $("mark-selected").onclick = () => { if (selectedFile) void markFile(selectedFile,!readKeys.has(selectedFile)); };
   for (const field of ["link","source","target"]) $("copy-" + field).onclick = () => copyReference(field);
   document.addEventListener("keydown", e => {

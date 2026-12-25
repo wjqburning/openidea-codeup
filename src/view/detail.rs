@@ -1,6 +1,7 @@
 //! One session per keyed editor. Review commands are bound to its current revision.
 mod checks;
 mod diff;
+pub(crate) mod inline;
 mod loading;
 pub(super) mod reading;
 use super::{
@@ -26,10 +27,13 @@ struct Editor {
     review: Option<ReviewState>,
     commits: Option<Vec<Commit>>,
     check_links: Vec<String>,
+    inline: inline::Markers,
     anchors: HashMap<String, (usize, openidea_plugin::ReviewSide, u32)>,
     revision: u32,
     list: Weak<RefCell<InboxResult>>,
     visible: bool,
+    background: bool,
+    destination: Option<&'static str>,
 }
 type Session = Rc<RefCell<Editor>>;
 thread_local! {
@@ -52,7 +56,10 @@ impl Action {
             Self::Comment { content, patch, .. } => {
                 json!({"interrupted":true,"draft":content,"patch":patch})
             }
-            Self::EditComment { .. } | Self::Change { .. } | Self::ResolveConflicts => {
+            Self::EditComment { .. }
+            | Self::Change { .. }
+            | Self::ResolveConflicts
+            | Self::ReviewWorktree => {
                 json!({"interrupted":true})
             }
             _ => return None,
@@ -165,6 +172,7 @@ pub(super) fn open(
     session: &str,
     window: [u32; 4],
     placement: openidea_plugin::views::TabPlacement,
+    destination: Option<&'static str>,
 ) -> ResultOf<()> {
     // Reuse a restored tab's persisted host key only after the window and
     // authenticated repository have been bound to this particular inbox.
@@ -194,12 +202,26 @@ pub(super) fn open(
             .or_default()
             .get_or_insert_with(|| Editor::new(api.clone(), mr, key.clone(), window, diff_session));
         let mut editor = editor.borrow_mut();
+        editor.attach_tab();
         editor.visible = true;
+        // Focusing an existing tab doesn't trigger another overview load.
+        editor.record_read();
         editor.tab_title = title;
         // Opening an existing keyed tab replaces its badge even when the page stays mounted.
         editor.badge_count = None;
         editor.sync_badge();
         editor.list = Rc::downgrade(inbox);
+        if let Some(page) = destination {
+            if editor.review.is_none() {
+                editor.destination = Some(page);
+            } else if let Err(e) = host::post_tab_message(
+                TAB,
+                &key,
+                &json!({"event":"navigate","page":page}).to_string(),
+            ) {
+                host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
+            }
+        }
         waiting
     });
     if waiting && let Err(error) = reconnect(&key) {
@@ -227,6 +249,9 @@ enum Action {
     FileTree,
     SaveReading {
         update: reading::Update,
+    },
+    EditorComment {
+        key: String,
     },
     JumpComment {
         key: String,
@@ -281,6 +306,8 @@ enum Action {
     },
     Web,
     ResolveConflicts,
+    WorktreeStatus,
+    ReviewWorktree,
     Archive {
         file: crate::actions::Archive,
     },
@@ -306,6 +333,52 @@ enum Action {
         patch: String,
         publication: crate::api::Publication,
     },
+}
+
+#[test]
+fn opening_a_background_review_does_not_reborrow_the_inbox() {
+    let (_host, api) = crate::tests::wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let state: InboxState = Rc::new(RefCell::new(Ok(None)));
+    let key = tab_key("test", mr.target_project_id, mr.local_id);
+    let session = Editor::new(api.clone(), mr.clone(), key.clone(), [0; 4], 1);
+    session.borrow_mut().background = true;
+    session.borrow_mut().list = Rc::downgrade(&state);
+    EDITORS.with_borrow_mut(|tabs| tabs.insert(key, Some(session.clone())));
+    let _inbox = state.borrow_mut();
+    open(
+        &api,
+        mr,
+        &state,
+        "test",
+        [0; 4],
+        openidea_plugin::views::TabPlacement::Active,
+        None,
+    )
+    .unwrap();
+    let editor = session.borrow();
+    assert!(editor.visible && !editor.background);
+}
+
+#[test]
+fn a_restored_tab_takes_ownership_of_its_background_review() {
+    let (host, api) = crate::tests::wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let session = Editor::new(api, mr, "restored".into(), [1, 2, 3, 4], 1);
+    session.borrow_mut().background = true;
+    EDITORS.with_borrow_mut(|tabs| tabs.insert("restored".into(), Some(session.clone())));
+    handle(
+        TabEvent::from_tab_message(
+            "restored",
+            r#"{"id":1,"revision":0,"action":"load","window":[1,2,3,4],"visible":true}"#,
+        ),
+        &host.invocation(),
+    )
+    .unwrap();
+    inline::retire([1, 2, 3, 4]);
+    assert!(EDITORS.with_borrow(|tabs| tabs.contains_key("restored")));
+    let editor = session.borrow();
+    assert!(editor.visible && !editor.background);
 }
 
 #[test]
@@ -359,19 +432,50 @@ impl Editor {
             review: None,
             commits: None,
             check_links: Vec::new(),
+            inline: Default::default(),
             anchors: HashMap::new(),
             revision: 0,
             list: Weak::new(),
             visible: false,
+            background: false,
+            destination: None,
         }))
     }
 
+    // Both opening from the inbox and restoring an existing host tab can
+    // encounter a session created only for editor decorations.
+    fn attach_tab(&mut self) -> bool {
+        if !self.background {
+            return false;
+        }
+        self.inline.reset(self.diff_session);
+        self.review = None;
+        self.revision = 0;
+        self.background = false;
+        true
+    }
+
+    fn record_read(&self) -> bool {
+        self.visible
+            && self
+                .review
+                .as_ref()
+                .is_some_and(|r| inbox::activity::seen(&self.api, &r.mr))
+    }
+
     fn set_visible(&mut self, visible: bool) {
+        let was_visible = self.visible;
         self.visible = visible;
         if let Some(state) = self.list.upgrade()
             && let Ok(Some(inbox)) = &mut *state.borrow_mut()
         {
             inbox.tab_visibility(&self.api, &self.request, visible);
+        }
+        if !was_visible
+            && self.record_read()
+            && let Some(state) = self.list.upgrade()
+        {
+            inbox::publish(&state);
         }
     }
 
@@ -409,7 +513,10 @@ impl Editor {
     }
 
     fn sync_summary(&mut self) {
-        self.sync_badge();
+        if !self.background {
+            self.sync_badge();
+            self.record_read();
+        }
         let Some(review) = &self.review else { return };
         if let Some(state) = self.list.upgrade() {
             if let Ok(Some(inbox)) = &mut *state.borrow_mut() {
@@ -420,6 +527,11 @@ impl Editor {
     }
 
     fn discussion_changed(&mut self) {
+        self.inline.reset(self.diff_session);
+        if self.background {
+            self.sync_summary();
+            return;
+        }
         Owner::Tab(TAB, self.tab_key.clone()).cancel(&[Lane::Discussion]);
         let Some(r) = &self.review else {
             return;
@@ -459,6 +571,7 @@ impl Editor {
                 }
             }
             // A failed refresh leaves the previous revision visible and actionable.
+            self.inline.reset(self.diff_session);
             self.anchors.clear();
             self.check_links.clear();
             self.review = Some(review);
@@ -470,6 +583,10 @@ impl Editor {
                 "对比已变更，请刷新合并请求。",
             )
             .into());
+        }
+        if let Action::EditorComment { key } = &request.action {
+            self.open_source(key)?;
+            return Ok(Value::Null);
         }
         let r = self.review.as_mut().ok_or("Review is not loaded")?;
         let compare = matches!(request.action, Action::Compare { .. });
@@ -569,6 +686,7 @@ impl Editor {
                 }
             }
             Action::Compare { .. } => {
+                self.inline.reset(self.diff_session);
                 self.anchors.clear();
                 self.check_links.clear();
             }
@@ -601,17 +719,9 @@ impl Editor {
                 }));
             }
             Action::Commit { .. } => {}
-            Action::Drafts => {
-                let drafts = api.drafts(&r.mr)?;
-                return Ok(Value::Array(
-                    drafts
-                        .iter()
-                        .map(|c| crate::detail::comment_row(c, &api.uid))
-                        .collect(),
-                ));
-            }
             Action::EditComment { key, draft, edit } => {
                 api.edit_comment(&r.mr, &key, draft, &edit)?;
+                self.inline.reset(self.diff_session);
                 self.revision += 1;
                 return Ok(json!({"saved":true}));
             }
@@ -637,6 +747,17 @@ impl Editor {
                 {
                     host::open_url(url).map_err(|e| e.to_string())?;
                 }
+                return Ok(Value::Null);
+            }
+            Action::WorktreeStatus if !matches!(r.mode, Mode::Commit(..)) => {
+                return Ok(json!(crate::git::worktree::exists(
+                    api,
+                    &r.mr,
+                    &r.pair.right
+                )?));
+            }
+            Action::ReviewWorktree if !matches!(r.mode, Mode::Commit(..)) => {
+                crate::git::worktree::open(api, &r.mr, &r.pair.right)?;
                 return Ok(Value::Null);
             }
             Action::ResolveConflicts if !matches!(r.mode, Mode::Commit(..)) => {
@@ -856,7 +977,10 @@ pub(crate) fn handle(
         Owner::Tab(TAB, key.clone()).cancel(&[]);
         REMOUNTS.with_borrow_mut(|pending| pending.remove(&key));
         if let Some(editor) = EDITORS.with_borrow_mut(|tabs| tabs.remove(&key).flatten()) {
-            editor.borrow_mut().set_visible(false);
+            let mut editor = editor.borrow_mut();
+            let session = editor.diff_session;
+            editor.inline.reset(session);
+            editor.set_visible(false);
         }
     }
     if let Some(message) = event.tab_message() {
@@ -872,7 +996,18 @@ pub(crate) fn handle(
             }
         });
         let load = matches!(req.action, Action::Load);
-        if !load && editor.as_ref().is_none_or(|e| e.borrow().review.is_none()) {
+        if load && let Some(editor) = &editor {
+            let mut editor = editor.borrow_mut();
+            if editor.attach_tab() {
+                editor.set_visible(req.visible);
+            }
+        }
+        if !load
+            && editor.as_ref().is_none_or(|e| {
+                let e = e.borrow();
+                e.background || e.review.is_none()
+            })
+        {
             if editor.is_none()
                 && req.window.is_some()
                 && let Some(state) = req.action.remount()
@@ -910,7 +1045,12 @@ pub(crate) fn handle(
         };
         if let Some(lane) = loading::lane(&req.action) {
             if load {
-                owner.cancel(&[Lane::Tree, Lane::Discussion, Lane::CommitPreview]);
+                owner.cancel(&[
+                    Lane::Tree,
+                    Lane::Discussion,
+                    Lane::Drafts,
+                    Lane::CommitPreview,
+                ]);
             }
             let mounting = load && req.revision == 0 && req.window.is_some();
             let context = if editor.is_none() {
@@ -933,6 +1073,10 @@ pub(crate) fn handle(
             } else {
                 Ok(None)
             };
+            // A late MR-wide read can span a navigation. Only actions that
+            // advance the revision themselves may cancel newer page requests.
+            let can_navigate =
+                matches!(lane, Lane::Detail | Lane::Discussion | Lane::CommitPreview);
             owner.start(lane, id, |io| async move {
                 let editor = match context? {
                     Some((pane, project)) => {
@@ -942,8 +1086,13 @@ pub(crate) fn handle(
                 };
                 let before = editor.borrow().revision;
                 let result = loading::execute(&editor, req, &io).await;
-                invalidate(&editor, before);
+                if can_navigate {
+                    invalidate(&editor, before);
+                }
                 let mut data = result?;
+                if load && let Some(page) = editor.borrow_mut().destination.take() {
+                    data["destination"] = json!(page);
+                }
                 if mounting
                     && let Some(state) = REMOUNTS.with_borrow_mut(|p| p.remove(&message.key))
                 {

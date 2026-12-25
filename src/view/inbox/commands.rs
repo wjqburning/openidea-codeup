@@ -47,14 +47,53 @@ fn request_url(raw: &str) -> Option<(&str, String)> {
     ))
 }
 
+fn mr_link(mr: &Mr) -> Option<(&str, String)> {
+    let (repo, url) = request_url(mr.url().ok()?)?;
+    url.ends_with(&format!("/change/{}", mr.local_id))
+        .then_some((repo, url))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Reference {
+    Web,
+    Link,
+    Source,
+    Target,
+}
+
+impl Reference {
+    pub(super) fn run(self, inbox: &Inbox, row: &str) -> Result<(), Error> {
+        // The WebView supplies a row key, never a URL or clipboard payload.
+        let mr = inbox.current_row(row)?;
+        let url;
+        let text = match self {
+            Self::Source => &mr.source_branch,
+            Self::Target => &mr.target_branch,
+            Self::Link | Self::Web => {
+                let (path, link) = mr_link(mr).ok_or(Error::Stale)?;
+                if inbox.api.checkout.as_ref().is_some_and(|c| c.path != path) {
+                    return Err(Error::Stale);
+                }
+                if matches!(self, Self::Web) {
+                    return host::open_url(&link);
+                }
+                url = link;
+                &url
+            }
+        };
+        if text.is_empty() {
+            return Err(Error::Stale);
+        }
+        host::copy_to_clipboard(text).inspect_err(crate::permission_hint)
+    }
+}
+
 pub(super) fn created(mr: &Mr) {
     use openidea_plugin::{NotificationAction, NotificationLevel};
-    let Some((repo, url)) = mr.url().ok().and_then(request_url) else {
+    let Some((repo, url)) = mr_link(mr) else {
         return;
     };
-    if !url.ends_with(&format!("/change/{}", mr.local_id)) {
-        return;
-    }
     let reference = if host::setting_string("repository")
         .is_some_and(|v| v.trim() == mr.target_project_id.to_string())
     {

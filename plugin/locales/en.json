@@ -9,6 +9,9 @@
   "Saved automatically after login. Clear to use a personal token instead.": "Saved automatically after login. Clear to use a personal token instead.",
   "Read Codeup and grant permissions for merge request creation and review actions.": "Read Codeup and grant permissions for merge request creation and review actions.",
   "Codeup: New merge request": "Codeup: New merge request",
+  "Codeup: Find merge requests for current branch": "Codeup: Find merge requests for current branch",
+  "Codeup: Show current branch MR files": "Codeup: Show current branch MR files",
+  "Codeup: Show current branch unresolved discussions": "Codeup: Show current branch unresolved discussions",
   "Codeup: Needs my review": "Codeup: Needs my review",
   "Codeup: Created by me": "Codeup: Created by me",
   "Codeup: All merge requests": "Codeup: All merge requests",
@@ -18,6 +21,7 @@
   "Write a line comment": "Write a line comment",
   "Read the discussion": "Read the discussion",
   "Codeup: Open merge request link": "Codeup: Open merge request link",
+  "Codeup: Open discussion in Diff": "Codeup: Open discussion in Diff",
   "Codeup: Open search result": "Codeup: Open search result",
   "Codeup: Open request in Codeup": "Codeup: Open request in Codeup",
   "Codeup: Open commit in Codeup": "Codeup: Open commit in Codeup",
@@ -25,5 +29,5 @@
   "Codeup: Open file at HEAD in Codeup": "Codeup: Open file at HEAD in Codeup",
   "Codeup: Plugin permissions": "Codeup: Plugin permissions",
   "Check for reviews every 5 minutes while the inbox is open": "Check for reviews every 5 minutes while the inbox is open",
-  "Notify about new review requests and comments during automatic checks": "Notify about new review requests and comments during automatic checks"
+  "Notify about new review requests, comments and changes during automatic checks": "Notify about new review requests, comments and changes during automatic checks"
 }

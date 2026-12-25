@@ -1,6 +1,9 @@
 "use strict";
 
 const actionStrings = {
+  drafts: ["Drafts", "草稿"], loadingDrafts: ["Loading drafts…", "正在加载草稿…"],
+  skipDrafts: ["Continue without drafts", "本次不附带草稿"],
+  publishing: ["Drafts to publish", "将发布草稿"],
   myDrafts: ["My draft comments", "我的评论草稿"], saveDraft: ["Save draft", "保存草稿"],
   noDrafts: ["No draft comments", "暂无评论草稿"], includeDrafts: ["Publish selected drafts with this review", "随评审发布勾选的草稿"],
   richEdit: ["Saving replaces the original rich formatting with Markdown.", "保存后将使用 Markdown 替换原有富文本格式。"],
@@ -28,6 +31,7 @@ const actionStrings = {
   download: ["Download merge request", "下载合并请求"], newBranch: ["Check out a new branch", "下载并检出到新分支"],
   detached: ["Check out the commit", "下载并检出到提交号"], pull: ["Pull into current branch", "下载并拉取到当前分支"],
   patch: ["Patch archive", "补丁（Patches）文件"], diff: ["Diff archive", "差异（Diff）文件"],
+  reuseWorktree: ["Open existing worktree…", "打开已有工作树…"],
   local: ["Resolve in OpenIDEA", "在本地解决冲突"],
   fork: ["Local resolution requires both branches in the same repository.", "本地解决仅支持同一仓库内的分支。"],
   finish: ["Resolve conflicts in Git, then commit and push the source branch.", "请在 Git 中解决冲突，完成后提交并推送源分支。"],
@@ -191,6 +195,7 @@ function operation(title, fields, action, change, done) {
   $("operation-heading").textContent = title;
   $("operation-content").replaceChildren(...fields);
   error.textContent = "";
+  submit.disabled = false;
   submit.hidden = !change;
   submit.textContent = action;
   cancel.textContent = t(change ? "cancel" : "close");
@@ -198,7 +203,7 @@ function operation(title, fields, action, change, done) {
   dialog.oncancel = e => { if (busy) e.preventDefault(); };
   dialog.querySelector("form").onsubmit = event => {
     event.preventDefault();
-    if (!change || busy || at !== revision) return;
+    if (!change || busy || submit.disabled || at !== revision) return;
     const data = change();
     if (!data) return;
     void run(async () => {
@@ -266,7 +271,7 @@ function review(opinion) {
     kind: "review", opinion, comment: input.value,
     drafts: [...drafts.querySelectorAll("input:checked")].map(box => box.value),
   }));
-  if (drafts.isConnected) void loadDrafts(drafts, true);
+  if (drafts.isConnected) void chooseDrafts(drafts, title);
 }
 
 function changeComment(c, draft, action) {
@@ -442,6 +447,11 @@ function actionVisibility(m, name) {
   $("review-actions").hidden = $("merge-tip").hidden = !(live && m.active);
   $("more-actions").hidden = sample;
   $("local-compare").hidden = !live;
+  $("source-compare").hidden = !live;
+  $("source-actions").hidden = sample;
+  $("source-ref").disabled = sample;
+  $("source-worktree").hidden = $("review-worktree").hidden = !live || !m.canReviewWorktree;
+  $("lifecycle").classList.toggle("danger", m.active);
   $("download").hidden = !live;
   $("delete-source").hidden = !live || m.state !== "MERGED" || !sameRepositorySource(m) || m.sourceExists !== true;
   $("lifecycle").hidden = !live || (!m.active && m.state !== "CLOSED");
@@ -452,6 +462,10 @@ function actionVisibility(m, name) {
 
 function displayActions(m) {
   actionVisibility(m, page);
+  const assigned = m.reviewers.some(r => r.userId === m.viewer && !r.reviewed);
+  const preferReview = m.active && m.canApprove && (!m.canMerge || (!m.isAuthor && assigned));
+  for (const id of ["approve", "review-more"]) $(id).classList.toggle("primary", preferReview);
+  $("merge").classList.toggle("primary", m.active && m.canMerge && !preferReview);
   $("approve").disabled = !m.canApprove;
   $("reject").disabled = !m.canReject;
   $("review-more").disabled = !m.canReject;
@@ -524,13 +538,37 @@ function saveSelection(root, data, close) {
 }
 
 function prepareActions() {
-  for (const id of ["review-more", "more", "discussion-filter"]) {
+  for (const id of ["review-more", "more", "source-ref", "discussion-filter"]) {
     const anchor = $(id);
     bindMenu(anchor, $(anchor.getAttribute("aria-controls")));
   }
-  $("more").addEventListener("click", () => {
-    if (!$("more-options").hidden && current) void verifySource(current);
-  });
+  for (const [menu, item] of [["more-options", "review-worktree"], ["source-options", "source-worktree"]]) {
+    const options = $(menu);
+    new MutationObserver(async () => {
+      if (options.hidden || !current) return;
+      if (menu === "more-options") void verifySource(current);
+      else {
+        options.style.left = "0px";
+        const overflow = options.getBoundingClientRect().right + 8 - document.documentElement.clientWidth;
+        if (overflow > 0) options.style.left = -overflow + "px";
+      }
+      const action = $(item);
+      if (action.hidden) return;
+      const at = revision;
+      action.textContent = t("reviewWorktree");
+      action.title = "";
+      try {
+        const exists = await ask("worktreeStatus");
+        if (revision === at && exists) action.textContent = t("reuseWorktree");
+      } catch (error) {
+        if (revision === at) action.title = error.message;
+      }
+    }).observe(options, { attributes: true, attributeFilter: ["hidden"] });
+  }
+  $("source-copy").onclick = () => copyReference("source");
+  $("source-compare").onclick = $("local-compare").onclick;
+  $("timings").onclick = showTimings;
+  $("source-worktree").onclick = $("review-worktree").onclick = () => run(() => ask("reviewWorktree"));
   $("approve").onclick = () => review("PASS");
   $("reject").onclick = () => review("NOT_PASS");
   $("merge").onclick = mergeRequest;

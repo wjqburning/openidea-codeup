@@ -8,10 +8,12 @@ case "${1-}" in
     out=target/local/plugin
     mkdir -p "$out"
     cp -R plugin/locales plugin/web plugin/mcp plugin/settings.schema.json "$out/"
-    sed -e 's/^name = "oauth_/name = "local_oauth_/' \
+    # The Local API 1.26 host predates marketplace screenshot metadata.
+    awk '/^\[/{skip=($0=="[[screenshots]]")} !skip' plugin/plugin.toml |
+      sed -e 's/^name = "oauth_/name = "local_oauth_/' \
         -e 's/^label = "Yunxiao browser sign-in"/label = "Yunxiao browser sign-in (Local)"/' \
         -e 's/^label = "Yunxiao automatic renewal"/label = "Yunxiao automatic renewal (Local)"/' \
-        plugin/plugin.toml > "$out/plugin.toml"
+        > "$out/plugin.toml"
     set -- --features local ;;
   --preview)
     out=target/preview/plugin

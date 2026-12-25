@@ -17,7 +17,7 @@
     },
     "reviewNotifications": {
       "type": "boolean",
-      "title": "Notify about new review requests and comments during automatic checks",
+      "title": "Notify about new review requests, comments and changes during automatic checks",
       "default": false
     }
   }

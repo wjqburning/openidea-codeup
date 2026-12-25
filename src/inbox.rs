@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FRESH_FOR: Duration = Duration::from_secs(60);
+pub(crate) const FRESH_FOR: Duration = Duration::from_secs(60);
 
 // Reserve space for a diagnostic and a locally created MR in the review snapshot.
 const MAX_REQUESTS: usize = 20_000 - 2;
@@ -141,6 +141,29 @@ impl RequestList {
         Ok(list)
     }
 
+    // Public lists support a target filter but no source filter. Never infer
+    // uniqueness (or absence) from the first few pages of a large repository.
+    pub(crate) async fn branch_matches(
+        api: &Api,
+        io: &crate::reads::Read,
+        source: &str,
+        target: Option<&str>,
+    ) -> ResultOf<Self> {
+        let query = ListQuery {
+            source: Some(source.into()),
+            target: target.map(str::to_owned),
+            ..ListQuery::opened(Filter::All)
+        };
+        let mut result = Self::read(api, io, query).await?;
+        while result.can_load_more()
+            && result.next_page() <= 5
+            && (target.is_none() || result.rows.is_empty())
+        {
+            result.append(api.read_list(io, &result.query, result.next_page()).await?)?;
+        }
+        Ok(result)
+    }
+
     pub fn fetch(api: &Api, query: ListQuery) -> ResultOf<Self> {
         let _task = api.task(tr("Load merge requests", "加载合并请求"));
         crate::reads::immediate(Self::read(api, &crate::reads::Read::Inline, query))
@@ -151,7 +174,7 @@ impl RequestList {
         self.prepare_counts();
     }
 
-    fn expired(&self) -> bool {
+    pub(crate) fn expired(&self) -> bool {
         self.loaded_at.elapsed() >= FRESH_FOR
     }
 

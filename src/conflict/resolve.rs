@@ -1,5 +1,5 @@
 //! A native merge editor reads the worktree's unmerged index entries.
-use super::{git, matching_remote};
+use crate::git::{git, matching_remote};
 use crate::{
     ResultOf,
     actions::{same_pair, stale},

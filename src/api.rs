@@ -1403,6 +1403,9 @@ impl Api {
     }
     pub(crate) async fn read_detail(&self, io: &Read, m: &Mr) -> ResultOf<Mr> {
         self.forget_review(m);
+        self.fetch_detail(io, m).await
+    }
+    pub(crate) async fn fetch_detail(&self, io: &Read, m: &Mr) -> ResultOf<Mr> {
         let d: Mr = self.read_get(io, &Self::mr(m)).await?;
         if d.target_project_id != m.target_project_id || d.local_id != m.local_id {
             return Err("Mismatched merge request".into());

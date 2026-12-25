@@ -23,10 +23,12 @@ let restoreSession, inboxWindow, inboxCheckout;
 const pending = new Map();
 function request(action, payload, extraWaitMs = 0) {
   const id = ++sequence;
+  const started = performance.now();
   let timeout;
   return new Promise((resolve, reject) => {
     timeout = setTimeout(() => reject(new Error(t("timeout"))), 65_000 + extraWaitMs);
-    pending.set(id, ({ data, error, restore }) => {
+    pending.set(id, ({ data, error, restore, timing }) => {
+      if (timing) recordTiming(action, timing, started, !!error);
       if (restore && restoreSession) resolve(restoreSession(action, payload));
       else if (error) reject(new Error(error));
       else resolve(data);
@@ -72,20 +74,72 @@ function listenForReplies(onEvent) {
   });
 }
 
+function showCopied() {
+  const tip = $("copy-status");
+  tip.textContent = t("copied");
+  clearTimeout(tip.timer);
+  tip.timer = setTimeout(() => { tip.textContent = ""; }, 1600);
+}
+
+const recentTimings = [];
+function recordTiming(action, { calls, network, plugin }, start, failed) {
+  const received = performance.now();
+  const sample = { action, calls, network, plugin, failed, elapsed: received - start };
+  recentTimings.unshift(sample);
+  if (recentTimings.length > 30) recentTimings.pop();
+  if (!document.hidden) requestAnimationFrame(() => {
+    if (!document.hidden) sample.frame = performance.now() - received;
+  });
+}
+function showTimings() {
+  const dialog = node("dialog", "timings");
+  dialog.setAttribute("aria-label", t("timings"));
+  const header = node("div");
+  header.append(node("strong", "", t("timings")), button(t("dismissReport"), () => dialog.close()));
+  const table = node("table");
+  const columns = table.createTHead().insertRow();
+  for (const label of t("timingColumns")) columns.append(node("th", "", label));
+  const body = table.createTBody();
+  const duration = n => n == null ? "—" : n.toFixed(1);
+  for (const s of recentTimings) {
+    const row = body.insertRow();
+    const title = s.action + (s.failed ? " ×" : "");
+    for (const value of [title, s.calls, ...[s.network, s.plugin, s.frame, s.elapsed].map(duration)])
+      row.insertCell().textContent = value;
+  }
+  dialog.append(header, node("p", "muted", t("timingNote")), recentTimings.length ? table : node("p", "", t("noTiming")));
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+const referenceStrings = {
+  reviewWorktree: ["Review in separate worktree…", "在独立工作树中评审…"],
+  timings: ["Performance report", "耗时报告"],
+  dismissReport: ["Close", "关闭"],
+  timingColumns: [["Action","HTTP","Wait","Plugin","Frame","RTT"],["操作","请求","等待","插件","首帧","往返"]],
+  timingNote: ["Last 30 async reads in this view (ms). HTTP waits include host scheduling. Frame is reply to next animation frame, outside round trip.", "本页最近 30 次异步读取（毫秒）。请求为次数，等待含宿主调度，首帧为收到响应至下一帧的时间，另计于往返之外。"],
+  noTiming: ["No async reads yet", "暂无异步读取记录"],
+  web: ["Open in Codeup", "在云效打开"],
+  copyLink: ["Copy MR link", "复制 MR 链接"],
+  copySource: ["Copy source branch", "复制源分支"],
+  copyTarget: ["Copy target branch", "复制目标分支"],
+  copied: ["Copied", "已复制"],
+};
+
 const mrStrings = {
+  ...referenceStrings,
   details: ["Merge request details", "合并请求详情"],
   commits: ["Commits", "提交列表"],
   files: ["Changed files", "文件改动"],
   titleLength: ["Use a title of at most 256 characters.", "标题最多 256 个字符。"],
   descriptionLength: ["Use a description of at most 10,000 characters.", "描述最多 10,000 个字符。"],
   info: ["Basic information", "基础信息"],
-  web: ["Open in Codeup", "在云效打开"],
   reviewers: ["Reviewers", "评审人"],
   labels: ["Labels", "类标"],
   retry: ["Retry", "重试"],
   timeout: ["OpenIDEA did not return a response.", "OpenIDEA 未返回响应。"],
   copySha: ["Copy commit SHA", "复制提交 SHA"],
-  copied: ["Copied", "已复制"],
   copyDenied: ["Select and copy the SHA manually, or allow clipboard access in plugin settings.", "可手动复制完整 SHA，或在插件设置中允许写入剪贴板。"],
   committedAt: ["Committed on", "提交于"],
   headingOne: ["Heading 1", "一级标题"],

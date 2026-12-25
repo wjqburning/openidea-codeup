@@ -9,6 +9,7 @@ mod detail;
 mod diff;
 mod discussion;
 mod filters;
+mod git;
 mod inbox;
 mod markdown;
 #[cfg(not(feature = "preview"))]
@@ -32,6 +33,13 @@ pub struct Codeup;
 impl Plugin for Codeup {
     fn activate(&mut self, ctx: &openidea_plugin::Context) -> Result<(), Error> {
         use openidea_plugin::EventKind;
+        let inline = ctx.has("events") && ctx.has("editor.read");
+        view::inline::enable(
+            inline
+                && host::subscribe_paths("document-changed", &[])
+                    .inspect_err(|e| host::log(openidea_plugin::LogLevel::Warn, &e.to_string()))
+                    .is_ok(),
+        );
         if ctx.has("events") {
             for kind in [
                 EventKind::SettingsChanged,
@@ -49,6 +57,7 @@ impl Plugin for Codeup {
 
     fn handle_events(&mut self, events: &[openidea_plugin::Event], ctx: &Invocation) {
         view::inbox::monitor::events(events, ctx);
+        view::inline::events(events, ctx);
         for event in events {
             match event {
                 openidea_plugin::Event::Timer(id) => view::wake(id, false),
@@ -74,6 +83,9 @@ impl Plugin for Codeup {
         ctx: &Invocation<'_>,
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
+        if id == "open-thread" {
+            return view::inline::jump(ctx, arg).map(|()| None);
+        }
         view::inbox::commands::run(id, ctx, arg)
     }
 }

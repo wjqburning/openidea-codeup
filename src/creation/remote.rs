@@ -103,6 +103,7 @@ impl Session {
 
 // Copy only validated inputs before yielding the editor to other messages.
 pub(super) enum FormRead {
+    Duplicate(String, String),
     Recent,
     Catalog,
     Template(String, crate::api::TemplateFile),
@@ -113,6 +114,7 @@ pub(super) enum FormRead {
     },
 }
 pub(super) enum FormData {
+    Duplicate(Option<Box<Mr>>, bool),
     Recent(Vec<Member>),
     Catalog(TemplateCatalog),
     Template(ResultOf<String>),
@@ -126,6 +128,7 @@ pub(super) enum FormData {
 impl FormRead {
     pub(super) fn lane(action: &Action) -> Option<Lane> {
         match action {
+            Action::CheckDuplicate { .. } => Some(Lane::Duplicate),
             Action::RecentReviewers => Some(Lane::RecentReviewers),
             Action::ListTemplates | Action::TemplateText { .. } => Some(Lane::Templates),
             Action::PreviewCommit { .. } => Some(Lane::CommitPreview),
@@ -134,6 +137,10 @@ impl FormRead {
     }
     pub(super) fn prepare(s: &Session, action: Action) -> ResultOf<Self> {
         Ok(match action {
+            Action::CheckDuplicate { source, target } if !s.api.demo() && s.created.is_none() => {
+                s.validate_branches(&source, &target)?;
+                Self::Duplicate(source, target)
+            }
             Action::RecentReviewers => Self::Recent,
             Action::ListTemplates => Self::Catalog,
             Action::TemplateText { path } => {
@@ -166,6 +173,16 @@ impl FormRead {
     }
     pub(super) async fn load(self, api: &Api, io: &Read) -> ResultOf<FormData> {
         Ok(match self {
+            Self::Duplicate(source, target) => {
+                let list =
+                    crate::inbox::RequestList::branch_matches(api, io, &source, Some(&target))
+                        .await?;
+                let found = list
+                    .rows
+                    .into_iter()
+                    .find(|m| m.active() && m.target_project_id == api.repo);
+                FormData::Duplicate(found.map(Box::new), list.more)
+            }
             Self::Recent => FormData::Recent(api.read_recent_reviewers(io).await?),
             Self::Catalog => FormData::Catalog(api.templates(io).await?),
             Self::Template(reference, file) => {
@@ -192,6 +209,12 @@ impl FormRead {
 impl FormData {
     pub(super) fn apply(self, s: &mut Session) -> ResultOf<Value> {
         match self {
+            Self::Duplicate(found, partial) => {
+                s.existing = found.map(|m| *m);
+                Ok(
+                    json!({"partial":partial,"existing":s.existing.as_ref().map(|mr|json!({"number":mr.local_id,"title":mr.title}))}),
+                )
+            }
             Self::Recent(rows) => {
                 s.reviewers
                     .extend(rows.iter().map(|member| member.user_id.clone()));

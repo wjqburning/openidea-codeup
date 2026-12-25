@@ -9,6 +9,9 @@
   "Saved automatically after login. Clear to use a personal token instead.": "登录后自动保存。清除后可改用个人令牌。",
   "Read Codeup and grant permissions for merge request creation and review actions.": "读取 Codeup。新建合并请求和提交评审操作需要相应权限。",
   "Codeup: New merge request": "Codeup：新建合并请求",
+  "Codeup: Find merge requests for current branch": "Codeup：查找当前分支的合并请求",
+  "Codeup: Show current branch MR files": "Codeup：查看当前分支 MR 的文件改动",
+  "Codeup: Show current branch unresolved discussions": "Codeup：查看当前分支待解决讨论",
   "Codeup: Needs my review": "Codeup：待我评审",
   "Codeup: Created by me": "Codeup：我发起的",
   "Codeup: All merge requests": "Codeup：全部合并请求",
@@ -18,6 +21,7 @@
   "Write a line comment": "撰写行内评论",
   "Read the discussion": "查看讨论动态",
   "Codeup: Open merge request link": "Codeup：打开合并请求链接",
+  "Codeup: Open discussion in Diff": "Codeup：在差异中打开讨论",
   "Codeup: Open search result": "Codeup：打开搜索结果",
   "Codeup: Open request in Codeup": "Codeup：在云效打开合并请求",
   "Codeup: Open commit in Codeup": "Codeup：在云效打开提交",
@@ -25,5 +29,5 @@
   "Codeup: Open file at HEAD in Codeup": "Codeup：在云效打开 HEAD 版本的文件",
   "Codeup: Plugin permissions": "Codeup：插件权限",
   "Check for reviews every 5 minutes while the inbox is open": "打开列表时每 5 分钟检查待评审请求",
-  "Notify about new review requests and comments during automatic checks": "自动检查时通知新评审请求和新增评论"
+  "Notify about new review requests, comments and changes during automatic checks": "自动检查时通知新评审请求、新增评论和其他变更"
 }

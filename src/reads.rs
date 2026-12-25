@@ -7,7 +7,9 @@ use std::{
     collections::HashMap,
     future::{Future, poll_fn},
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll, Waker},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -22,6 +24,9 @@ pub(crate) enum Lane {
     List,
     Picker,
     Monitor,
+    Association,
+    Worktree,
+    Duplicate,
     InitialBranches,
     Branches,
     RecentReviewers,
@@ -37,7 +42,10 @@ pub(crate) enum Lane {
     Detail,
     Tree,
     Discussion,
+    Drafts,
     Checks,
+    WarmPage,
+    WarmDetail,
     Background(u32),
 }
 
@@ -45,7 +53,17 @@ pub(crate) enum Lane {
 // HTTP timeouts alone do not bound a chain of reads or the wait for a permit.
 const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[derive(Default)]
+struct Timing {
+    active: Duration,
+    network: Duration,
+    waiting: Option<Instant>,
+    requests: Rc<Cell<u32>>,
+    in_flight: Rc<Cell<usize>>,
+}
+
 struct Job {
+    timing: Timing,
     deadline: std::time::Instant,
     armed: bool,
     owner: Owner,
@@ -77,10 +95,21 @@ impl Owner {
         id: u32,
         result: ResultOf<Value>,
     ) -> Result<(), openidea_plugin::Error> {
+        self.deliver(id, result, None)
+    }
+    fn deliver(
+        &self,
+        id: u32,
+        result: ResultOf<Value>,
+        timing: Option<&Timing>,
+    ) -> Result<(), openidea_plugin::Error> {
         let mut reply = match result {
             Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
         };
+        if let Some(t) = timing {
+            reply["timing"] = json!({"plugin":t.active.as_secs_f64()*1000.0,"network":t.network.as_secs_f64()*1000.0,"calls":t.requests.get()});
+        }
         let (view, window) = match self {
             Self::Clone(window) => (view::clone::VIEW, window),
             Self::Inbox(key) => (view::inbox::VIEW, &key.window),
@@ -107,6 +136,7 @@ impl Owner {
                 matches!(
                     lane,
                     Lane::CommitHistory
+                        | Lane::Drafts
                         | Lane::AttachedLabels
                         | Lane::LinkedItem(_)
                         | Lane::Relation(_)
@@ -124,7 +154,7 @@ impl Owner {
             cancel_timers(&timer);
             if notify {
                 let result = match job.lane {
-                    Lane::Background(_) => Ok(Value::Null),
+                    Lane::WarmPage | Lane::WarmDetail | Lane::Background(_) => Ok(Value::Null),
                     _ => Err(tr("Request superseded", "请求已被替换").into()),
                 };
                 self.reply(job.id, result);
@@ -140,8 +170,14 @@ impl Owner {
             Ok(n) => format!("read-{n:016x}"),
             Err(e) => return self.reply(id, Err(e.to_string())),
         };
-        let future = Box::pin(run(Read::deferred(timer.clone())));
+        let timing = Timing::default();
+        let future = Box::pin(run(Read::Deferred {
+            timer: timer.clone(),
+            serial: timing.requests.clone(),
+            in_flight: timing.in_flight.clone(),
+        }));
         let job = Job {
+            timing,
             deadline: std::time::Instant::now() + READ_LIMIT,
             armed: false,
             owner: self.clone(),
@@ -159,13 +195,24 @@ fn cancel_timers(timer: &str) {
 }
 
 fn advance(timer: String, mut job: Job, cancelled: bool) {
+    let start = Instant::now();
+    if let Some(waiting) = job.timing.waiting.take() {
+        job.timing.network += start.saturating_duration_since(waiting);
+    }
     let result = if cancelled {
         Err(tr("Loading cancelled", "已取消加载").into())
     } else if std::time::Instant::now() >= job.deadline {
         timeout()
     } else {
-        match poll(job.future.as_mut()) {
+        let status = poll(job.future.as_mut());
+        job.timing.active += start.elapsed();
+        match status {
             Poll::Pending => {
+                // Concurrent HTTP handles share one wall-clock wait. A job
+                // waiting only for a free slot has no in-flight handle.
+                if job.timing.in_flight.get() > 0 {
+                    job.timing.waiting = Some(Instant::now());
+                }
                 if !job.armed {
                     let ms = job
                         .deadline
@@ -185,7 +232,9 @@ fn advance(timer: String, mut job: Job, cancelled: bool) {
         }
     };
     cancel_timers(&timer);
-    job.owner.reply(job.id, result);
+    if let Err(e) = job.owner.deliver(job.id, result, Some(&job.timing)) {
+        host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
+    }
 }
 
 fn timeout() -> ResultOf<Value> {
@@ -210,21 +259,28 @@ pub(crate) fn wake(id: &str, cancelled: bool) {
 
 pub(crate) enum Read {
     Inline,
-    Deferred { timer: String, serial: Cell<u32> },
+    Deferred {
+        timer: String,
+        serial: Rc<Cell<u32>>,
+        in_flight: Rc<Cell<usize>>,
+    },
 }
 
-pub(crate) struct Permit;
+pub(crate) struct Permit(Rc<Cell<usize>>);
 impl Drop for Permit {
     fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
         ACTIVE.set(ACTIVE.get() - 1)
     }
 }
 
 impl Read {
+    #[cfg(test)]
     pub(crate) fn deferred(timer: String) -> Self {
         Self::Deferred {
             timer,
-            serial: Cell::new(0),
+            serial: Default::default(),
+            in_flight: Default::default(),
         }
     }
     pub(crate) fn task(&self, title: &str) -> ResultOf<Option<host::Task>> {
@@ -249,7 +305,12 @@ impl Read {
     }
 
     pub(crate) async fn acquire(&self) -> ResultOf<(Permit, String)> {
-        let Self::Deferred { timer, serial } = self else {
+        let Self::Deferred {
+            timer,
+            serial,
+            in_flight,
+        } = self
+        else {
             return Err("Missing completion timer".into());
         };
         // Keep half the host's eight slots free. A saturated window must wake
@@ -258,7 +319,11 @@ impl Read {
             if ACTIVE.get() < 4 {
                 ACTIVE.set(ACTIVE.get() + 1);
                 serial.set(serial.get() + 1);
-                Poll::Ready(Ok((Permit, format!("{timer}:{}", serial.get()))))
+                in_flight.set(in_flight.get() + 1);
+                Poll::Ready(Ok((
+                    Permit(in_flight.clone()),
+                    format!("{timer}:{}", serial.get()),
+                )))
             } else {
                 match host::schedule(timer, 250) {
                     Ok(()) => Poll::Pending,

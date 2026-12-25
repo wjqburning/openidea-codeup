@@ -5,6 +5,10 @@ const strings = {
   heading: ["New merge request", "新建合并请求"],
   conflicts: ["Merge conflicts detected. You can still create the merge request.", "代码存在冲突，仍可创建合并请求。"],
   unchecked: ["Conflicts not checked", "未检测冲突"],
+  duplicate: ["Open merge request already exists", "已有进行中的合并请求"],
+  openExisting: ["Open existing MR", "打开已有 MR"],
+  incomplete: ["Only part of the open list was checked.", "仅检查了部分进行中的合并请求。"],
+  checkFailed: ["Could not check for duplicate requests.", "未能检查重复合并请求。"],
   missingTip: ["Select branches with full commit IDs.", "请选择包含完整提交 ID 的分支。"],
   back: ["Close new merge request", "关闭新建合并请求"],
   source: ["Source branch", "来源"],
@@ -158,6 +162,40 @@ async function checkConflicts() {
   }
 }
 
+let duplicateTimer;
+async function checkDuplicate(version) {
+  const refs = pair();
+  const banner = $("duplicate");
+  const current = () => version === comparisonVersion && !locked;
+  try {
+    const { existing, partial } = await request("checkDuplicate", refs);
+    if (!current()) return;
+    if (existing) {
+      const open = button(t("openExisting"), async () => {
+        open.disabled = true;
+        try {
+          if (await flushForm() && current()) await request("openExisting", { ...refs, number: existing.number });
+        } catch (error) {
+          if (current()) info(error.message, true);
+        } finally { open.disabled = false; }
+      }, "text-action");
+      const label = node("span", "ellipsis", t("duplicate") + " !" + existing.number + " · " + existing.title);
+      label.title = label.textContent;
+      banner.replaceChildren(label, open);
+    } else if (partial) banner.replaceChildren(t("incomplete"));
+    else { banner.hidden = true; return; }
+  } catch (error) {
+    if (!current()) return;
+    const retry = button(t("retry"), () => {
+      retry.disabled = true;
+      void checkDuplicate(version);
+    }, "text-action");
+    retry.title = error.message;
+    banner.replaceChildren(t("checkFailed"), retry);
+  }
+  banner.hidden = false;
+}
+
 function setBranch(side, branch) {
   branches[side] = branch;
   descriptionStatus("");
@@ -171,6 +209,10 @@ function setBranch(side, branch) {
   const canCompare = branches.source && branches.target && branches.source.name !== branches.target.name;
   setAiReview(canCompare ? "loading" : "chooseBoth");
   comparisonVersion++;
+  clearTimeout(duplicateTimer);
+  $("duplicate").hidden = true;
+  $("duplicate").replaceChildren();
+  if (canCompare && !sample) duplicateTimer = setTimeout(checkDuplicate, 350, comparisonVersion);
   if (active !== "commit" && document.querySelector(".native-review[data-revision]")) void openidea.tab.review(null).catch(e => info(e.message, true));
   clearTimeout(conflictTimer);
   $("retry-check").disabled = false;

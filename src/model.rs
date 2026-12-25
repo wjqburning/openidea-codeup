@@ -31,6 +31,7 @@ pub struct Person {
 #[serde(rename_all = "camelCase")]
 pub struct Mr {
     pub create_time: Option<String>,
+    #[serde(alias = "updatedAt")]
     pub update_time: Option<String>,
     pub local_id: u64,
     pub ahead: Option<u64>,
@@ -632,6 +633,8 @@ pub struct ListQuery {
     pub authors: Vec<Choice>,
     pub reviewers: Vec<Choice>,
     pub kinds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub target: Option<String>,
     pub labels: Vec<Choice>,
 }
@@ -646,7 +649,10 @@ impl ListQuery {
     }
 
     pub fn local_filter(&self) -> bool {
-        self.scope == Filter::Pending || self.target.is_some() || !self.kinds.is_empty()
+        self.scope == Filter::Pending
+            || self.source.is_some()
+            || self.target.is_some()
+            || !self.kinds.is_empty()
     }
 
     pub fn matches_basic(&self, mr: &Mr, uid: &str) -> bool {
@@ -664,6 +670,9 @@ impl ListQuery {
                         .iter()
                         .any(|r| p.user_id.as_ref() == Some(&r.id))
                 }))
+            && self.source.as_ref().is_none_or(|s| {
+                *s == mr.source_branch && mr.source_project_id == mr.target_project_id
+            })
             && self.target.as_ref().is_none_or(|t| *t == mr.target_branch)
     }
 

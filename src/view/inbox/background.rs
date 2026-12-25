@@ -78,3 +78,129 @@ impl Inbox {
         json!({"states":self.list.state_tabs(),"status":self.status()})
     }
 }
+
+use crate::{api::RequestPage, view::ReviewState};
+use std::time::{Duration, Instant};
+
+struct Speculative<T> {
+    list: u32,
+    epoch: u64,
+    started: Instant,
+    data: T,
+}
+impl<T> Speculative<T> {
+    fn current(&self, list: u32) -> bool {
+        self.list == list
+            && self.epoch == Api::review_epoch()
+            && self.started.elapsed() < Duration::from_secs(30)
+    }
+}
+
+// Never publish speculative results to the regular cache or mark a row as read
+// until the user selects the exact list snapshot they were fetched for.
+struct Detail {
+    shown: Mr,
+    review: ReviewState,
+}
+#[derive(Default)]
+pub(super) struct Preload {
+    page: Option<Speculative<(usize, RequestPage)>>,
+    detail: Option<Box<Speculative<Detail>>>,
+}
+impl Preload {
+    pub(super) fn page(&mut self, list: u32, page: usize) -> Option<RequestPage> {
+        let warm = self.page.take()?;
+        (warm.current(list) && warm.data.0 == page).then_some(warm.data.1)
+    }
+    pub(super) fn detail(&mut self, api: &Api, list: u32, shown: &Mr) -> Option<Mr> {
+        let warm = self.detail.take()?;
+        if !warm.current(list) || warm.data.shown != *shown {
+            return None;
+        }
+        let review = warm.data.review;
+        api.remember_review(&review.mr, Some(&review.patches));
+        Some(review.mr)
+    }
+}
+
+pub(super) async fn preload(
+    key: &PaneId,
+    io: &Read,
+    list: u32,
+    row: Option<String>,
+) -> ResultOf<Value> {
+    let epoch = Api::review_epoch();
+    let started = Instant::now();
+    let eligible = |i: &Inbox| {
+        i.active
+            && !i.api.demo()
+            && i.list.id == list
+            && i.refreshing.is_none()
+            && i.created_to_open.is_none()
+            && i.error.is_none()
+            && epoch == Api::review_epoch()
+    };
+    if let Some(row) = row {
+        let candidate = |i: &Inbox| {
+            if !eligible(i) || i.visible_requests.contains(&row) {
+                return None;
+            }
+            let mr = i.current_row(&row).ok()?;
+            if i.warm
+                .detail
+                .as_ref()
+                .is_some_and(|w| w.current(list) && w.data.shown == *mr)
+            {
+                return None;
+            }
+            Some((i.api.clone(), mr.clone()))
+        };
+        let Some((api, mr)) = edit(key, |i| Ok(candidate(i)))? else {
+            return Ok(Value::Null);
+        };
+        let detail = api.fetch_detail(io, &mr).await?;
+        let patches = api.read_patches(io, &mr).await?;
+        let review = ReviewState::complete_snapshot(&mr, detail, patches)?;
+        edit(key, |i| {
+            if candidate(i).is_some_and(|(other, current)| other.same_scope(&api) && current == mr)
+            {
+                i.warm.detail = Some(Box::new(Speculative {
+                    list,
+                    epoch,
+                    started,
+                    data: Detail { shown: mr, review },
+                }));
+            }
+            Ok(())
+        })?;
+    } else {
+        let Some((api, query, page)) = edit(key, |i| {
+            // Review-type filters can fan out into one detail lookup per row.
+            Ok((eligible(i)
+                && i.list.can_load_more()
+                && i.list.query.kinds.is_empty()
+                && !i
+                    .warm
+                    .page
+                    .as_ref()
+                    .is_some_and(|w| w.current(list) && w.data.0 == i.list.next_page()))
+            .then(|| (i.api.clone(), i.list.query.clone(), i.list.next_page())))
+        })?
+        else {
+            return Ok(Value::Null);
+        };
+        let rows = api.read_list(io, &query, page).await?;
+        edit(key, |i| {
+            if eligible(i) && i.api.same_scope(&api) && i.list.next_page() == page {
+                i.warm.page = Some(Speculative {
+                    list,
+                    epoch,
+                    started,
+                    data: (page, rows),
+                });
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Value::Null)
+}
