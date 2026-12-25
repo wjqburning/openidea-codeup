@@ -34,7 +34,7 @@ The preview copies the web assets, locales and a reduced manifest. Edit the
 source files under `plugin/` and rebuild the preview to pick up changes.
 
 When developing alongside the marketplace version, link only the Local build
-in OpenIDEA Local. Deploy its manifest and Wasm together. A separate IDE
+in OpenIDEA Local. Deploy its manifest and Wasm together. The Local manifest omits marketplace screenshots so API 1.26 development hosts predating that metadata can parse it. A separate IDE
 profile alone cannot isolate secrets on macOS. Local uses dedicated access
 and refresh secret names and a separate session key. Existing marketplace
 credentials stay in place. Sign in once in Local and verify that both
@@ -44,6 +44,9 @@ versions can renew independently. Never publish the Local artifact.
 
 - [Manifest](../plugin/plugin.toml) and [locales](../plugin/locales/) define commands, views, permissions and translations.
 - [Rust code](../src/) handles Codeup requests, authentication, MR state and local Git operations. [Sample data](../src/sample.rs) drives the offline build.
+- [Review worktrees](../src/git/worktree.rs) share [Git operations](../src/git.rs) with conflict detection and resolution. The MR view supplies only the comparison revision. Exercise the action with a disposable Git fixture and confirm that cancellation, dirty checkouts and stale patch IDs never reset files or switch branches.
+- [Editor discussion markers](../src/view/detail/inline.rs) use the existing discussion anchors and host decorations. The SHA-1 dependency computes Git blob IDs locally to compare the exact source text. It does not authenticate users or verify plugin packages.
+- [Background reads](../src/view/inbox/background.rs) separate speculative results from visible lists and the review cache. [Async jobs](../src/reads.rs) measure active polling and HTTP suspension. The WebView records the next visible frame separately.
 - [Web assets](../plugin/web/) implement the inbox, creation and detail tabs. Each tab mounts a native review bound to its editor key and comparison revision. Discussions and line drafts share the same Rust snapshots.
 - [Web interaction tests](../scripts/test-web.mjs) cover the browser side of the bridge. Verify native navigation in the upstream host too.
 

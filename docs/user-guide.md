@@ -133,18 +133,58 @@ The offline preview provides no MCP tools.
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
 - With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the configured Codeup path. Unmatched links follow normal IDE handling. With a numeric repository override, use the MR number or paste the link into the inbox.
-- Right-click an inbox row and choose **Open to the right**, or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
+- Right-click an inbox row or press **Shift+F10** on the focused row to open the MR in Codeup, copy its link or copy either branch name. These actions use the loaded row and leave the active editor in place. Copying requires the optional clipboard permission.
+- Choose **Open to the right** from the same menu or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
 - In a detail tab, select two versions and choose **More → Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
 - Open or copy a commit link from Git Log or File History. From the project tree, editor tab or Git change lists, open one file at the checkout's HEAD. Local edits, deleted files and new untracked files may have no corresponding content there.
 - The Git branch popup offers creation and pending reviews. The status bar menu also switches scopes and opens plugin permissions. A creation notification can reopen the request in the IDE or browser.
 
-### Pending reviews and reminders
+### Recent searches and current branch
+
+Type with focus in the list to find text in loaded rows. Use **Search Codeup** for a server-side title search, a link or an MR number. Active filters have a separate **×** that clears just that criterion.
+
+Open **Search Codeup** to reuse one of the last ten distinct searches or filter combinations. Each entry restores the scope, state, title, filters, sort order and date range. Use **Clear history** to forget them without resetting the active query. Direct MR links and number lookups are not saved.
+
+Choose **Find MRs for current branch** from the inbox scope menu, or use **Codeup: Find merge requests for current branch** in Git's branches popup. Codeup searches titles only, so the plugin scans up to five pages of open requests and checks exact source branch names within the selected repository. It opens a unique match only when the scan is complete. Otherwise use the filtered list, load more pages, or switch to **All** for closed and merged requests. The source chip shows the branch at lookup time. Remove it with **×** or run the command again after switching branches.
+
+With the inbox loaded, the status bar shows a unique open MR for the checked-out branch, its state and any unresolved count. Use its menu to open the overview, changed files or unresolved discussions. The matching inbox row also shows **Current branch**. Checks reuse complete recent results for up to a minute. Grant **events** for branch-change updates or refresh the inbox manually. Ambiguous or incomplete results leave the shortcuts hidden.
+
+With **events** and **editor.read**, the plugin can prepare unresolved inline discussions for that MR without opening it or marking it read. Markers require a matching source revision and unchanged file contents. In the embedded file comparison, choose **Add line comment**, enter a line number and select the side before writing a comment or saving a draft.
+
+After you remember a review version, a newer version adds a **Changes since your last review** shortcut in the header. The request menu groups related actions and puts **Performance report** last. The main button highlights approval for an eligible pending reviewer or merging when available to the author. Permissions and merge checks still apply.
+
+### Reading status and reminders
+
+A blue dot indicates an unread or changed request. Loading a visible overview marks the request as read. Use the row menu to mark it read or unread manually. The plugin stores the last 256 read records and the search history locally by account, organization, repository and workspace mapping. It checks title, branches, request state, update time and comment counts when available. These markers do not submit reviews or change the pending count.
 
 The stripe badge and status bar count open requests still awaiting your review. A check reuses the unfiltered pending list when possible and scans up to five pages. A trailing **+** marks a lower bound, **…** means the scan is incomplete with no matches yet. Open the inbox to load the first count.
 
-Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests or increased comment counts on pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification takes you to **Needs my review**.
+Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests, additional comments and other changes to pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification takes you to **Needs my review**.
 
 With the optional events permission, Git and plugin setting changes trigger a context refresh. Without it, use **Refresh** after changing settings or switching remotes. Manual refresh remains available at all times.
+
+### Background reads and performance
+
+In a visible inbox, pause over a row or focus it for 420 ms to prepare its overview and patch list. After 900 ms of idle time the inbox can prepare one more page. Review-type filters skip page preloading because they can require one request per row. Each pane holds at most one speculative page and one detail result for up to 30 seconds. Loading a preview in the background leaves read status unchanged. Refresh to bypass cached results.
+
+Choose **Performance report** in the inbox scope menu or the request's **More actions** menu. The table shows the latest 30 asynchronous reads in that view. HTTP counts requests. Wait covers time suspended with HTTP in flight, including host scheduling, with parallel waits counted once. Plugin measures active Rust polling time. RTT runs from sending a message to receiving the response. Frame measures the additional delay until the next animation frame callback when visible. It does not measure completed GPU painting. Samples stay in memory and omit request parameters, bodies and credentials.
+
+### Review in a separate Git worktree
+
+Right-click an inbox row to review the latest source patch. In the detail tab, click the source branch to copy it, compare locally or review the selected version in a separate worktree. The menu offers **Open existing worktree…** when the selected revision already has a matching checkout. Opening still checks the worktree and asks for confirmation.
+
+In a trusted local project, open the MR, select a source version on the right and choose **More actions → Review in separate worktree…**. Confirm the MR number, version, full commit ID and destination. OpenIDEA opens the worktree in a new window using its normal project trust flow. Review code before trusting a new project.
+
+- The action needs the optional **process:git** permission. It is available for same-repository source patches, including historical versions and closed requests. It is hidden for forks, individual commit previews and offline samples.
+- The plugin rechecks the selected patch and repository using the public Codeup API. If the commit is missing, Git fetches that object from the matching remote using your local Git credentials. If the object is unavailable, refresh the MR or use the embedded Diff.
+- The worktree lives next to the primary checkout, with the repository ID, MR number and abbreviated commit ID in its name. It uses a detached HEAD. Your active branch, staged changes and working files stay in place. Git objects and refs are shared across worktrees.
+- Repeat the action to reopen a clean matching worktree. If the review checkout has changed, check its files and Git status first. Codeup never resets or removes it. Closing the window leaves the directory on disk. Use Git's worktree manager to remove it when you are finished and have preserved all work.
+
+### Editor discussions
+
+With **events** and **editor.read** enabled, load the overview activity or unresolved discussions. Choose **Open in editor** on a mapped, unresolved source comment or focus the corresponding file. Use the line marker's hover action or run **Codeup: Open discussion in Diff** with the caret on the marked line to reply or resolve in the IDE Diff. Editing the document removes its markers. Refocus the unchanged file to redisplay them.
+
+This requires the same repository, source revision and Git blob contents, including unsaved text. For a different checkout, a fork, an older base-side comment or a modified file, use **Go to line in Diff**. No checkout or file edit is performed.
 
 ## Find a merge request
 
@@ -154,6 +194,11 @@ Refresh, New MR and Search share this row with the IDE's Options and Hide contro
 Codeup remembers the last scope for the project. The plugin uses local
 storage to remember the last status per account, organization, repository
 and scope. **Needs my review** always shows open requests.
+
+Each inbox row shows the request number and title with status, conflict
+and unresolved discussion indicators. The second line shows the author,
+branches and update time as space permits. Hover for the full summary,
+including votes and comments. Quick search also matches that summary.
 
 The inbox highlights the visible MR when you switch or close editor tabs.
 Filtering out that request hides the highlight until the row returns.
@@ -280,7 +325,11 @@ The commit list and paged pickers load more as you scroll. If a request
 fails, choose **Retry** to continue from the same place. The tree uses
 the paths returned by the branch comparison. The plugin loads the
 selected file on demand and verifies both sides against Codeup's object
-IDs. Changing branches replaces the preview. Enter a title and optionally
+IDs. Changing branches replaces the preview. The form checks up to five pages of open requests for an exact same-repository source and target match. **Open existing MR** keeps the draft in its tab. An incomplete scan is flagged and the server still checks for conflicts at submission.
+
+![Existing request for the selected branches](screenshots/codeup-duplicate.png)
+
+Enter a title and optionally
 add a Markdown description, reviewers, repository labels, and work items
 from the same Yunxiao organization.
 
@@ -341,7 +390,7 @@ focuses its existing tab. The back arrow closes the tab.
 versions, discussion and reviewers. Select a file here to switch to **Files**
 in the same request tab. The plugin expands the path and previews the selected file.
 
-The overview, changed files and commit history load separately. If Codeup
+After a plugin reload, inactive MR tabs resume when selected so that the visible tab and inbox can load first. The overview, changed files and commit history load separately. If Codeup
 rejects a large comparison (HTTP 413), the affected section offers **Retry**
 and **Open in Codeup**. You can still read the overview and discussions.
 File counts and line totals stay hidden until the comparison succeeds.
@@ -385,7 +434,9 @@ controls with the creation tab. Editing preserves the Markdown source.
 Preview escapes HTML and does not load external images or follow links.
 Unsent comments are kept separately for each destination patch while this
 tab stays open. **Save draft** stores a comment in Codeup. Expand **My draft
-comments** to see your saved drafts, including inline drafts. You can edit
+comments** to see your saved drafts, including inline drafts. For open
+requests, the **Drafts** count in the header opens the same list from
+Overview or Files. You can edit
 or delete your own comments and replies in the activity feed. The version beside **Publish comment** identifies the patch.
 
 ## Compare versions and commits
@@ -412,6 +463,11 @@ or unresolved discussions. Check a file to mark it read locally. Changing
 its contents invalidates that mark. If blob IDs are missing, the mark only
 applies to the same comparison. The plugin remembers the selected file per
 MR and the tree width, panel visibility and filters per account and repository.
+
+The Diff toolbar shows your position in the comparison and the read count.
+**Mark read and next** waits for the mark to save, then opens the next
+matching file. With **Unread** selected, navigation continues from the
+file you just marked even after it disappears from the tree.
 
 **Remember this review version** saves a local comparison point. Submitting
 a review also records it. When a newer source version appears, **Since review**
@@ -483,7 +539,10 @@ hidden when the count is zero or unavailable.
 ## Review and merge
 
 - Select **Approve** to approve a request or open its dropdown to request changes. Either vote can
-  include a review message. Check the drafts to publish with that review. Unchecked drafts stay private. The plugin offers review to assigned reviewers
+  include a review message. Drafts start unchecked and stay private unless
+  selected. Check the count on the submit button before confirming.
+  Submission waits for the draft list. If loading fails, retry or choose
+  **Continue without drafts**. The plugin offers review to assigned reviewers
   and on requests with an explicitly empty reviewer list. Codeup checks
   the account's permissions.
 - **Merge** requires an open request outside WIP, no conflicts and passing

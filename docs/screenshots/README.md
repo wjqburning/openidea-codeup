@@ -6,9 +6,19 @@
 
 Headless Chrome with simulated Codeup responses.
 
-![Opening an inbox request beside the editor](codeup-split.png)
+![Two-line requests with branches and review indicators](codeup-request-rows.png)
 
-![Local comparison in the request menu](codeup-comparison-menu.png)
+![Choosing individual draft comments for a review](codeup-draft-review.png)
+
+![Inbox shortcuts for split view, browser, links, branch names and reading status](codeup-split.png)
+
+![Reusing recent searches and filter combinations](codeup-history.png)
+
+![View-local performance report with simulated HTTP waits](codeup-timings.png)
+
+![Duplicate request warning and shortcut in the creation form](codeup-duplicate.png)
+
+![Local comparison and separate worktree review in the request menu](codeup-comparison-menu.png)
 
 ![Review progress, file search and mapped discussions](reading-flow.png)
 
