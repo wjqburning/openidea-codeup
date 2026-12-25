@@ -214,23 +214,14 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
                 {
                     return Err(Error::Stale);
                 }
-                if let Some(entry) = route {
-                    let (action, key) = match selection.branch {
-                        Some(branch) => (
-                            "fromBranch",
-                            json!({"name":branch.name,"remote":branch.remote}),
-                        ),
-                        None => ("button", json!(id)),
-                    };
-                    return send_to(action, key, Some(&entry.id));
-                }
-                let Some(branch) = selection.branch else {
-                    return send("button", json!(id));
+                let (action, key) = match selection.branch {
+                    Some(branch) => (
+                        "fromBranch",
+                        json!({"name":branch.name,"remote":branch.remote}),
+                    ),
+                    None => ("button", json!(id)),
                 };
-                (
-                    "fromBranch",
-                    json!({"name":branch.name,"remote":branch.remote}),
-                )
+                return send_to(action, key, route.map(|entry| entry.id.as_str()));
             }
             None => ("button", json!(id)),
         },
@@ -642,7 +633,7 @@ impl InboxPane {
 
     // Editors hold weak references to their own inbox, including while another
     // checkout is visible. Reuse it only after revalidating the API identity.
-    fn switch(&mut self, next: Workspace, key: &PaneId) -> Result<(), Error> {
+    fn switch(&mut self, next: Workspace) -> bool {
         self.parked
             .retain(|id, _| next.entries.iter().any(|r| r.id == *id));
         let changed = self.workspace.selected != next.selected;
@@ -663,10 +654,7 @@ impl InboxPane {
                 .unwrap_or_else(|| Rc::new(RefCell::new(Ok(None))));
         }
         self.workspace = next;
-        if changed {
-            self.restore_scope(&self.scope_key(key))?;
-        }
-        Ok(())
+        changed
     }
 
     fn branch_remotes(
@@ -828,8 +816,14 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     let key = PaneId::new(ctx, window)?;
     let mut scope_key = String::new();
 
+    let owner = Owner::Inbox(key.clone());
     if let Action::Arm = command {
-        return reply(id, monitor::arm(window).map(|()| serde_json::Value::Null));
+        return owner.send_reply(
+            id,
+            monitor::arm(window)
+                .map(|()| serde_json::Value::Null)
+                .map_err(|e| e.to_string()),
+        );
     }
     if let Action::Attach(previous) = command {
         // A restored tab retains its original nonce. The host delivers its
@@ -854,16 +848,15 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
                 }
             });
         }
-        return reply(id, Ok(serde_json::Value::Null));
+        return owner.send_reply(id, Ok(serde_json::Value::Null));
     }
     if let Action::Check(previous) = command {
         if !cfg!(feature = "preview") {
             monitor::check(key, id, previous);
             return Ok(());
         }
-        return reply(id, Ok(serde_json::Value::Null));
+        return owner.send_reply(id, Ok(serde_json::Value::Null));
     }
-    let owner = Owner::Inbox(key.clone());
     if matches!(command, Action::Release) {
         monitor::cancel(window);
         owner.cancel(&[]);
@@ -899,6 +892,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
                 return Ok(pane.response());
             }
             let workspace = Workspace::discover(ctx);
+            let mut changed = false;
             let project = match workspace {
                 Ok(mut workspace) => {
                     if cold
@@ -925,13 +919,13 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
                         }
                         monitor::display(None);
                     }
-                    pane.switch(workspace, &key)?;
+                    changed = pane.switch(workspace);
                     pane.workspace.project(ctx)
                 }
                 Err(error) => Err(error),
             };
             scope_key = pane.scope_key(&key);
-            if cold || matches!(command, Action::Load) {
+            if changed || cold || matches!(command, Action::Load) {
                 pane.restore_scope(&scope_key)?;
             }
             let remotes = pane.branch_remotes(ctx, &command)?;
@@ -960,13 +954,5 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         return Ok(());
     }
 
-    reply(id, result)
-}
-
-fn reply(id: u32, result: Result<serde_json::Value, Error>) -> Result<(), Error> {
-    let reply = match result {
-        Ok(data) => json!({"id":id,"data":data}),
-        Err(error) => json!({"id":id,"error":error.to_string()}),
-    };
-    host::post_view_message(VIEW, &reply.to_string())
+    owner.send_reply(id, result.map_err(|e| e.to_string()))
 }

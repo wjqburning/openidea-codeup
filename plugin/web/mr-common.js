@@ -66,6 +66,8 @@ function listenForReplies(onEvent) {
   openidea.onMessage((text) => {
     const message = JSON.parse(text);
     if (message.event) return onEvent?.(message);
+    if (message.window && (message.window.length !== inboxWindow?.length ||
+        !message.window.every((n, i) => n === inboxWindow[i]))) return;
     pending.get(message.id)?.(message);
   });
 }

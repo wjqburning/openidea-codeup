@@ -72,6 +72,7 @@ fn inbox_command(host: &MockHost, message: Value) -> Value {
         .map(|(_, s)| serde_json::from_str::<Value>(s).unwrap())
         .find(|reply| reply["id"] == id)
         .unwrap();
+    assert_eq!(reply["window"], json!([1, 2, 3, 4]));
     assert!(reply.get("error").is_none(), "{reply}");
     reply["data"].clone()
 }
@@ -1156,7 +1157,7 @@ fn late_count_delivery_cannot_overwrite_a_new_scope_or_continue_after_cancel() {
     let next = inbox_command(&host, json!({"action":"scope","key":"all","id":3}));
     let messages = host.view_messages();
     let stale: Value = serde_json::from_str(&messages[before].1).unwrap();
-    assert_eq!(stale, json!({"id":2,"data":null}));
+    assert_eq!(stale, json!({"id":2,"window":[1,2,3,4],"data":null}));
     start(4, &next);
     let sent = host.requests().len();
     deliver(&late);

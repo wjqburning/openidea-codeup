@@ -72,17 +72,26 @@ pub(crate) fn immediate<T>(future: impl Future<Output = ResultOf<T>>) -> ResultO
 }
 
 impl Owner {
-    pub(crate) fn reply(&self, id: u32, result: ResultOf<Value>) {
-        let reply = match result {
+    pub(crate) fn send_reply(
+        &self,
+        id: u32,
+        result: ResultOf<Value>,
+    ) -> Result<(), openidea_plugin::Error> {
+        let mut reply = match result {
             Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
         };
-        let sent = match self {
-            Self::Clone(_) => host::post_view_message(view::clone::VIEW, &reply.to_string()),
-            Self::Inbox(_) => host::post_view_message(view::inbox::VIEW, &reply.to_string()),
-            Self::Tab(tab, key) => view::send_reply(tab, key, id, reply),
+        let (view, window) = match self {
+            Self::Clone(window) => (view::clone::VIEW, window),
+            Self::Inbox(key) => (view::inbox::VIEW, &key.window),
+            Self::Tab(tab, key) => return view::send_reply(tab, key, id, reply),
         };
-        if let Err(e) = sent {
+        // Request IDs restart at one whenever a view mounts.
+        reply["window"] = json!(window);
+        host::post_view_message(view, &reply.to_string())
+    }
+    pub(crate) fn reply(&self, id: u32, result: ResultOf<Value>) {
+        if let Err(e) = self.send_reply(id, result) {
             host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
         }
     }

@@ -1809,8 +1809,11 @@ async function cloneSource() {
       const msg = JSON.parse(text);
       if (msg.op === "clone-url") return window.picks.push(msg);
       const {action,id,org,query,page} = msg;
-      const reply = data => window.receive(JSON.stringify({id,data}));
-      if (action === "status") return reply({locale:"zh-CN",signedIn});
+      const reply = data => window.receive(JSON.stringify({id,window:msg.window,data}));
+      if (action === "status") {
+        window.receive(JSON.stringify({id,window:msg.window.map(n=>n^1),error:"stale mount"}));
+        return reply({locale:"zh-CN",signedIn});
+      }
       if (action === "login") { signedIn = true; return reply(null); }
       if (action === "organizations") return reply([{id:"shop",name:"示例团队"},{id:"tools",name:"开发工具"}]);
       if (action !== "repositories") return;
@@ -1914,6 +1917,10 @@ async function inboxRepositories() {
   await p.waitForSelector("#repository:has-text('cart')");
   await focus("orders");
   await p.waitForSelector("#repository:has-text('orders')");
+  await focus("cart");
+  await focus(null);
+  await p.waitForTimeout(240);
+  assert.equal(await selector.textContent(),"orders");
   for (const width of [240,320,420,580,920]) {
     await p.setViewportSize({width,height:384});
     assert(await p.evaluate(()=>document.body.scrollWidth<=innerWidth && (
@@ -2185,10 +2192,10 @@ async function inboxStatusCache() {
   assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103]);
   assert.equal(await p.evaluate(()=>{
     window.finish = null;
-    receive(JSON.stringify({event:"reviewDue",window:windowKey.map(n=>n+1)}));
+    receive(JSON.stringify({event:"reviewDue",window:inboxWindow.map(n=>n+1)}));
     return refreshTimer;
   }),undefined);
-  await p.evaluate(()=>receive(JSON.stringify({event:"reviewDue",window:windowKey})));
+  await p.evaluate(()=>receive(JSON.stringify({event:"reviewDue",window:inboxWindow})));
   await p.waitForFunction(()=>!!window.finish);
   await p.evaluate(()=>finish());
   assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103,104]);

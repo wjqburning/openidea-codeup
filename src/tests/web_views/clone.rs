@@ -13,12 +13,15 @@ fn send(host: &MockHost, mut msg: Value) {
 
 fn reply(host: &MockHost, id: u32) -> Value {
     finish_reads(host);
-    host.view_messages()
+    let reply = host
+        .view_messages()
         .iter()
         .filter(|(key, _)| key == "cloneSources/codeup")
         .map(|(_, s)| serde_json::from_str::<Value>(s).unwrap())
         .find(|v| v["id"] == id)
-        .unwrap()
+        .unwrap();
+    assert_eq!(reply["window"], json!([7, 8, 9, 10]));
+    reply
 }
 
 fn source() -> MockHost {

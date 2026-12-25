@@ -193,17 +193,17 @@ pub(crate) fn events(events: &[Event], ctx: &Invocation) {
                     });
                 }
             }
-            Event::EditorFocused(Some(path)) => {
+            Event::EditorFocused(path) => {
                 let mapped = PANES.with_borrow(|panes| {
                     panes.is_empty() || panes.values().any(|p| p.workspace.entries.len() > 1)
                 });
-                if mapped
-                    && let Some(info) = ctx
-                        .project()
-                        .and_then(|p| p.vcs_repository_at(path).ok().flatten())
-                    && let Some(entry) = crate::workspace::Checkout::from(info)
-                {
-                    notify(json!({"event":"editorRepository","checkout":entry.id}));
+                if mapped {
+                    let checkout = path
+                        .as_ref()
+                        .and_then(|path| ctx.project()?.vcs_repository_at(path).ok().flatten())
+                        .and_then(crate::workspace::Checkout::from)
+                        .map(|entry| entry.id);
+                    notify(json!({"event":"editorRepository","checkout":checkout}));
                 }
             }
             Event::VcsChanged(root) => {

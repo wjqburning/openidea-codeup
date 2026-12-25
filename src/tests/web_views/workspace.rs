@@ -131,6 +131,10 @@ fn mapped_repositories_follow_files_and_keep_independent_queries_and_tabs() {
     let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
     assert_eq!(msg["event"], "editorRepository");
     assert_eq!(&msg["checkout"], client);
+    Codeup.handle_events(&[Event::EditorFocused(None)], &host.invocation());
+    let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(msg["event"], "editorRepository");
+    assert_eq!(msg.get("checkout"), Some(&Value::Null));
 }
 
 #[test]

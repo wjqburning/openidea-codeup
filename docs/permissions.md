@@ -34,7 +34,7 @@ beyond the single action that triggered the prompt.
 
 | Capability | Plugin use | Scope of the grant |
 | --- | --- | --- |
-| `events` (development build) | Refresh on Git or plugin settings changes and release closed project state. Without it, use manual refresh. | Lets the plugin subscribe to IDE events, including project paths. |
+| `events` (development build) | Follow the focused file across repositories, refresh on Git or plugin settings changes and release closed project state. Without it, use manual refresh. | Lets the plugin subscribe to IDE events, including project paths. |
 | `url.handle:codeup.aliyun.com` (development build) | Open matching MR links in the IDE. Decline to keep normal link handling. | OpenIDEA derives this grant from the URL handler. The plugin receives clicked content URLs on that host, including paths and query strings. It strips query strings and fragments before resolving an MR. |
 | `clipboard` | Copy a commit link, commit SHA, MR link, branch name or changed file path. | Web views can read and write the clipboard. |
 | `process:git` | Check conflicts, fetch missing objects and start a confirmed local merge. | **High risk.** Running Git can execute code on your machine. The grant covers more than these specific commands. |

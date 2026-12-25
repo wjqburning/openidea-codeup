@@ -19,12 +19,12 @@ const strings = {
   searchHint: ["Title, MR link, !number or id:business-id", "输入标题、MR 链接、!编号或 id:业务ID"],
 };
 // Each mounted inbox gets its own editor keys, including duplicate project windows.
-const windowKey = Array.from(crypto.getRandomValues(new Uint32Array(4)));
+inboxWindow = Array.from(crypto.getRandomValues(new Uint32Array(4)));
 let resume, checkout, focusedCheckout, focusTimer;
 let repositories = [], follow = true;
-const send = (action, key, wait) => request(action, { key, window: windowKey, resume, checkout }, wait);
+const send = (action, key, wait) => request(action, { key, resume, checkout }, wait);
 window.addEventListener("pagehide", event => {
-  if (!event.persisted) openidea.postMessage(JSON.stringify({ id: 0, action: "release", window: windowKey }));
+  if (!event.persisted) openidea.postMessage(JSON.stringify({ id: 0, action: "release", window: inboxWindow }));
 });
 const popup = $("options");
 let scopes, menu, targetPicker, reset, generation = 0;
@@ -51,18 +51,18 @@ listenForReplies(message => {
   if (message.event === "editorRepository") {
     focusedCheckout = message.checkout;
     clearTimeout(focusTimer);
-    focusTimer = setTimeout(followEditor, 150);
+    if (focusedCheckout) focusTimer = setTimeout(followEditor, 150);
   }
   if (message.event === "contextChanged") scheduleRefresh(600, true);
   if (message.event === "command") {
     commands.push(message);
     drainCommands();
   }
-  if (message.event === "reviewDue" && message.window.every((n, i) => n === windowKey[i])) {
+  if (message.event === "reviewDue" && message.window.every((n, i) => n === inboxWindow[i])) {
     scheduleRefresh(0);
   }
   if (message.event === "restore") {
-    if (message.window.every((n, i) => n === windowKey[i])) {
+    if (message.window.every((n, i) => n === inboxWindow[i])) {
       if (!ready || !message.checkout || message.checkout === checkout) void act("load");
     } else {
       restoredWindows.set(message.window.join() + "/" + (message.checkout ?? ""), message);
@@ -483,7 +483,7 @@ $("repository").onclick = () => {
     $("repository").focus({ preventScroll: true });
     if (follow) {
       if (focusedCheckout && repositories.some(r => r.id === focusedCheckout)) id = focusedCheckout;
-      else id = "";
+      else id = focusedCheckout === undefined ? "" : checkout;
     }
     if (id !== checkout) void act("repository", id);
     else renderRepository();
