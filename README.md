@@ -1,40 +1,72 @@
 # Codeup for OpenIDEA
 
-[简体中文](README.zh-CN.md) · [Screenshots](docs/screenshots/README.md) · [User guide](docs/user-guide.md)
+[简体中文](README.zh-CN.md) · [Features](#features) · [Download 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip) · [Installation](docs/installation.md#install-the-signed-beta) · [User guide](docs/user-guide.md) · [Screenshots](docs/screenshots/README.md)
 
-> [!NOTE]
-> **[Codeup 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0)** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26 support.
-> [Install or upgrade](docs/installation.md#install-the-signed-beta) from the marketplace when listed, or use the signed release archive.
-> In 0.4.0, switch between [repositories](docs/user-guide.md#multiple-repositories), publish selected drafts with a review and open a revision in a separate Git worktree. Six [read-only MCP tools](docs/user-guide.md#read-codeup-from-an-ai-agent) let an agent inspect reviews in the current project.
-> Both MR tabs embed [native file review](https://github.com/l0ng-ai/openidea/pull/11842). Double-click a file to open [Diff discussions](https://github.com/l0ng-ai/openidea/pull/10618).
+Create, review and merge Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA. Keep the filtered list open in the sidebar while you compare revisions, read discussions and check CI results in a separate tab for each MR.
 
-Create and review Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA.
-Keep your filters in the side panel while you compare versions, read discussions
-and inspect checks in a separate editor tab for each request.
+![Sample MR open in OpenIDEA with the inbox, file tree and native Diff side by side](docs/screenshots/native-review.png)
 
-![Inline review with sample data](docs/screenshots/native-review.png)
+## Install and open your first MR
 
-## Try the offline sample from source
+**Codeup 0.4.0 Beta** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26.
 
-1. [Build OpenIDEA and link the sample plugin](docs/installation.md).
-   See [host compatibility](docs/compatibility.md).
-2. Open **Tools → Codeup: Merge Requests → Codeup: All merge requests** and look for **Sample**. No Codeup account or local Git project is needed.
-3. Open **!41**, choose a file in **Overview** and compare versions in **Files**.
-   Double-click a file to inspect it in a separate Diff editor. The inbox stays visible.
-   Try **New merge request** to explore the creation form without sending anything.
+1. In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**. Choose **Install** or **Update** for version 0.4.0. If the marketplace still shows 0.3.0, download the [signed Beta ZIP](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip) and follow the [verification and installation steps](docs/installation.md#install-the-signed-beta). The ZIP includes the local catalog, plugin and screenshots.
+2. Open a project with a Codeup Git remote. In the **Codeup** tool window, choose **Sign in to Yunxiao** and review the grant in your browser. One sign-in covers all repositories in this installation.
+3. Select a request or use **Search Codeup** to look up a title, MR number or link. Click a file to preview it in the MR tab. Double-click to open a separate Diff editor with discussions.
 
-## Working with a Codeup repository
+If no repository appears, choose **Configure repository**, enter its Codeup path or ID, then **Refresh**. You can also [clone a repository](docs/user-guide.md#clone-a-codeup-repository) from OpenIDEA.
 
-- **Find a request.** Refresh detects the project's Git remote. Open an MR by link or number, search by title or filter by status, author, reviewer, type, target branch and label.
-- **Create a request.** Use the Git branch menu to start a draft with its Codeup source preselected, or start from the inbox. Compare branches and commits, draft a Markdown description, add reviewers and link Projex work items.
-- **Review a change.** Inspect the native file tree and Diff, publish comments from the editor tab or submit selected drafts with a review, manage discussions and check merge requirements.
-- **Take action.** Review, edit or merge a request with your Codeup permissions. See the [tested workflows and limitations](docs/compatibility.md) before making changes.
+**Upgrading from 0.3.0?** Update in place to keep your sign-in and local data. Review the new optional permissions for IDE events and Codeup links. If a creation tab expires, close it and reopen **New merge request** from the same repository and entry point (inbox or Git branch) to restore the saved draft.
 
-Read the [permissions guide](docs/permissions.md) before connecting. Sign-in and merge request operations require network access to `openapi-rdc.aliyuncs.com`. Optional `process:git` can run Git and fetch missing commits during conflict checks. After confirmation, local resolution can switch branches and start a merge. It uses `editor.read` to check for unsaved edits and `ide.commands` to open OpenIDEA's conflict dialog. The plugin leaves the commit and push to you.
+## Features
+
+| Feature | Available in 0.4.0 Beta |
+| --- | --- |
+| [Sign-in](docs/user-guide.md#connect-to-codeup) | Sign in through your browser with automatic OAuth renewal or use a personal token. Repositories share a sign-in. The Local build stores OAuth credentials separately. |
+| [Repositories](docs/user-guide.md#clone-a-codeup-repository) | Detect a Codeup remote or specify a path or repository ID. Browse by organization and clone over SSH or HTTPS. |
+| [Multi-repository workspaces](docs/user-guide.md#multiple-repositories) | Switch checkouts without losing filters, selection or drafts. Follow the active file with `events` and `editor.read`. |
+| [MR inbox](docs/user-guide.md#find-a-merge-request) | Switch between **Created by me**, **Needs my review** and **All merge requests**. See status counts, branches, conflicts and unresolved discussions. |
+| [Search and filters](docs/user-guide.md#recent-searches-and-current-branch) | Look up titles, numbers or links. Filter by status, author, reviewer, type, target branch, label or creation date. Reuse the last ten searches and filter combinations. |
+| [IDE shortcuts](docs/user-guide.md#ide-shortcuts) | Press **Shift** twice to find loaded MRs. Use **Alt+Enter** in the inbox to open one to the right. Find the current branch’s MR from Git or enable Codeup link handling. |
+| [Read status and reminders](docs/user-guide.md#reading-status-and-reminders) | Mark requests read or unread and see pending reviews in the status bar. Five-minute checks for the visible inbox and review notifications are separate options, both off by default. |
+| [MR creation](docs/user-guide.md#create-a-merge-request) | Start from the inbox or a published branch. Check for duplicates, compare branches and commits, save a local draft, set WIP and preview Markdown. Use templates, commit notes or Yunxiao AI review where enabled. |
+| [Members and links](docs/user-guide.md#manage-the-request) | Search and select reviewers or subscribers in bulk. See your own account and tell members with the same name apart. Manage labels and link or unlink Projex work items. |
+| [Overview and activity](docs/user-guide.md#open-the-overview) | Inspect merge requirements, patch versions, review decisions and discussions. Filter activity by event, version, file or resolution status. |
+| [Versions and commits](docs/user-guide.md#compare-versions-and-commits) | Use the native tree and Diff to compare against Base or between source versions. Double-click a commit to compare it with its first parent, or compare two available commits in local Git. |
+| [File review](docs/user-guide.md#review-files-in-the-mr-tab) | Search paths and filter by change type, read state or unresolved discussions. Mark a file read and move to the next. Save a review point to see what changed since then. |
+| [Discussions](docs/user-guide.md#discuss-a-change) | Post general or inline comments, save private drafts, reply, resolve or reopen threads. Double-click a file to open a separate Diff and navigate to a discussion. |
+| [Editor markers](docs/user-guide.md#editor-discussions) | With `events` and `editor.read`, see unresolved threads in unchanged files that match the reviewed revision. Jump to the Diff to reply. |
+| [Review decisions](docs/user-guide.md#review-and-merge) | Approve or request changes, add a review message and select which draft comments to publish. |
+| [Automated checks](docs/user-guide.md#inspect-automated-checks) | Inspect required checks, durations, quality thresholds and build links. Running checks refresh about every 15 seconds while the checks tab is visible. |
+| [MR management](docs/user-guide.md#manage-the-request) | Edit titles, descriptions and reviewers on open, merged or closed MRs with the appropriate permissions. Toggle WIP, close or reopen a request. |
+| [Merge and cleanup](docs/user-guide.md#review-and-merge) | Check merge requirements and choose a merge method. Keep the remote source branch by default or confirm deletion of an eligible branch. |
+| [Separate worktree](docs/user-guide.md#review-in-a-separate-git-worktree) | With `process:git`, check out a source revision from a same-repository MR in a new window without changing the active checkout. |
+| [Local conflicts](docs/user-guide.md#resolve-conflicts-locally) | Grant the relevant permissions to check conflicts and confirm before starting local resolution in OpenIDEA. Commit and push manually. |
+| [AI agents and MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | Use six read-only tools to list project repositories and MRs, read MR details, list changed files and published discussions, and inspect checks. |
+
+**Where drafts are saved.** A new MR form is saved locally. Saving a draft comment sends it to Codeup, where it stays private until you select it for publication. Unselected drafts remain private.
+
+![Selecting draft comments to publish with a review using sample data](docs/screenshots/codeup-draft-review.png)
+
+[Repository picker](docs/screenshots/workspace.png) · [Member picker](docs/screenshots/member-picker.png) · [Worktree menu](docs/screenshots/codeup-comparison-menu.png) · [Full gallery](docs/screenshots/README.md)
+
+## Permissions and local Git changes
+
+The five required permissions cover basic review. You can leave all six optional permissions off. Sign-in and MR operations use the public Yunxiao OpenAPI at `openapi-rdc.aliyuncs.com`. For a read-only trial, use a [personal token with limited read access](docs/user-guide.md#connect-to-codeup).
+
+- **IDE integration.** `events` and `editor.read` enable following the active file and showing discussion markers. `url.handle:codeup.aliyun.com` opens matching MR links in the IDE. `clipboard` enables copying links, paths and commit IDs.
+- **Local Git operations.** `process:git` allows Git execution, including fetching missing commits during conflict checks and creating a worktree after confirmation. [Local conflict resolution](docs/user-guide.md#resolve-conflicts-locally) also uses `editor.read` to check for unsaved edits and `ide.commands` to open the native conflict dialog. Confirming can switch branches and start a merge. You commit and push manually.
+
+See [permission scope and risks](docs/permissions.md) and [tested workflows and limitations](docs/compatibility.md).
+
+## Try the offline sample
+
+[Build and link Codeup Preview](docs/installation.md#development-builds). The sample uses synthetic data and needs only local storage. No Codeup account or Git project is required.
+
+Choose **Tools → Codeup: Merge Requests → Codeup: All merge requests**. Look for **Sample**, open **!41** under **Open** and compare versions 1 and 3. Try **New merge request** without sending anything to Codeup.
 
 ## Project
 
-[Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Release notes](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0) · [Changelog](CHANGELOG.md) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-The original plugin code is licensed under [Apache-2.0](LICENSE).
-See [third-party material](docs/compatibility.md#third-party-material) for icon credits and dependency licenses.
+The original plugin code is licensed under [Apache-2.0](LICENSE). See [third-party material](docs/compatibility.md#third-party-material) for icon credits and dependency licenses.
