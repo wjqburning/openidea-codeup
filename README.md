@@ -2,10 +2,9 @@
 
 [简体中文](README.zh-CN.md) · [Screenshots](docs/screenshots/README.md) · [User guide](docs/user-guide.md)
 
-> [!WARNING]
-> **0.3.0 is in development and has not been released.**
-> On OpenIDEA v0.1.60 (API 1.23), use the signed [0.2.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.2.0) and its [installation guide](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
-> Build the [pinned upstream OpenIDEA revision](docs/installation.md) for API 1.26.
+> [!NOTE]
+> **[Codeup 0.3.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.3.0)** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26 support.
+> [Install or upgrade](docs/installation.md#install-the-signed-beta) from the marketplace when listed, or use the signed release archive.
 > Both MR tabs embed [native file review](https://github.com/l0ng-ai/openidea/pull/11842). Double-click a file to open [Diff discussions](https://github.com/l0ng-ai/openidea/pull/10618).
 
 Create and review Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA.
@@ -14,7 +13,7 @@ and inspect checks in a separate editor tab for each request.
 
 ![Inline review with sample data](docs/screenshots/native-review.png)
 
-## Try it offline
+## Try the offline sample from source
 
 1. [Build OpenIDEA and link the sample plugin](docs/installation.md).
    See [host compatibility](docs/compatibility.md).
@@ -28,9 +27,9 @@ and inspect checks in a separate editor tab for each request.
 - **Find a request.** Refresh detects the project's Git remote. Open an MR by link or number, search by title or filter by status, author, reviewer, type, target branch and label.
 - **Create a request.** Use the Git branch menu to start a draft with its Codeup source preselected, or start from the inbox. Compare branches and commits, draft a Markdown description, add reviewers and link Projex work items.
 - **Review a change.** Inspect the native file tree and Diff, publish comments from the editor tab or submit selected drafts with a review, manage discussions and check merge requirements.
-- **Take action.** Review, edit or merge a request with your Codeup permissions. Live write workflows are [still being verified](TODO.md). Use a disposable test repository.
+- **Take action.** Review, edit or merge a request with your Codeup permissions. See the [tested workflows and limitations](docs/compatibility.md) before making changes.
 
-Read the [permissions guide](docs/permissions.md) before connecting. Optional `process:git` can run Git and fetch missing commits during conflict checks. After confirmation, local resolution can switch branches and start a merge. It uses `editor.read` to check for unsaved edits and `ide.commands` to open OpenIDEA's conflict dialog. The plugin leaves the commit and push to you.
+Read the [permissions guide](docs/permissions.md) before connecting. Sign-in and merge request operations require network access to `openapi-rdc.aliyuncs.com`. Optional `process:git` can run Git and fetch missing commits during conflict checks. After confirmation, local resolution can switch branches and start a merge. It uses `editor.read` to check for unsaved edits and `ide.commands` to open OpenIDEA's conflict dialog. The plugin leaves the commit and push to you.
 
 ## Project
 

@@ -1,10 +1,12 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 Beta
+
+Requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) with plugin API 1.26. [Installation and upgrades](docs/installation.md#install-the-signed-beta) use the existing publisher key. The required and optional permission sets are unchanged from 0.2.0.
 
 ### Inbox and creation
 
-- Load inbox pages, counts, MR details, changed files, discussions, checks, picker results and branch comparisons in the background with the pinned OpenIDEA build. Switching a query discards its previous results.
+- Load inbox pages, counts, MR details, changed files, discussions, checks, picker results and branch comparisons in the background on OpenIDEA 0.1.63. Switching a query discards its previous results.
 - Restore the inbox and open requests in the background. Load commit history, individual commit diffs, labels, linked work items, recent reviewers and templates without blocking the editor.
 - Keep default branch discovery independent of search and cancel queued or running reads after 60 seconds.
 - Open inbox scopes or start an MR from Tools. Configure an unlinked project from the inbox.

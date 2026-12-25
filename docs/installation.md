@@ -1,9 +1,35 @@
-# Run the development preview
+# Install Codeup for OpenIDEA
 
-For OpenIDEA v0.1.60 (API 1.23), follow the [signed 0.2.0 Beta installation instructions](https://github.com/wjqburning/openidea-codeup/blob/v0.2.0/docs/installation.md#install-the-signed-beta).
+## Install the signed Beta
 
-Both 0.3.0 builds use the official OpenIDEA SDK pinned in [Cargo.toml](../Cargo.toml).
-Use the same upstream revision for the CLI and desktop app. Both plugin manifests require API 1.26. The SDK, CLI and desktop must support embedded review, remote search and asynchronous HTTP requests (`net.start`). Earlier development builds labelled 1.26 may lack the last interface.
+Use [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or a later release compatible with plugin API 1.26.
+In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**.
+When **0.3.0** appears, choose **Install** or **Update**. Keep the existing installation when upgrading from 0.2.0.
+If the marketplace still offers 0.2.0, check the IDE version and use the signed archive below while the listing is pending.
+
+1. Download `wjqburning.codeup-0.3.0-beta.zip` from [the 0.3.0 Beta release](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.3.0).
+   Extract it into a dedicated folder. Keep `index.json`, the signed `.oiplugin` and `SHA256SUMS` together.
+2. From that folder, run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux.
+   Compare the package digest and the publisher key in `index.json` with the values below.
+   Stop if they differ.
+3. In **Settings → Plugins**, open the gear menu, choose **Plugin Repository** and note the current address.
+   Enter the absolute path to the extracted `index.json` file and save. This temporarily replaces the catalog and its trusted publisher list.
+4. Select **Codeup** and choose **Install** or **Update**. Check the [permissions](permissions.md) in either installation flow.
+   Basic review uses the five required permissions. Clear the preselected `editor.read` on a fresh install and leave all four optional permissions unchecked unless you need them.
+5. Check **Installed → Codeup** for version **0.3.0** and make sure the plugin is enabled. Open the Codeup tool window to activate it.
+   Restore the previous repository address, or clear it to return to the default marketplace.
+   [Connect to Codeup](user-guide.md#connect-to-codeup) and refresh the inbox. Reopen old MR tabs from the inbox if prompted.
+
+| Release check | Expected value |
+| --- | --- |
+| Publisher Ed25519 key | `fCkDxtl0b2BfmPUCHVAw2WjBAJjuLYlj0x8Ajau0Ok8=` |
+| Signed package SHA-256 | `632b9381754e543146a3e50eb3bbe28174cc4dd318b1330b0b097a60f129c238` |
+
+## Development builds
+
+The following steps are for contributors and the offline sample. Both manifests require API 1.26.
+The [SDK](../Cargo.toml), CLI and desktop must support embedded review, remote search and asynchronous HTTP requests (`net.start`).
+Use the release tag below. Earlier 1.26 development builds may lack the last interface.
 See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
@@ -13,8 +39,8 @@ for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX 
 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
-git -C openidea switch --detach ffee54d5223f8645c00e8497ed934184de9da2f2
-git clone https://github.com/wjqburning/openidea-codeup.git
+git -C openidea switch --detach v0.1.63
+git clone --branch v0.3.0 https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
 cargo build --locked -p ide-host --bin openidea-plugin

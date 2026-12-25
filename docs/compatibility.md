@@ -1,7 +1,8 @@
 # Host compatibility and release status
 
-**0.3.0 development preview.** Both packages use the [official API 1.26 SDK](https://github.com/l0ng-ai/openidea/tree/ffee54d5223f8645c00e8497ed934184de9da2f2/sdk/rust/openidea-plugin).
-Use the [matching upstream build](installation.md). A compatible published desktop release has not been verified.
+**0.3.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
+Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
+The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
 
 ## Background reads
 
@@ -83,10 +84,21 @@ temporary target. Git verified both parents, identical source and result
 trees and an unchanged default branch. Codeup confirmed the merged state,
 the approval, no unresolved threads and a further description edit after merge.
 
-## Before release
+## Signed 0.3.0 Beta on OpenIDEA 0.1.63
 
-- Verify a published upstream desktop build and its matching CLI against both manifests and both editor tabs. Record the first supported version and pin a matching SDK.
-- Exercise the [outstanding write scenarios](../TODO.md) with a restricted test account and a dedicated Projex test item.
+The 0.1.63 CLI checked both manifests and the signed connected package.
+On macOS, the official desktop build installed 0.3.0 from a local catalog
+in one isolated profile and upgraded the signed 0.2.0 release in another.
+Both installations matched all 36 signed package files. Clearing `editor.read`
+on fresh installation left only the five required grants. The upgrade
+preserved the same grants and all four declined options.
+
+The fresh install loaded the sandbox inbox after signing in again. A merged
+request showed its discussions, both changed files and the native Diff.
+The creation tab compared two remote branches and previewed three commits
+and two changed files. After the upgrade, the inbox and the open request
+loaded again, including the embedded Diff. This release check was read-only.
+The write scenarios above used earlier development builds.
 
 ## Installation and testing limitations
 
