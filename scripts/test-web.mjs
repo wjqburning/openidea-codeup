@@ -8,11 +8,11 @@ const { chromium } = requireHost("@playwright/test");
 const browser = await chromium.launch({ channel: "chrome" });
 const errors = [];
 
-async function open(name, locale = "en", versions, source, visible = true) {
+async function open(name, locale = "en", versions, source, visible = true, currentBranch) {
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
   page.on("pageerror", error => errors.push(error.stack));
-  await page.addInitScript(({ locale, versions, source, visible }) => {
+  await page.addInitScript(({ locale, versions, source, visible, currentBranch }) => {
     const commit = { id: "a".repeat(40), authorName: "Alex", title: "Add receipt", canOpen: true, hasMessage: true };
     const overview = {
       title: "Review receipt", number: 1, author: "Alex", source: "feature", target: "main",
@@ -31,7 +31,7 @@ async function open(name, locale = "en", versions, source, visible = true) {
     window.mounts = [];
     window.openidea = {
       tab: {
-        get: async () => ({ params: JSON.stringify({ locale, source, window: [1,2,3,4] }), visible }),
+        get: async () => ({ params: JSON.stringify({ locale, source, currentBranch, window: [1,2,3,4] }), visible }),
         onChange(handler) { window.tabChanged = handler; },
         async close() { window.tabClosed = true; },
         async review(slot, revision, key) {
@@ -125,6 +125,9 @@ async function open(name, locale = "en", versions, source, visible = true) {
             }
             return reply(null);
           case "branches": {
+            if (currentBranch && r.query === currentBranch) {
+              return window.receive(JSON.stringify({id:r.id,error:"Current branch unavailable"}));
+            }
             if (window.branchSearch) return window.branchSearch(r, reply);
             const rows = [{ name: "main", defaultBranch: true }, { name: "feature", commit }];
             return reply({ rows: rows.filter(row => row.name.includes(r.query)) });
@@ -244,7 +247,7 @@ async function open(name, locale = "en", versions, source, visible = true) {
         }
       },
     };
-  }, { locale, versions, source, visible });
+  }, { locale, versions, source, visible, currentBranch });
   await page.goto(new URL("../plugin/web/" + name + ".html", import.meta.url).href);
   return page;
 }
@@ -500,6 +503,12 @@ async function branchCreation() {
   assert.notEqual(await same.textContent("#target-value"), "main");
   assert(!await same.evaluate(() => sent.some(r => ["submit", "compare"].includes(r.action))));
   await same.close();
+
+  const missing = await open("create-mr", "en", undefined, undefined, true, "feature/not-on-first-page");
+  await missing.waitForFunction(() => sent.some(r => r.query === "feature/not-on-first-page"));
+  assert.equal(await missing.textContent("#target-value"), "main");
+  assert(!await missing.evaluate(() => sent.some(r => ["compare", "submit"].includes(r.action))));
+  await missing.close();
 }
 
 async function branchDropdown() {
@@ -748,6 +757,72 @@ async function versionMenus() {
   await p.evaluate(() => finishComparison());
   assert.equal(await p.innerText("#right"), "版本3");
   assert(await p.isHidden("#notice"));
+  await p.close();
+}
+
+async function returningToReviews() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#title:has-text('Review receipt')");
+  await p.evaluate(() => {
+    const original = openidea.postMessage;
+    const now = Date.now;
+    let offset = 0;
+    Date.now = () => now() + offset;
+    window.returnToTab = () => {
+      offset += 16_000;
+      tabChanged({visible:false});
+      tabChanged({visible:true});
+      window.dispatchEvent(new Event("focus"));
+      receive(JSON.stringify({event:"revisit"}));
+    };
+    openidea.postMessage = text => {
+      const {id, action} = JSON.parse(text);
+      if (action !== "probe") return original(text);
+      sent.push({action});
+      window.finishProbe = changed => {
+        delete window.finishProbe;
+        receive(JSON.stringify({id, data:changed}));
+      };
+    };
+    window.dispatchEvent(new Event("focus"));
+  });
+  const count = action => p.evaluate(key => sent.filter(r => r.action === key).length, action);
+  const probe = async () => {
+    await p.evaluate(() => returnToTab());
+    await p.waitForFunction(() => !!window.finishProbe);
+  };
+  await p.waitForTimeout(420);
+  assert.equal(await count("probe"), 0);
+  await probe();
+  await p.evaluate(() => finishProbe(false));
+  assert.equal(await count("probe"), 1);
+  assert.equal(await count("load"), 1);
+  await probe();
+  await p.click("#edit-title");
+  await p.fill(".inline-edit input", "Keep my title");
+  await p.evaluate(() => finishProbe(true));
+  assert.equal(await p.inputValue(".inline-edit input"), "Keep my title");
+  assert.equal(await count("load"), 1);
+  await p.press(".inline-edit input", "Escape");
+  await p.fill("#content", "Keep this comment");
+  await p.evaluate(() => returnToTab());
+  await p.waitForTimeout(460);
+  assert.equal(await count("probe"), 2);
+  assert.equal(await p.inputValue("#content"), "Keep this comment");
+  await p.fill("#content", "");
+  await probe();
+  await p.evaluate(() => {
+    tabChanged({visible:false});
+    finishProbe(true);
+  });
+  assert.equal(await count("load"), 1);
+  await probe();
+  await p.evaluate(() => {
+    window.updates = {title:"Updated elsewhere",state:"CLOSED",stateLabel:"Closed",active:false};
+    finishProbe(true);
+  });
+  await p.waitForSelector("#title:has-text('Updated elsewhere')");
+  assert.equal(await count("load"), 2);
   await p.close();
 }
 
@@ -2033,14 +2108,21 @@ async function inboxRepositories() {
       const toolbar = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"]]
         .map(([id,label,icon])=>({id,label,icon,enabled:true}));
       const scopes = [{id:"mine",label:"我发起的",selected:true}];
-      receive(JSON.stringify({id,data:{scopes,locale:"zh-CN",repositories,checkout,
+      const reply = () => receive(JSON.stringify({id,data:{scopes,locale:"zh-CN",repositories,checkout,
         review:{states,toolbar,rows,listId:checkout==="cart"?1:2,resume:{tag:checkout,query:{}}}}}));
+      if (action === "load") window.finishInitialLoad = reply;
+      else reply();
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
   const selector = p.locator("#repository");
   const focus = checkout=>p.evaluate(checkout=>receive(JSON.stringify({event:"editorRepository",checkout})),checkout);
-  await p.waitForSelector("#repository");
+  await focus("orders");
+  await p.waitForTimeout(240);
+  await p.evaluate(() => finishInitialLoad());
+  await p.waitForSelector("#repository:has-text('orders')");
+  await focus("cart");
+  await p.waitForSelector("#repository:has-text('cart')");
   await selector.click();
   const input = p.locator("#options input[type=search]");
   assert.equal(await input.getAttribute("placeholder"),"搜索代码库");
@@ -2319,10 +2401,11 @@ async function inboxStatusCache() {
         return;
       }
       if (action === "context") window.contextReads++;
-      if (action === "tick" || (state === "opened" && action === "button")) {
+      if (action === "revisit") window.revisits++;
+      if (action === "tick" || action === "revisit" || (state === "opened" && action === "button")) {
         review.refreshTicket = ++ticket;
       }
-      reply({scopes,locale:"zh-CN",review,automatic:true});
+      reply({scopes,locale:"zh-CN",review,automatic:true,connected:true});
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
@@ -2364,6 +2447,19 @@ async function inboxStatusCache() {
   });
   await p.waitForFunction(() => window.contextReads > 0);
   assert.equal(await p.evaluate(() => window.contextReads),1);
+  assert.equal(await top(),320);
+  await p.evaluate(() => {
+    window.revisits = 0;
+    const now = Date.now;
+    Date.now = () => now() + 16_000;
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    receive(JSON.stringify({event:"revisit", window:inboxWindow}));
+  });
+  await p.waitForFunction(() => refreshes.length === 5);
+  assert.equal(await p.evaluate(() => revisits),1);
+  assert.equal(await top(),320);
+  await p.evaluate(() => finish());
   assert.equal(await top(),320);
   await p.close();
 }
@@ -2414,7 +2510,7 @@ async function inbox() {
       }
       if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
       const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
-        action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,connected:true,associate:true,locale:"zh-CN"};
+        action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,connected:true,locale:"zh-CN"};
       receive(JSON.stringify({id,data:action==="preload"?null:data,timing:{calls:2,network:83,plugin:3.25}}));
     }};
   });
@@ -2876,6 +2972,7 @@ async function inbox() {
 }
 
 try {
+  await returningToReviews();
   await cloneSource();
   await inboxRepositories();
   await inbox();

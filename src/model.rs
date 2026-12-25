@@ -61,6 +61,15 @@ pub struct Mr {
 }
 
 impl Mr {
+    pub(crate) fn retain_missing_fields(&mut self, previous: &Mr) {
+        if self.state().is_none() {
+            self.status = previous.state().map(str::to_owned);
+        }
+        if self.labels.is_none() {
+            self.labels.clone_from(&previous.labels);
+        }
+    }
+
     // Local IDs are unique only within the target repository.
     pub(crate) fn identity(&self) -> (u64, u64) {
         (self.target_project_id, self.local_id)

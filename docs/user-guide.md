@@ -137,7 +137,7 @@ The offline preview provides no MCP tools.
 - Choose **Open to the right** from the same menu or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
 - In a detail tab, select two versions and choose **More → Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
 - Open or copy a commit link from Git Log or File History. From the project tree, editor tab or Git change lists, open one file at the checkout's HEAD. Local edits, deleted files and new untracked files may have no corresponding content there.
-- The Git branch popup offers creation and pending reviews. The status bar menu also switches scopes and opens plugin permissions. A creation notification can reopen the request in the IDE or browser.
+- The Git branch popup offers creation, current-branch lookup and pending reviews. If Git passes a single checkout, these actions use it even when the inbox shows another checkout. When Git passes several matching Codeup checkouts, choose one in the IDE picker. Cancel to leave the inbox unchanged. The status bar menu also switches scopes and opens plugin permissions. A creation notification can reopen the request in the IDE or browser.
 
 ### Recent searches and current branch
 
@@ -209,7 +209,10 @@ When multiple MR tabs are visible in split panes, the most recently shown one is
 
 Each window keeps the pages, filters, title search and scroll position for
 each scope during the session. Refresh reloads the current scope from the
-first page. Changing repositories or accounts starts a new session.
+first page. Refreshing also invalidates cached results in other scopes without
+discarding their filters. Returning to the inbox rechecks the loaded pages in
+the background, preserving the scroll position. Changing repositories or
+accounts starts a new session.
 In wide panes the status tabs share the header with the scope and actions.
 In narrow panes the tabs move below the header. Select a status to switch
 between open, merged, closed and all requests.
@@ -507,8 +510,15 @@ or reopening the originating tab.
 
 Each MR editor tab shows its unresolved comment count. Hover over a **99+**
 badge for the exact count. The badge updates with the MR details and discussion
-actions. Refresh the MR to see changes from other reviewers. The badge stays
-hidden when the count is zero or unavailable.
+actions. The badge stays hidden when the count is zero or unavailable.
+
+Returning to the inbox or a visible MR tab checks for remote changes. Focus
+and visibility events within 15 seconds of a check are coalesced. This works
+independently of five-minute polling. In Overview, Commits and Checks on the
+latest comparison, the plugin checks MR metadata before reloading. It skips
+automatic reloads during edits, while drafts or menus are open, and when
+reading diffs, discussions or older comparisons. Use **Refresh** for an
+immediate update. Separate project windows do not receive live push updates.
 
 - The discussion menu groups published threads by file. Choose **All comments**
   or **Unresolved** and use the arrows to step through one thread at a time.

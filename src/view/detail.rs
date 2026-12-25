@@ -145,6 +145,25 @@ fn login_wakes_only_still_mounted_waiting_tabs() {
     assert!(h.requests().is_empty());
 }
 
+// Only notify tabs attached to this exact inbox, including restored tabs
+// whose original window nonce may differ from the current mount.
+pub(super) fn revisit(state: &InboxState) {
+    let inbox = Rc::downgrade(state);
+    EDITORS.with_borrow(|tabs| {
+        for (key, session) in tabs {
+            if let Some(session) = session
+                && {
+                    let editor = session.borrow();
+                    editor.visible && editor.list.ptr_eq(&inbox)
+                }
+                && let Err(error) = host::post_tab_message(TAB, key, r#"{"event":"revisit"}"#)
+            {
+                host::log(openidea_plugin::LogLevel::Warn, &error.to_string());
+            }
+        }
+    });
+}
+
 pub(super) fn bind(session: &str, inbox: &InboxState) -> Vec<String> {
     EDITORS.with_borrow(|tabs| {
         let mut selected = Vec::new();
@@ -246,6 +265,7 @@ struct Request {
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Action {
     Load,
+    Probe,
     FileTree,
     SaveReading {
         update: reading::Update,
@@ -1034,6 +1054,7 @@ pub(crate) fn handle(
             if e.revision != before {
                 Owner::Tab(TAB, e.tab_key.clone()).cancel(&[
                     Lane::Detail,
+                    Lane::Probe,
                     Lane::Tree,
                     Lane::Checks,
                     Lane::Discussion,
@@ -1046,6 +1067,7 @@ pub(crate) fn handle(
         if let Some(lane) = loading::lane(&req.action) {
             if load {
                 owner.cancel(&[
+                    Lane::Probe,
                     Lane::Tree,
                     Lane::Discussion,
                     Lane::Drafts,
@@ -1077,7 +1099,8 @@ pub(crate) fn handle(
             // advance the revision themselves may cancel newer page requests.
             let can_navigate =
                 matches!(lane, Lane::Detail | Lane::Discussion | Lane::CommitPreview);
-            owner.start(lane, id, |io| async move {
+            let window = editor.as_ref().map(|e| e.borrow().window).or(req.window);
+            owner.start_in(window, lane, id, |io| async move {
                 let editor = match context? {
                     Some((pane, project)) => {
                         restore(&io, pane, project, &message.key, &req).await?

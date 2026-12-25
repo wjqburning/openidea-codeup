@@ -60,10 +60,10 @@ impl Plugin for Codeup {
         view::inline::events(events, ctx);
         for event in events {
             match event {
-                openidea_plugin::Event::Timer(id) => view::wake(id, false),
+                openidea_plugin::Event::Timer(id) => reads::wake(id, false),
                 openidea_plugin::Event::Other { kind, data } if kind == "task-cancelled" => {
                     if let Ok(id) = serde_json::from_str::<String>(data) {
-                        view::wake(&id, true);
+                        reads::wake(&id, true);
                     }
                 }
                 _ => {}

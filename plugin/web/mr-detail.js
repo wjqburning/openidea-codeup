@@ -394,7 +394,22 @@ function rememberFile(key) {
   filterTree();
 }
 
+function canRevisit() {
+  return !sample && tabVisible && !document.hidden && current?.latest && current.base &&
+    !busy && !recovering && !savedNeedsRefresh && !resolvingLocally &&
+    ["overview", "commits", "checks"].includes(page) && !$("content").value &&
+    !$("draft-panel").open && !document.querySelector("dialog[open], .inline-edit, .field-popup:not([hidden])");
+}
+
+const detailReturn = onReviewReturn(canRevisit, async () => {
+  const snapshot = current;
+  const changed = await ask("probe");
+  // An edit or comparison may have started while the server was replying.
+  if (changed && snapshot === current && canRevisit()) await load();
+});
+
 function onTabEvent(message) {
+  if (message.event === "revisit") return detailReturn.revisit();
   if (message.event === "navigate" && current && !$("operation").open &&
       ["files", "unresolved", "overview"].includes(message.page)) return navigate(message.page);
   if (message.event === "composeLine" && message.revision === revision && page === "files" && !$("embedded").hidden) {
@@ -652,6 +667,7 @@ function loadVisibleFacts() {
 
 async function reloadPage() {
   const data = await ask("load", { visible: tabVisible });
+  detailReturn.fresh();
   savedNeedsRefresh = false;
   commitRequest = undefined;
   $("commits").inert = true;
@@ -681,6 +697,8 @@ async function reloadPage() {
 // Several reads can arrive together after idle reclamation. Recover once and
 // only resume navigation that does not rely on stale rows or write decisions.
 async function recoverRequest(action, payload) {
+  // A cold probe must pass the same UI guards before restoring the session.
+  if (action === "probe") return true;
   const previous = current;
   recovering ??= reloadPage().finally(() => { recovering = undefined; });
   await recovering;
@@ -790,7 +808,9 @@ async function start() {
   $("refresh").onclick = load;
   $("web").onclick = () => run(() => ask("web"));
   openidea.tab.onChange(({ visible }) => {
+    const returned = visible && !tabVisible;
     tabVisible = visible;
+    if (returned) detailReturn.revisit();
     scheduleChecks();
     if (visible && page === "overview" && current?.activityUntil <= Date.now()) activityPending = true;
     if (!visible) return;

@@ -38,6 +38,16 @@ pub(super) async fn load(key: &PaneId, io: &Read, action: Action) -> ResultOf<Va
                 return Ok(Value::Null);
             };
             let result = result.and_then(|rows| next.finish_refresh(rows, &i.list));
+            if matches!(result, Ok(true)) {
+                // A refresh keeps the list id for scroll restoration. Old
+                // preloads and branch checks must not repopulate its caches.
+                Owner::Inbox(key.clone()).cancel(&[
+                    Lane::Association,
+                    Lane::Monitor,
+                    Lane::WarmPage,
+                    Lane::WarmDetail,
+                ]);
+            }
             i.finish_revalidation(result)
         });
     }

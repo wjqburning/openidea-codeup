@@ -19,10 +19,6 @@ fn report(result: Result<(), Error>) {
     }
 }
 
-pub(super) fn display(label: Option<&str>) {
-    status(label, None);
-}
-
 pub(super) fn status(label: Option<&str>, associated: Option<&Mr>) {
     if cfg!(feature = "preview") {
         return;
@@ -159,6 +155,7 @@ pub(super) fn check(key: PaneId, id: u32, previous: Option<Snapshot>) {
         return;
     }
     owner.start(Lane::Monitor, id, |io| async move {
+        let epoch = Api::review_epoch();
         let query = ListQuery::opened(Filter::Pending);
         let (api, mut next, mut page) = navigation::edit(&key, |i| {
             let mut next = Snapshot {
@@ -182,6 +179,9 @@ pub(super) fn check(key: PaneId, id: u32, previous: Option<Snapshot>) {
         // Bound the cost on large repositories. Never present a lower bound as exact.
         while !next.complete && page <= 5 {
             let result = api.read_list(&io, &query, page).await?;
+            if epoch != Api::review_epoch() {
+                return Ok(Value::Null);
+            }
             next.counts.extend(
                 result
                     .rows
@@ -192,7 +192,7 @@ pub(super) fn check(key: PaneId, id: u32, previous: Option<Snapshot>) {
             page += 1;
         }
         navigation::edit(&key, |i| {
-            if next.session != i.session {
+            if !i.active || next.session != i.session {
                 return Ok(Value::Null);
             }
             i.pending_label = Some(next.label());

@@ -10,6 +10,7 @@ pub(super) struct Match {
     head: Option<String>,
     pub mr: Option<Mr>,
     checked: Instant,
+    epoch: u64,
 }
 
 impl Match {
@@ -31,9 +32,11 @@ fn unique(list: &RequestList, api: &Api, name: &str) -> Option<Mr> {
 
 pub(super) async fn associate(key: &PaneId, io: &Read, focused: Option<String>) -> ResultOf<Value> {
     let api = navigation::edit(key, |i| Ok(i.api.clone()))?;
+    let epoch = Api::review_epoch();
     let checkout = navigation::branch(&api);
     let cached = navigation::edit(key, |i| {
         if let (Ok((path, name, head)), Some(hit)) = (&checkout, &i.association)
+            && hit.epoch == epoch
             && hit.name == *name
             && hit.path == *path
             && hit.head == *head
@@ -72,7 +75,8 @@ pub(super) async fn associate(key: &PaneId, io: &Read, focused: Option<String>) 
         ),
     };
     let valid = || {
-        if navigation::branch(&api)? != (path.clone(), name.clone(), head.clone())
+        if epoch != Api::review_epoch()
+            || navigation::branch(&api)? != (path.clone(), name.clone(), head.clone())
             || !navigation::edit(key, |i| Ok(i.active && i.api.same_scope(&api)))?
         {
             return Err(crate::workspace::stale());
@@ -86,6 +90,7 @@ pub(super) async fn associate(key: &PaneId, io: &Read, focused: Option<String>) 
         head: head.clone(),
         mr: mr.clone(),
         checked: Instant::now(),
+        epoch,
     };
     let row = hit.row();
     let checked = hit.checked;

@@ -714,13 +714,14 @@ async function start() {
   if (!restored) {
     if (source) setBranch("source", source);
     void loadBranches(1, "").then(async ({ rows }) => {
-      if (!source && currentBranch && !branches.source) {
-        const match = rows.find(row => row.name === currentBranch) ||
-          (await loadBranches(1, currentBranch)).rows.find(row => row.name === currentBranch);
+      const suggested = !source && currentBranch && !branches.source ? currentBranch : null;
+      const defaultBranch = rows.find(row => row.defaultBranch && row.name !== (branches.source?.name ?? suggested));
+      if (defaultBranch && !branches.target) setBranch("target", defaultBranch);
+      if (suggested) {
+        const match = rows.find(row => row.name === suggested) ||
+          (await loadBranches(1, suggested)).rows.find(row => row.name === suggested);
         if (match && !branches.source && !selectingBranch && !locked) setBranch("source", match);
       }
-      const defaultBranch = rows.find(row => row.defaultBranch && row.name !== branches.source?.name);
-      if (defaultBranch && !branches.target) setBranch("target", defaultBranch);
     }).catch(error => info(error.message, true));
   }
   for (const id of ["title","description"]) $(id).addEventListener("input",editedForm);

@@ -88,6 +88,7 @@ impl Editor {
 pub(super) fn lane(action: &Action) -> Option<Lane> {
     match action {
         Action::Load | Action::Compare { .. } => Some(Lane::Detail),
+        Action::Probe => Some(Lane::Probe),
         Action::FileTree => Some(Lane::Tree),
         Action::Commits => Some(Lane::CommitHistory),
         Action::Commit { .. } => Some(Lane::CommitPreview),
@@ -129,6 +130,19 @@ pub(super) async fn execute(session: &Session, req: Request, io: &Read) -> Resul
     };
     let mut loaded = None;
     match &req.action {
+        Action::Probe => {
+            // The page may start an edit or switch comparisons during this
+            // request. Do not install a revision until it confirms a reload.
+            if let Some(state) = session.borrow().list.upgrade()
+                && let Ok(Some(inbox)) = &*state.borrow()
+            {
+                inbox.revisit();
+            }
+            let mut fresh = api.fetch_detail(io, &mr).await?;
+            drop(current()?);
+            fresh.retain_missing_fields(&mr);
+            return Ok(json!(fresh != mr));
+        }
         Action::Load => {
             let reuse = session.borrow().review.is_none() && revision == req.revision;
             loaded = Some(ReviewState::read(&api, io, &mr, reuse).await?);

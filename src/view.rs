@@ -11,9 +11,6 @@ fn login() -> ResultOf<()> {
     Ok(())
 }
 
-pub(crate) fn wake(id: &str, cancelled: bool) {
-    crate::reads::wake(id, cancelled);
-}
 pub(crate) mod inbox;
 #[cfg(target_arch = "wasm32")]
 mod native;
@@ -256,12 +253,7 @@ impl ReviewState {
     }
 
     fn complete_snapshot(m: &Mr, mut mr: Mr, patches: Vec<Patch>) -> ResultOf<Self> {
-        if mr.state().is_none() {
-            mr.status = m.state().map(str::to_owned);
-        }
-        if mr.labels.is_none() {
-            mr.labels.clone_from(&m.labels);
-        }
+        mr.retain_missing_fields(m);
         Self::from_snapshot(mr, patches)
     }
 

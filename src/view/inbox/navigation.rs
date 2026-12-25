@@ -245,7 +245,7 @@ async fn refresh(
     let Some(api) = (match api {
         Ok(a) => a,
         Err(e) => {
-            monitor::display(None);
+            monitor::status(None, None);
             detail::inline::retire(key.window);
             return access(key, |pane| {
                 *pane.state.borrow_mut() = Err(e);
@@ -253,7 +253,7 @@ async fn refresh(
             });
         }
     }) else {
-        monitor::display(None);
+        monitor::status(None, None);
         detail::inline::retire(key.window);
         return access(key, |pane| {
             *pane.state.borrow_mut() = Ok(None);
@@ -286,7 +286,7 @@ async fn refresh(
         {
             i.refreshing = None;
             i.picker = None;
-            i.association = None;
+            i.invalidate_related_lists();
             detail::inline::retire(key.window);
             api.invalidate_reviews();
             return Ok((pane.scope, Some(i.list.query.clone())));
@@ -295,7 +295,7 @@ async fn refresh(
         Ok((pane.scope, None))
     })?;
     if same.is_none() {
-        monitor::display(None);
+        monitor::status(None, None);
         detail::inline::retire(key.window);
     }
     let result = async {

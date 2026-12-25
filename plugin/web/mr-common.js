@@ -74,6 +74,35 @@ function listenForReplies(onEvent) {
   });
 }
 
+// The host can report a tab becoming visible just before its frame gains
+// focus. Coalesce both signals and never start a periodic network check.
+function onReviewReturn(ready, check) {
+  let last = Date.now(), timer, running = false;
+  function fresh() {
+    clearTimeout(timer);
+    last = Date.now();
+  }
+  function revisit() {
+    clearTimeout(timer);
+    if (document.hidden || running || Date.now() - last < 15_000) return;
+    timer = setTimeout(async () => {
+      if (document.hidden || !ready()) return;
+      running = true;
+      try {
+        await check();
+      } catch (error) {
+        console.warn("Codeup return check", error.message);
+      } finally {
+        running = false;
+        fresh();
+      }
+    }, 350);
+  }
+  window.addEventListener("focus", revisit);
+  document.addEventListener("visibilitychange", revisit);
+  return { revisit, fresh };
+}
+
 function showCopied() {
   const tip = $("copy-status");
   tip.textContent = t("copied");

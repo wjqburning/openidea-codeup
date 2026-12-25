@@ -66,6 +66,7 @@ listenForReplies(message => {
     clearTimeout(focusTimer);
     if (focusedCheckout) focusTimer = setTimeout(followEditor, 150);
   }
+  if (message.event === "revisit" && message.window.every((n, i) => n === inboxWindow[i])) inboxReturn.revisit();
   if (message.event === "contextChanged") scheduleRefresh(600, true);
   if (message.event === "command") {
     commands.push(message);
@@ -165,7 +166,6 @@ async function act(action, key, afterSwitch) {
       return;
     }
     if (data.locale) setLocale(data.locale);
-    if (data.associate != null) canAssociate = data.associate;
     if (data.connected != null) connected = data.connected;
     const wasAutomatic = automatic;
     if (data.automatic != null) automatic = data.automatic;
@@ -186,7 +186,8 @@ async function act(action, key, afterSwitch) {
     if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume) commands.unshift(afterSwitch);
     $("error").textContent = "";
     render(data.review);
-    if (action === "load" || action === "context" || action === "repository" || action === "tick" || refresh || login || action === "scope" && key === "pending") {
+    if (["load", "context", "repository", "tick", "revisit"].includes(action) || refresh || login || action === "scope" && key === "pending") {
+      inboxReturn.fresh();
       if (!resume) {
         clearAssociation();
         previousReviews = null;
@@ -234,6 +235,11 @@ function deferListUpdate() {
   return document.hidden || document.body.hasAttribute("aria-busy") || !quickFind.hidden ||
     document.querySelector(".field-popup:not([hidden])") !== null;
 }
+const inboxReturn = onReviewReturn(
+  () => ready && connected && resume && refreshTicket == null && !deferListUpdate(),
+  () => act("revisit")
+);
+
 function scheduleRefresh(delay, context = false) {
   clearTimeout(context ? contextTimer : refreshTimer);
   const timer = setTimeout(() => {
@@ -248,7 +254,7 @@ function scheduleRefresh(delay, context = false) {
   if (context) contextTimer = timer;
   else refreshTimer = timer;
 }
-let canAssociate = false, associatedRow, associationTimer, associationGeneration = 0;
+let associatedRow, associationTimer, associationGeneration = 0;
 
 function markBranch(row) {
   associatedRow = row;
@@ -267,20 +273,18 @@ function scheduleCheck() {
   if (!connected || !resume) return;
   clearTimeout(checkTimer);
   const generation = ++checkGeneration;
-  if (canAssociate) {
-    clearTimeout(associationTimer);
-    const token = ++associationGeneration;
-    associationTimer = setTimeout(async () => {
-      try {
-        const row = await send("association");
-        if (token === associationGeneration) markBranch(row);
-      } catch (error) {
-        if (token !== associationGeneration) return;
-        markBranch(null);
-        console.warn("Codeup branch association", error.message);
-      }
-    }, 300);
-  }
+  clearTimeout(associationTimer);
+  const token = ++associationGeneration;
+  associationTimer = setTimeout(async () => {
+    try {
+      const row = await send("association");
+      if (token === associationGeneration) markBranch(row);
+    } catch (error) {
+      if (token !== associationGeneration) return;
+      markBranch(null);
+      console.warn("Codeup branch association", error.message);
+    }
+  }, 300);
   checkTimer = setTimeout(async () => {
     try {
       const data = await send("check", previousReviews);
@@ -317,6 +321,7 @@ async function revalidate(ticket) {
     } else {
       refreshTicket = undefined;
       if (data?.review) {
+        inboxReturn.fresh();
         render(data.review);
         scheduleCheck();
       }
@@ -569,13 +574,12 @@ function render(data) {
 }
 
 function followEditor() {
-  if (!follow || !focusedCheckout || checkout === focusedCheckout ||
-      !repositories.some(r => r.id === focusedCheckout)) return;
+  if (!follow || !focusedCheckout || checkout === focusedCheckout) return;
   if (deferListUpdate()) {
     focusTimer = setTimeout(followEditor, 500);
     return;
   }
-  void act("repository", focusedCheckout);
+  if (repositories.some(r => r.id === focusedCheckout)) void act("repository", focusedCheckout);
 }
 
 function renderRepository() {

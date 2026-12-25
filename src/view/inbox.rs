@@ -135,6 +135,22 @@ thread_local! {
     static PANES: RefCell<HashMap<PaneId, InboxPane>> = RefCell::new(HashMap::new());
 }
 impl Inbox {
+    // A refresh covers one query, not its siblings. Keep their filters for
+    // navigation, but don't serve old results or derive a branch from them.
+    fn invalidate_related_lists(&mut self) {
+        for saved in &mut self.saved {
+            saved.needs_refresh = true;
+        }
+        self.warm = Default::default();
+        self.association = None;
+    }
+
+    pub(super) fn revisit(&self) {
+        if self.active {
+            notify(json!({"event":"revisit","window":self.window}));
+        }
+    }
+
     fn schedule_revalidation(&mut self) {
         if self.refreshing.is_none() && self.created_to_open.is_none() && self.error.is_none() {
             self.refreshing = self.list.revalidation();
@@ -160,6 +176,7 @@ impl Inbox {
             }
             Ok(true) => self.list = self.refreshing.take().ok_or("Missing refresh")?,
         }
+        self.invalidate_related_lists();
         self.error = None;
         Ok(json!({"review":self.render()}))
     }
@@ -203,43 +220,62 @@ impl Inbox {
 pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
     let (action, key) = match id {
         "open" => return host::reveal_view(VIEW),
-        "current-branch" | "current-files" | "current-unresolved" => ("button", json!(id)),
-        "new-mr" => match ctx.git_action_context() {
-            Some(selection) => {
-                let project = ctx.project().ok_or(Error::Stale)?;
-                let [root] = selection.repositories.as_slice() else {
-                    return Err(Error::Failed(
-                        tr("Select a single repository.", "请选择一个代码库。").into(),
-                    ));
-                };
-                let workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
-                let route = workspace.entries.iter().find(|r| &r.root == root);
-                if route.is_none()
-                    && (!workspace.entries.is_empty()
-                        || project
-                            .vcs_repository_at(".")?
-                            .is_none_or(|r| &r.root != root))
-                {
-                    return Err(Error::Stale);
-                }
-                let (action, key) = match selection.branch {
-                    Some(branch) => (
-                        "fromBranch",
-                        json!({"name":branch.name,"remote":branch.remote}),
-                    ),
-                    None => ("button", json!(id)),
-                };
-                return send_to(action, key, route.map(|entry| entry.id.as_str()));
-            }
-            None => ("button", json!(id)),
-        },
+        "new-mr" | "current-branch" | "current-files" | "current-unresolved" => {
+            ("button", json!(id))
+        }
         name if SCOPES.iter().any(|(key, _)| *key == name) => ("scope", json!(id)),
         _ => return Err(Error::NotFound(id.into())),
     };
-    send(action, key)
-}
-fn send(action: &str, key: serde_json::Value) -> Result<(), Error> {
-    send_to(action, key, None)
+    let Some(selection) = ctx.git_action_context() else {
+        return send_to(action, key, None);
+    };
+    let project = ctx.project().ok_or(Error::Stale)?;
+    let workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
+    let [root] = selection.repositories.as_slice() else {
+        // The top-level Git popup supplies all roots, even with a repository submenu open.
+        if selection.branch.is_some() || selection.repositories.is_empty() {
+            return Err(Error::Stale);
+        }
+        let items: Vec<_> = workspace
+            .entries
+            .iter()
+            .filter(|entry| selection.repositories.contains(&entry.root))
+            .map(|entry| openidea_plugin::PickItem {
+                key: entry.id.clone(),
+                label: entry.caption(),
+                description: Some(entry.root.clone()),
+            })
+            .collect();
+        let checkout = match items.as_slice() {
+            [] => return Err(Error::Stale),
+            [item] => Some(item.key.clone()),
+            _ => host::pick(
+                tr("Select a Codeup repository", "选择 Codeup 代码库"),
+                &items,
+            )?,
+        };
+        return match checkout {
+            Some(id) => send_to(action, key, Some(&id)),
+            None => Ok(()),
+        };
+    };
+    let route = workspace.entries.iter().find(|r| &r.root == root);
+    if route.is_none()
+        && (!workspace.entries.is_empty()
+            || project
+                .vcs_repository_at(".")?
+                .is_none_or(|r| &r.root != root))
+    {
+        return Err(Error::Stale);
+    }
+    let (action, key) = match (id, selection.branch) {
+        ("new-mr", Some(branch)) => (
+            "fromBranch",
+            json!({"name":branch.name,"remote":branch.remote}),
+        ),
+        _ => (action, key),
+    };
+    send_to(action, key, route.map(|entry| entry.id.as_str()))
 }
 fn send_to(action: &str, key: serde_json::Value, checkout: Option<&str>) -> Result<(), Error> {
     // OpenIDEA queues messages for a cold view in the invoking window.
@@ -601,6 +637,7 @@ pub(super) fn notify(event: serde_json::Value) {
 enum Action {
     Load,
     Tick,
+    Revisit,
     Repository(String),
     Context,
     Arm,
@@ -824,8 +861,12 @@ impl InboxPane {
             | Action::Release => {
                 unreachable!()
             }
-            Action::Tick => {
-                if monitor::automatic()
+            Action::Tick | Action::Revisit => {
+                let revisit = matches!(command, Action::Revisit) && !cfg!(feature = "preview");
+                if revisit {
+                    detail::revisit(&self.state);
+                }
+                if (revisit || monitor::automatic())
                     && let Ok(Some(i)) = &mut *self.state.borrow_mut()
                     && i.refreshing.is_none()
                     && i.created_to_open.is_none()
@@ -916,7 +957,7 @@ impl InboxPane {
             .iter()
             .map(|r| json!({"id":r.id,"label":r.label(),"directory":r.directory(),"path":r.path}))
             .collect();
-        json!({"review":snapshot(&self.state),"repositories":repositories,"checkout":self.workspace.selected,"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic(),"associate":!cfg!(feature="preview")})
+        json!({"review":snapshot(&self.state),"repositories":repositories,"checkout":self.workspace.selected,"locale":host::locale(),"scopes":scopes,"connected":!cfg!(feature="preview"),"automatic":monitor::automatic()})
     }
 }
 
@@ -1049,7 +1090,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         let switching = matches!(command, Action::Repository(_));
         let refresh = switching
             || matches!(command, Action::Load | Action::Context)
-            || (cold && matches!(command, Action::Tick))
+            || (cold && matches!(command, Action::Tick | Action::Revisit))
             || matches!(&command,Action::Button(s) if s=="refresh");
         let login =
             matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
@@ -1090,7 +1131,7 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
                                 owner.cancel(&[Lane::Background(ticket)]);
                             }
                         }
-                        monitor::display(None);
+                        monitor::status(None, None);
                     }
                     changed = pane.switch(workspace);
                     pane.workspace.project(ctx)

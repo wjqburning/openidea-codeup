@@ -201,6 +201,26 @@ fn detail_reload_updates_only_the_renamed_tab() {
         assert!(reply["data"]["revision"].is_number(), "{reply}");
     };
     load(4);
+    let probe = |id: u32| {
+        let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+        let revision = &reply["data"]["revision"];
+        let before = host.requests().len();
+        let text = json!({"action":"probe","revision":revision,"id":id}).to_string();
+        Codeup
+            .handle(
+                tab,
+                ViewEvent::Other {
+                    kind: "tab-message".into(),
+                    data: json!({"key":key,"text":text}).to_string(),
+                },
+                &host.invocation(),
+            )
+            .unwrap();
+        finish_reads(&host);
+        assert_eq!(host.requests().len(), before + 1);
+        let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
+        reply["data"].as_bool().unwrap()
+    };
     let initial = host.web_tab_updates();
     assert_eq!(initial.len(), 1);
     assert_eq!(initial[0].2.badge, Some(TabBadge::Warning));
@@ -220,7 +240,10 @@ fn detail_reload_updates_only_the_renamed_tab() {
             body: serde_json::to_vec(&obj).unwrap(),
         })
     });
+    assert!(probe(7));
+    assert_eq!(host.web_tab_updates().len(), initial.len());
     load(5);
+    assert!(!probe(8));
     load(6);
     let updates = &host.web_tab_updates()[initial.len()..];
     assert_eq!(updates.len(), 1);
@@ -471,6 +494,12 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
     event(ViewEvent::from_tab_visibility(&second, true));
     event(ViewEvent::from_tab_visibility(&first, false));
     assert_eq!(selection(), "mr:7:42");
+    let messages = host.tab_messages().len();
+    inbox(json!({"id":30,"action":"revisit"}));
+    let posted = host.tab_messages();
+    assert_eq!(posted.len(), messages + 1);
+    assert_eq!(posted[messages].1, second);
+    assert_eq!(posted[messages].2, r#"{"event":"revisit"}"#);
     event(ViewEvent::from_tab_visibility(&first, true));
     event(ViewEvent::from_tab_visibility(&second, true));
     assert_eq!(selection(), "mr:7:42");
@@ -913,6 +942,31 @@ fn check_scope_pages(preload: bool) {
 }
 
 #[test]
+fn refreshing_a_scope_rechecks_saved_queries_without_losing_their_filters() {
+    for manual in [true, false] {
+        let host = web_inbox_host();
+        let cmd = |message| inbox_command(&host, message);
+        cmd(json!({"id":1, "action":"load"}));
+        let filtered = cmd(json!({"id":2, "action":"search","key":"fix"}));
+        let all = cmd(json!({"id":3, "action":"scope","key":"all"}));
+        if manual {
+            cmd(json!({"id":4,"action":"button","key":"refresh"}));
+        } else {
+            let revisit = cmd(json!({"id":4,"action":"revisit"}));
+            let ticket = &revisit["review"]["refreshTicket"];
+            assert!(ticket.is_number());
+            let updated = cmd(json!({"id":5,"action":"revalidate","key":ticket}));
+            assert_eq!(updated["review"]["listId"], all["review"]["listId"]);
+        }
+        let before = host.requests().len();
+        let back = cmd(json!({"id":6,"action":"scope","key":"mine"}));
+        assert_ne!(back["review"]["listId"], filtered["review"]["listId"]);
+        assert_eq!(host.requests().len(), before + 1);
+        assert!(host.requests().last().unwrap().url.contains("search=fix"));
+    }
+}
+
+#[test]
 fn status_tabs_share_fresh_totals_and_cache_each_page_until_refresh_or_search() {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);
@@ -1197,10 +1251,8 @@ fn a_queued_read_expires_without_issuing_a_request_or_leaking_a_retry() {
         .into_keys()
         .find(|id| !id.ends_with(":deadline"))
         .unwrap();
-    Codeup.handle_events(
-        &[openidea_plugin::Event::Timer(format!("{timer}:deadline"))],
-        &host.invocation(),
-    );
+    crate::reads::expire_queued_read(6);
+    Codeup.handle_events(&[host.fire_timer(&timer).unwrap()], &host.invocation());
     assert!(!host.timers().contains_key(&timer));
     let reply: Value = serde_json::from_str(&host.tab_messages().last().unwrap().2).unwrap();
     assert_eq!(reply["id"], 6);
@@ -1241,10 +1293,10 @@ fn only_four_reads_run_at_a_time_and_waiting_work_resumes() {
     send(6, "fileTree");
     assert_eq!(host.requests().len(), before + 4);
     let timers = host.timers();
-    assert_eq!(timers.len(), 3);
+    assert_eq!(timers.len(), 2);
     assert_eq!(
         timers.keys().filter(|id| id.ends_with(":deadline")).count(),
-        2
+        1
     );
     let (timer, delay) = timers
         .into_iter()

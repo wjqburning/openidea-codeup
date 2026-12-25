@@ -346,3 +346,244 @@ fn branch_lookup_excludes_forks_and_keeps_paging_until_the_end() {
     assert_eq!(rest["review"]["rows"].as_array().unwrap().len(), 2);
     assert!(host.web_tabs().is_empty());
 }
+
+#[test]
+fn git_popup_routes_both_branch_lookup_and_pending_to_the_captured_root() {
+    let host = workspace();
+    let data = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let server = &data["repositories"][1]["id"];
+    assert_ne!(server, &data["checkout"]);
+    let host = host.with_git_action_context(openidea_plugin::GitActionContext {
+        repositories: vec!["/demo/server".into()],
+        branch: None,
+    });
+    for (command, action) in [
+        ("current-branch", "button"),
+        ("pending", "scope"),
+        ("new-mr", "button"),
+    ] {
+        Codeup
+            .run_command(command, &host.invocation(), None)
+            .unwrap();
+        let event: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(
+            event,
+            json!({"event":"command","action":action,"key":command,"checkout":server})
+        );
+    }
+    let host = host.with_git_action_context(openidea_plugin::GitActionContext {
+        repositories: vec![
+            "/demo/server".into(),
+            "/demo/client".into(),
+            "/demo/vendor".into(),
+        ],
+        branch: None,
+    });
+    let before = host.view_messages().len();
+    host.answer_next_prompt(None);
+    Codeup
+        .run_command("current-branch", &host.invocation(), None)
+        .unwrap();
+    assert_eq!(host.view_messages().len(), before);
+    host.answer_next_prompt(Some(&["invalid-checkout"]));
+    assert!(
+        Codeup
+            .run_command("current-branch", &host.invocation(), None)
+            .is_err()
+    );
+    assert_eq!(host.view_messages().len(), before);
+    host.answer_next_prompt(Some(&[server.as_str().unwrap()]));
+    Codeup
+        .run_command("pending", &host.invocation(), None)
+        .unwrap();
+    let event: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(
+        event,
+        json!({"event":"command","action":"scope","key":"pending","checkout":server})
+    );
+    let host = host.with_git_action_context(openidea_plugin::GitActionContext {
+        repositories: vec!["/demo/server".into(), "/demo/vendor".into()],
+        branch: None,
+    });
+    Codeup
+        .run_command("current-branch", &host.invocation(), None)
+        .unwrap();
+    let event: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(
+        event,
+        json!({"event":"command","action":"button","key":"current-branch","checkout":server})
+    );
+}
+
+#[test]
+fn review_writes_invalidate_pending_branch_matches_and_badges() {
+    let host = workspace();
+    let initial = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let client = &initial["checkout"];
+    let association = json!({"id":2,"action":"association","checkout":client});
+    let check = json!({"id":3,"action":"check","key":null,"checkout":client});
+    let before = host.requests().len();
+    begin_inbox(&host, association.clone());
+    begin_inbox(&host, check.clone());
+    let late = host.finish_fetches();
+    assert_eq!(host.requests().len(), before + 2);
+    let api = Api::connect(None, "7").unwrap();
+    api.invalidate_reviews();
+    Codeup.handle_events(&late, &host.invocation());
+    assert!(!host.status_items()["reviews"].text.contains("!41"));
+    assert!(!host.view_badges().contains_key("codeup"));
+    let before = host.requests().len();
+    assert_eq!(inbox_command(&host, association.clone()), "mr:7:41");
+    assert!(host.requests().len() > before);
+    assert!(inbox_command(&host, check)["snapshot"].is_object());
+    api.invalidate_reviews();
+    let before = host.requests().len();
+    assert_eq!(inbox_command(&host, association), "mr:7:41");
+    assert!(host.requests().len() > before);
+}
+
+#[test]
+fn queued_reads_share_wakeups_and_finish_in_their_own_window() {
+    use crate::reads::{Lane, Owner};
+    use crate::view::inbox::PaneId;
+    let host = web_inbox_host();
+    let api = Api::connect(None, "7").unwrap();
+    let before = host.requests().len();
+    let owners = [1, 2].map(|i| Owner::Inbox(PaneId::new(&host.invocation(), [i; 4]).unwrap()));
+    for id in 0..24 {
+        let api = api.clone();
+        owners[(id % 2) as usize].start(Lane::Background(id), id, |io| async move {
+            api.read_list(
+                &io,
+                &crate::model::ListQuery::opened(crate::model::Filter::All),
+                1,
+            )
+            .await?;
+            Ok(json!(id))
+        });
+    }
+    let timers = host.timers().len();
+    let started = host.requests().len() - before;
+    for _ in 0..24 {
+        finish_reads(&host);
+        let pending = host.timers();
+        if pending.is_empty() {
+            break;
+        }
+        for (id, ms) in pending {
+            if ms == 250
+                && let Some(event) = host.fire_timer(&id)
+            {
+                Codeup.handle_events(&[event], &host.invocation());
+            }
+        }
+    }
+    for owner in owners {
+        owner.cancel(&[]);
+    }
+    assert_eq!(started, 4);
+    assert!(
+        timers <= 6,
+        "four active requests and two window queues used {timers} timers"
+    );
+    assert_eq!(host.requests().len() - before, 24);
+    let mut seen = std::collections::HashSet::new();
+    for (_, text) in host.view_messages() {
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["id"], reply["data"], "{reply}");
+        let id = reply["id"].as_u64().unwrap();
+        assert!(seen.insert(id));
+        let window = [1 + id % 2; 4];
+        assert_eq!(reply["window"], json!(window));
+    }
+    assert_eq!(seen.len(), 24);
+    assert!(host.timers().is_empty());
+}
+
+#[test]
+fn closing_one_of_three_loading_details_preserves_the_other_waiters() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    for row in ["mr:7:41", "mr:7:42"] {
+        inbox_command(&host, json!({"id":3,"action":"select","key":row}));
+    }
+    inbox_command(
+        &host,
+        json!({"id":4,"action":"button","key":"openidea.choice.off.merged"}),
+    );
+    inbox_command(&host, json!({"id":5,"action":"select","key":"mr:7:39"}));
+    let tabs: Vec<_> = host.web_tabs().into_keys().collect();
+    assert_eq!(tabs.len(), 3);
+    for (tab, key) in &tabs {
+        editor_message(
+            &host,
+            tab,
+            key,
+            json!({"id":6,"action":"load","revision":0,"visible":true}),
+        );
+    }
+    let before = host.tab_messages().len();
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let data = if path.ends_with("/comments/list") {
+            json!([])
+        } else {
+            sample::response(path, None).unwrap()
+        };
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&data).unwrap(),
+        })
+    });
+    for (tab, key) in &tabs {
+        for (id, action) in ["fileTree", "drafts", "commits", "attachedLabels"]
+            .into_iter()
+            .enumerate()
+        {
+            let msg = json!({"id":id+7,"action":action,"revision":1});
+            Codeup
+                .handle(
+                    tab,
+                    ViewEvent::from_tab_message(key, msg.to_string()),
+                    &host.invocation(),
+                )
+                .unwrap();
+        }
+    }
+    let peak = host.timers().len();
+    let (tab, closed) = &tabs[0];
+    Codeup
+        .handle(tab, ViewEvent::from_tab_closed(closed), &host.invocation())
+        .unwrap();
+    for _ in 0..16 {
+        finish_reads(&host);
+        let Some(timer) = host.timers().into_keys().find(|id| id.starts_with("wait-")) else {
+            break;
+        };
+        Codeup.handle_events(&[host.fire_timer(&timer).unwrap()], &host.invocation());
+    }
+    let remaining = host.timers();
+    for (tab, key) in &tabs[1..] {
+        Codeup
+            .handle(tab, ViewEvent::from_tab_closed(key), &host.invocation())
+            .unwrap();
+    }
+    assert!(peak <= 5, "{peak}");
+    assert!(remaining.is_empty(), "{remaining:?}");
+    let messages = host.tab_messages();
+    for (_, key, msg) in &messages[before..] {
+        assert_ne!(key, closed);
+        assert!(
+            serde_json::from_str::<Value>(msg)
+                .unwrap()
+                .get("error")
+                .is_none(),
+            "{msg}"
+        );
+    }
+    assert_eq!(messages.len() - before, 8);
+}

@@ -40,6 +40,7 @@ pub(crate) enum Lane {
     Labels,
     Compare,
     Detail,
+    Probe,
     Tree,
     Discussion,
     Drafts,
@@ -60,12 +61,25 @@ struct Timing {
     waiting: Option<Instant>,
     requests: Rc<Cell<u32>>,
     in_flight: Rc<Cell<usize>>,
+    waiting_for_slot: Rc<Cell<bool>>,
+}
+
+// The host routes timer events to the scheduling window. Share a wakeup
+// there, keeping tab-only requests isolated when no window nonce is known.
+struct Retry(String);
+
+impl Drop for Retry {
+    fn drop(&mut self) {
+        host::cancel_schedule(&self.0);
+    }
 }
 
 struct Job {
     timing: Timing,
     deadline: std::time::Instant,
     armed: bool,
+    window: Option<[u32; 4]>,
+    retry: Option<Rc<Retry>>,
     owner: Owner,
     lane: Lane,
     id: u32,
@@ -151,7 +165,7 @@ impl Owner {
                 .collect::<Vec<_>>()
         });
         for (timer, job) in old {
-            cancel_timers(&timer);
+            cancel_deadline(&timer);
             if notify {
                 let result = match job.lane {
                     Lane::WarmPage | Lane::WarmDetail | Lane::Background(_) => Ok(Value::Null),
@@ -165,6 +179,22 @@ impl Owner {
     where
         F: Future<Output = ResultOf<Value>> + 'static,
     {
+        let window = match self {
+            Self::Inbox(key) => Some(key.window),
+            Self::Clone(window) => Some(*window),
+            Self::Tab(..) => None,
+        };
+        self.start_in(window, lane, id, run)
+    }
+    pub(crate) fn start_in<F>(
+        &self,
+        window: Option<[u32; 4]>,
+        lane: Lane,
+        id: u32,
+        run: impl FnOnce(Read) -> F,
+    ) where
+        F: Future<Output = ResultOf<Value>> + 'static,
+    {
         self.cancel(std::slice::from_ref(&lane));
         let timer = match getrandom::u64() {
             Ok(n) => format!("read-{n:016x}"),
@@ -175,11 +205,14 @@ impl Owner {
             timer: timer.clone(),
             serial: timing.requests.clone(),
             in_flight: timing.in_flight.clone(),
+            waiting_for_slot: timing.waiting_for_slot.clone(),
         }));
         let job = Job {
             timing,
             deadline: std::time::Instant::now() + READ_LIMIT,
             armed: false,
+            window,
+            retry: None,
             owner: self.clone(),
             lane,
             id,
@@ -189,9 +222,47 @@ impl Owner {
     }
 }
 
-fn cancel_timers(timer: &str) {
-    host::cancel_schedule(timer);
+fn cancel_deadline(timer: &str) {
     host::cancel_schedule(&format!("{timer}:deadline"));
+}
+
+impl Job {
+    fn arm(&mut self, timer: &str) -> Result<(), openidea_plugin::Error> {
+        // Only jobs holding one of the four HTTP slots need their own alarm.
+        // Queued jobs check the same absolute deadline on every retry.
+        if self.timing.in_flight.get() > 0 {
+            self.timing.waiting = Some(Instant::now());
+            if !self.armed {
+                let ms = self
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u32;
+                host::schedule(&format!("{timer}:deadline"), ms.max(250))?;
+                self.armed = true;
+            }
+        } else if self.armed {
+            cancel_deadline(timer);
+            self.armed = false;
+        }
+        if !self.timing.waiting_for_slot.get() {
+            self.retry = None;
+        } else if self.retry.is_none() {
+            self.retry = JOBS.with_borrow(|jobs| {
+                jobs.values()
+                    .filter(|j| match self.window {
+                        Some(window) => j.window == Some(window),
+                        None => j.owner == self.owner,
+                    })
+                    .find_map(|j| j.retry.clone())
+            });
+            if self.retry.is_none() {
+                let id = format!("wait-{timer}");
+                host::schedule(&id, 250)?;
+                self.retry = Some(Rc::new(Retry(id)));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn advance(timer: String, mut job: Job, cancelled: bool) {
@@ -204,26 +275,15 @@ fn advance(timer: String, mut job: Job, cancelled: bool) {
     } else if std::time::Instant::now() >= job.deadline {
         timeout()
     } else {
+        job.timing.waiting_for_slot.set(false);
         let status = poll(job.future.as_mut());
         job.timing.active += start.elapsed();
         match status {
             Poll::Pending => {
-                // Concurrent HTTP handles share one wall-clock wait. A job
-                // waiting only for a free slot has no in-flight handle.
-                if job.timing.in_flight.get() > 0 {
-                    job.timing.waiting = Some(Instant::now());
-                }
-                if !job.armed {
-                    let ms = job
-                        .deadline
-                        .saturating_duration_since(std::time::Instant::now())
-                        .as_millis() as u32;
-                    if let Err(e) = host::schedule(&format!("{timer}:deadline"), ms.max(250)) {
-                        cancel_timers(&timer);
-                        job.owner.reply(job.id, Err(e.to_string()));
-                        return;
-                    }
-                    job.armed = true;
+                if let Err(e) = job.arm(&timer) {
+                    cancel_deadline(&timer);
+                    job.owner.reply(job.id, Err(e.to_string()));
+                    return;
                 }
                 JOBS.with_borrow_mut(|jobs| jobs.insert(timer, job));
                 return;
@@ -231,7 +291,7 @@ fn advance(timer: String, mut job: Job, cancelled: bool) {
             Poll::Ready(result) => result,
         }
     };
-    cancel_timers(&timer);
+    cancel_deadline(&timer);
     if let Err(e) = job.owner.deliver(job.id, result, Some(&job.timing)) {
         host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
     }
@@ -245,11 +305,39 @@ fn timeout() -> ResultOf<Value> {
     .into())
 }
 
+#[cfg(test)]
+pub(crate) fn expire_queued_read(id: u32) {
+    JOBS.with_borrow_mut(|jobs| {
+        let job = jobs
+            .values_mut()
+            .find(|j| j.id == id && j.retry.is_some())
+            .unwrap();
+        job.deadline = Instant::now();
+    });
+}
+
 pub(crate) fn wake(id: &str, cancelled: bool) {
+    if id.starts_with("wait-") {
+        let mut queued = JOBS.with_borrow_mut(|jobs| {
+            let mut queued = Vec::new();
+            for (timer, job) in jobs {
+                if job.retry.as_ref().is_some_and(|r| r.0 == id) {
+                    job.retry = None;
+                    queued.push((job.deadline, timer.clone()));
+                }
+            }
+            queued
+        });
+        queued.sort_unstable();
+        for (_, timer) in queued {
+            wake(&timer, false);
+        }
+        return;
+    }
     let timer = id.split(':').next().unwrap_or(id);
     if let Some((timer, job)) = JOBS.with_borrow_mut(|jobs| jobs.remove_entry(timer)) {
         if id.ends_with(":deadline") {
-            cancel_timers(&timer);
+            cancel_deadline(&timer);
             job.owner.reply(job.id, timeout());
         } else {
             advance(timer, job, cancelled);
@@ -263,6 +351,7 @@ pub(crate) enum Read {
         timer: String,
         serial: Rc<Cell<u32>>,
         in_flight: Rc<Cell<usize>>,
+        waiting_for_slot: Rc<Cell<bool>>,
     },
 }
 
@@ -281,6 +370,7 @@ impl Read {
             timer,
             serial: Default::default(),
             in_flight: Default::default(),
+            waiting_for_slot: Default::default(),
         }
     }
     pub(crate) fn task(&self, title: &str) -> ResultOf<Option<host::Task>> {
@@ -309,6 +399,7 @@ impl Read {
             timer,
             serial,
             in_flight,
+            waiting_for_slot,
         } = self
         else {
             return Err("Missing completion timer".into());
@@ -325,10 +416,8 @@ impl Read {
                     format!("{timer}:{}", serial.get()),
                 )))
             } else {
-                match host::schedule(timer, 250) {
-                    Ok(()) => Poll::Pending,
-                    Err(e) => Poll::Ready(Err(e.to_string())),
-                }
+                waiting_for_slot.set(true);
+                Poll::Pending
             }
         })
         .await

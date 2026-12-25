@@ -321,12 +321,7 @@ impl RequestList {
         };
         let mut detail = detail.clone();
         let previous = &mut self.rows[index];
-        if detail.state().is_none() {
-            detail.status = previous.state().map(str::to_owned);
-        }
-        if detail.labels.is_none() {
-            detail.labels = previous.labels.take();
-        }
+        detail.retain_missing_fields(previous);
         if !self.query.matches(&detail, uid) {
             self.rows.remove(index);
             self.invalidate_counts();
