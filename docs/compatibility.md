@@ -4,7 +4,7 @@
 Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
 
-## Development build
+## Development build (0.4.0 Beta, unreleased)
 
 The [IDE shortcuts](user-guide.md#ide-shortcuts-in-the-development-build) use the same API 1.26 SDK. The connected build adds optional IDE events and a host-derived URL handler grant. See [permissions](permissions.md#optional-capabilities). Network requests still use only the existing Yunxiao OpenAPI host. The preview retains storage-only access and omits the connected commands, event subscriptions and polling.
 

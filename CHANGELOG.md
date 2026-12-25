@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 Beta (unreleased)
 
+Requires OpenIDEA 0.1.63 or later with plugin API 1.26. The connected build adds optional IDE events and Codeup link handling. Existing OpenAPI network access is unchanged.
+
+- Review a selected revision in a separate detached Git worktree. Verify the revision and working tree before reopening an existing checkout.
+- See the current branch’s matching MR and unresolved discussions in the status bar. Show discussion markers on matching local source files.
+- Check for duplicate open requests during creation. Keep the default target available if the current branch lookup fails.
+- Choose which private drafts to publish with a review. Track read status, reuse recent searches and preload likely next pages or details.
+- Route Git popup actions to the selected checkout and follow editor changes during initial load.
+- Show the same member information in author, reviewer and subscriber pickers. Mark your account and distinguish matching names by email or account when available.
+- Recheck the inbox and visible MR details on return. Invalidate saved list results across scopes while keeping their filters.
+- Share queue wakeups across concurrent detail reads and discard obsolete branch and pending review results after writes.
 - Open current-repository MR links and search loaded titles or request numbers in Search Everywhere. Open a request beside the editor and restore detail tabs on restart.
 - Add Git branch, commit and file actions, local revision comparison, permission shortcuts and actionable creation notifications.
 - Show pending reviews in the stripe and status bar. Add optional Git and settings events, five-minute refresh and review reminders.
