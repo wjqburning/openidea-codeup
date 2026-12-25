@@ -56,6 +56,22 @@ fn reads_use_the_project_account_and_never_mutate_reviews() {
 }
 
 #[test]
+fn repository_listing_does_not_echo_raw_urls() {
+    let h = MockHost::install().with_capabilities(&["project.read", "vcs.read"]);
+    h.set_project_root(Some("/demo"));
+    h.set_setting(
+        "repository",
+        r#""https://user:test-only@codeup.aliyun.com/org/repo""#,
+    );
+    let error = call(&h, "list_repositories", json!({})).unwrap_err();
+    assert!(!error.to_string().contains("test-only"));
+    h.set_setting("repository", r#""org/repo""#);
+    let rows = call(&h, "list_repositories", json!({})).unwrap();
+    assert_eq!(rows["repositories"][0]["repository"], "org/repo");
+    assert!(h.requests().is_empty());
+}
+
+#[test]
 fn arguments_cannot_redirect_the_connection_or_select_ambiguous_repositories() {
     let h = host();
     h.set_setting("repository", r#""""#);
@@ -183,14 +199,21 @@ fn published_replies_keep_parent_ids_across_pages_and_hide_deleted_or_draft_text
 #[test]
 fn missing_ci_is_not_success_and_errors_do_not_become_empty_results() {
     let h = host();
-    for status in [200, 403] {
+    for (status, payload) in [
+        (200, json!({})),
+        (
+            200,
+            json!({"itemCount":0,"status":"PASS","checkList":[],"commitStatuses":[]}),
+        ),
+        (403, json!({})),
+    ] {
         h.on_fetch(move |req| {
             let path = req
                 .url
                 .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
                 .unwrap();
             let (status, body) = if path.contains("/ciCheckList?") {
-                (status, json!({}))
+                (status, payload.clone())
             } else {
                 (200, crate::sample::response(path, None).unwrap())
             };
@@ -209,4 +232,15 @@ fn missing_ci_is_not_success_and_errors_do_not_become_empty_results() {
             assert!(checks.is_err());
         }
     }
+}
+
+#[test]
+fn agent_reads_preserve_cached_review_patches() {
+    let h = host();
+    let api = Api::connect(None, "7").unwrap();
+    let mr = api.request_reference("!41").unwrap().unwrap();
+    let patches = api.patches(&mr).unwrap();
+    api.remember_review(&mr, Some(&patches));
+    call(&h, "get_mr", json!({"number":41})).unwrap();
+    assert!(api.cached_review(&mr).unwrap().patches.is_some());
 }

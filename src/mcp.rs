@@ -62,15 +62,19 @@ impl McpProvider for Codeup {
             if checkout.is_some() {
                 return Err(invalid());
             }
-            let mut rows: Vec<_> = workspace
-                .entries
-                .iter()
-                .map(|r| json!({"checkout":r.id,"repository":r.path,"directory":r.directory()}))
-                .collect();
+            let mut rows = Vec::new();
+            for r in &workspace.entries {
+                crate::api::catalog::repository_url(&r.path).map_err(Error::Failed)?;
+                rows.push(json!({"checkout":r.id,"repository":r.path,"directory":r.directory()}));
+            }
             if rows.is_empty()
                 && let Some(Project::Connected { repo, .. }) =
                     workspace.project(ctx).map_err(Error::Failed)?
             {
+                // A free-form setting can contain a pasted URL with embedded credentials.
+                if !repo.parse::<u64>().is_ok_and(|id| id > 0) {
+                    crate::api::catalog::repository_url(&repo).map_err(Error::Failed)?;
+                }
                 rows.push(json!({"repository":repo}));
             }
             return Ok(json!({"repositories": rows}).to_string());
@@ -165,10 +169,7 @@ impl Query {
         }
         let number = number.ok_or("Missing MR number")?;
         let api = connect(project).await?;
-        let mr = api
-            .read_reference(io, &format!("!{number}"))
-            .await?
-            .ok_or("MR not found")?;
+        let mr = api.read_mr_number(io, number).await?;
         let mut data = json!({"repositoryId":api.repo,"number":number});
         match self {
             Self::GetMr { .. } => {
@@ -209,7 +210,11 @@ impl Query {
                     });
                 } else {
                     let ci = api.read_checks(io, &mr, &pair).await?;
-                    data["status"] = json!(ci.status);
+                    data["status"] = if ci.has_no_runs() {
+                        Value::Null
+                    } else {
+                        json!(ci.status)
+                    };
                     data["latest"] = json!(ci.latest);
                     let report = report::check_report(&mr, &pair, || Ok(ci));
                     let tasks = report["tasks"].as_array().ok_or("Missing check results")?;

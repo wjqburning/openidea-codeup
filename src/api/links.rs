@@ -58,37 +58,47 @@ impl Api {
         } else {
             return Ok(None);
         };
-        let mr: Mr = if by_id {
+        if by_id {
             if !valid_id(value) {
                 return Err(invalid_reference());
             }
-            self.read_get(io, &format!("changeRequests/{}", enc(value)))
-                .await?
-        } else {
-            let number = request_number(value).ok_or_else(invalid_reference)?;
-            if let Some(path) = expected_repo
-                && path != self.read_repository_path(io).await?
-            {
-                return Err(invalid_reference());
-            }
             let mr: Mr = self
-                .read_get(
-                    io,
-                    &format!("repositories/{}/changeRequests/{number}", self.repo),
-                )
+                .read_get(io, &format!("changeRequests/{}", enc(value)))
                 .await?;
-            if mr.local_id != number {
+            if mr.local_id == 0 || mr.target_project_id != self.repo {
                 return Err(invalid_reference());
             }
-            mr
-        };
-        if mr.local_id == 0 || mr.target_project_id != self.repo {
+            return Ok(Some(mr));
+        }
+        let number = request_number(value).ok_or_else(invalid_reference)?;
+        if let Some(path) = expected_repo
+            && path != self.read_repository_path(io).await?
+        {
             return Err(invalid_reference());
         }
-        if !by_id {
-            self.remember_review(&mr, None);
-        }
+        let mr = self.read_mr_number(io, number).await?;
+        self.remember_review(&mr, None);
         Ok(Some(mr))
+    }
+
+    pub(crate) async fn read_mr_number(
+        &self,
+        io: &crate::reads::Read,
+        number: u64,
+    ) -> ResultOf<Mr> {
+        if number == 0 {
+            return Err(invalid_reference());
+        }
+        let mr: Mr = self
+            .read_get(
+                io,
+                &format!("repositories/{}/changeRequests/{number}", self.repo),
+            )
+            .await?;
+        if mr.local_id != number || mr.target_project_id != self.repo {
+            return Err(invalid_reference());
+        }
+        Ok(mr)
     }
 
     // Projex lists relations per work item. Remember only IDs and recheck each

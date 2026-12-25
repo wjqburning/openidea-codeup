@@ -142,15 +142,7 @@ pub(crate) fn check_report(
     let mut running = false;
     match load() {
         Err(e) => return json!({"summary":out,"error":e,"tasks":tasks}),
-        Ok(ci)
-            if ci.item_count == Some(0)
-                && ci.check_runs.as_ref().is_none_or(|r| {
-                    r.tiled_check_runs.as_ref().is_none_or(Vec::is_empty)
-                        && r.grouped_check_runs.as_ref().is_none_or(Vec::is_empty)
-                })
-                && ci.check_list.as_ref().is_none_or(Vec::is_empty)
-                && ci.commit_statuses.as_ref().is_none_or(Vec::is_empty) =>
-        {
+        Ok(ci) if ci.has_no_runs() => {
             out.push_str(tr("No runs for this version", "当前版本暂无运行结果"));
         }
         Ok(ci) => {

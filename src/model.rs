@@ -366,6 +366,19 @@ pub struct Ci {
     pub check_stat_info: Option<CheckStats>,
     pub commit_statuses: Option<Vec<Check>>,
 }
+
+impl Ci {
+    pub(crate) fn has_no_runs(&self) -> bool {
+        self.item_count == Some(0)
+            && self.check_runs.as_ref().is_none_or(|r| {
+                r.tiled_check_runs.as_ref().is_none_or(Vec::is_empty)
+                    && r.grouped_check_runs.as_ref().is_none_or(Vec::is_empty)
+            })
+            && self.check_list.as_ref().is_none_or(Vec::is_empty)
+            && self.commit_statuses.as_ref().is_none_or(Vec::is_empty)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckRuns {

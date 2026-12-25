@@ -51,18 +51,23 @@ pub(crate) async fn organizations(io: &Read) -> ResultOf<Vec<Organization>> {
     Ok(rows)
 }
 
-fn entry(repo: Repository) -> ResultOf<Entry> {
-    let path = repo.path_with_namespace;
+pub(crate) fn repository_url(path: &str) -> ResultOf<String> {
     let https = format!("https://codeup.aliyun.com/{path}.git");
     // Reject URL escapes, shell-style delimiters and ambiguous path segments
     // before deriving both URLs from the same Codeup namespace.
-    if codeup_web_repo(&https) != Some(path.as_str())
+    if codeup_web_repo(&https) != Some(path)
         || !path
             .chars()
             .all(|c| c.is_alphanumeric() || "-._/".contains(c))
     {
         return Err(tr("Invalid Codeup repository path", "云效返回的代码库路径无效").into());
     }
+    Ok(https)
+}
+
+fn entry(repo: Repository) -> ResultOf<Entry> {
+    let path = repo.path_with_namespace;
+    let https = repository_url(&path)?;
     Ok(Entry {
         ssh: format!("git@codeup.aliyun.com:{path}.git"),
         https,
