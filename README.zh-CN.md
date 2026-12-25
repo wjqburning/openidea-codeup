@@ -3,8 +3,9 @@
 [English](README.md) · [界面截图](docs/screenshots/README.md) · [使用指南](docs/user-guide.md)
 
 > [!NOTE]
-> **[Codeup 0.3.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.3.0)** 需要 [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) 或支持插件 API 1.26 的更新版本。
+> **[Codeup 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0)** 需要 [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) 或支持插件 API 1.26 的更新版本。
 > 市场上架后可直接安装或更新，也可以按[安装说明](docs/installation.md#install-the-signed-beta)使用已签名的发布包。
+> 0.4.0 支持[多仓库切换](docs/user-guide.md#multiple-repositories)、勾选草稿随评审发布、在独立 Git 工作树中查看指定版本，并提供六个[只读 MCP 工具](docs/user-guide.md#read-codeup-from-an-ai-agent)供智能体查询当前项目的评审信息。
 > 新建和详情页均已[内嵌原生文件树和 Diff](https://github.com/l0ng-ai/openidea/pull/11842)。双击文件可打开独立的原生 Diff 查看讨论。
 
 在 OpenIDEA 里创建和评审阿里云云效 Codeup 合并请求（MR）。左侧保留列表和筛选条件，每个 MR 在独立标签页打开，可以切换版本、查看讨论和检查结果。

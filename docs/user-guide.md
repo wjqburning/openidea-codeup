@@ -65,7 +65,7 @@ arrive. Changing the repository, account, scope or filters clears those counts.
 Cancelling the count leaves the list usable. The overview loads labels and linked work items
 when the information sidebar is visible.
 
-## Clone a Codeup repository in the development build
+## Clone a Codeup repository
 
 Open **Get from Version Control** from Welcome or **File → New** and choose
 **Codeup**. Sign in if prompted. Select an organization and search by repository
@@ -82,7 +82,7 @@ and [ListRepositories](https://help.aliyun.com/zh/yunxiao/developer-reference/li
 to browse. OpenIDEA runs Git with your normal SSH key or HTTPS credentials.
 The plugin never embeds your Yunxiao token in the clone URL.
 
-## Multiple repositories in the development build
+## Multiple repositories
 
 Open a project with several Git roots mapped in OpenIDEA. Leave **Repository**
 empty. With two or more detected Codeup checkouts, use the repository menu
@@ -100,7 +100,7 @@ the checkout's current branch if it exists on Codeup. Check the source and
 target before submitting. For local conflict resolution, open that repository
 on its own so the IDE can target the correct working tree.
 
-## Read Codeup from an AI agent in the development build
+## Read Codeup from an AI agent
 
 Open a trusted local project and sign in to Codeup in the IDE. To share review
 data with an MCP client, enable the IDE server in **Settings → Agents → MCP**.
@@ -129,7 +129,7 @@ selection unchanged. MR numbers are local to that repository. For paginated
 results, pass `nextPage` as `page` until it is null (20 entries per page).
 The offline preview provides no MCP tools.
 
-## IDE shortcuts in the development build
+## IDE shortcuts
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
 - With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the configured Codeup path. Unmatched links follow normal IDE handling. With a numeric repository override, use the MR number or paste the link into the inbox.

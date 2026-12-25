@@ -1,12 +1,22 @@
 # Host compatibility and release status
 
-**0.3.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
+**0.4.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
 Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
 
-## Development build (0.4.0 Beta, unreleased)
+## Codeup 0.4.0 Beta
 
-The [IDE shortcuts](user-guide.md#ide-shortcuts-in-the-development-build) use the same API 1.26 SDK. The connected build adds optional IDE events and a host-derived URL handler grant. See [permissions](permissions.md#optional-capabilities). Network requests still use only the existing Yunxiao OpenAPI host. The preview retains storage-only access and omits the connected commands, event subscriptions and polling.
+The [IDE shortcuts](user-guide.md#ide-shortcuts) use the same API 1.26 SDK. The connected build adds optional IDE events and a host-derived URL handler grant. See [permissions](permissions.md#optional-capabilities). Network requests still use only the existing Yunxiao OpenAPI host. The preview retains storage-only access and omits the connected commands, event subscriptions and polling.
+
+### Signed package on OpenIDEA 0.1.63
+
+Two isolated macOS profiles installed the same signed package from a local catalog using the official desktop app. The fresh installation displayed all five marketplace screenshots and ran with only the five required grants. The live sandbox returned ten requests. The reviewer picker, native file comparison and new request form loaded successfully.
+
+The upgrade from signed 0.3.0 retained the previous optional permission choices. Both new options were off until explicitly enabled. The existing sign-in, closed filter and open review worked without reauthentication. The expired creation tab blocked submission and prompted a reopen. Opening New MR from the same inbox restored the saved title and both branches.
+
+These checks were read-only on Yunxiao. Automated tests covered credential renewal and rejected refresh tokens. The desktop checks did not force token expiry or change a remote MR.
+
+### Development checks
 
 On macOS, a linked development build in OpenIDEA Local restored an open MR
 after restart and reused its tab when selected again. Closing and reopening

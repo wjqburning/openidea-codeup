@@ -12,23 +12,23 @@ activation = ["on-command:*", "on-view:*"]
 
 [[screenshots]]
 path = "screenshots/native-review.png"
-alt = "Review a merge request in the editor"
+alt = "Compare a merge request in the native file tree and diff"
 
 [[screenshots]]
-path = "screenshots/inbox-wide.png"
-alt = "Filter merge requests"
+path = "screenshots/workspace.png"
+alt = "Switch Codeup repositories or follow the current file"
 
 [[screenshots]]
-path = "screenshots/branch-source.png"
-alt = "Choose the source branch"
+path = "screenshots/codeup-draft-review.png"
+alt = "Choose which private drafts to publish with a review"
 
 [[screenshots]]
-path = "screenshots/line-compose.png"
-alt = "Write a line comment"
+path = "screenshots/codeup-comparison-menu.png"
+alt = "Compare commits or review a revision in a separate Git worktree"
 
 [[screenshots]]
-path = "screenshots/mr-activity.png"
-alt = "Read the discussion"
+path = "screenshots/member-picker.png"
+alt = "Distinguish members with the same name when choosing reviewers"
 
 [capabilities]
 required = ["project.read", "vcs.read", "storage", "secrets", "net:openapi-rdc.aliyuncs.com"]

@@ -3,8 +3,9 @@
 [简体中文](README.zh-CN.md) · [Screenshots](docs/screenshots/README.md) · [User guide](docs/user-guide.md)
 
 > [!NOTE]
-> **[Codeup 0.3.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.3.0)** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26 support.
+> **[Codeup 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0)** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26 support.
 > [Install or upgrade](docs/installation.md#install-the-signed-beta) from the marketplace when listed, or use the signed release archive.
+> In 0.4.0, switch between [repositories](docs/user-guide.md#multiple-repositories), publish selected drafts with a review and open a revision in a separate Git worktree. Six [read-only MCP tools](docs/user-guide.md#read-codeup-from-an-ai-agent) let an agent inspect reviews in the current project.
 > Both MR tabs embed [native file review](https://github.com/l0ng-ai/openidea/pull/11842). Double-click a file to open [Diff discussions](https://github.com/l0ng-ai/openidea/pull/10618).
 
 Create and review Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA.

@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.4.0 Beta (unreleased)
+## 0.4.0 Beta
 
 Requires OpenIDEA 0.1.63 or later with plugin API 1.26. The connected build adds optional IDE events and Codeup link handling. Existing OpenAPI network access is unchanged.
 
+- Detect expired creation tabs after a plugin update. Reopen the same repository and creation entry point to recover a saved draft without overwriting it.
 - Review a selected revision in a separate detached Git worktree. Verify the revision and working tree before reopening an existing checkout.
 - See the current branch’s matching MR and unresolved discussions in the status bar. Show discussion markers on matching local source files.
 - Check for duplicate open requests during creation. Keep the default target available if the current branch lookup fails.
