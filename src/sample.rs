@@ -39,7 +39,7 @@ pub fn response(path: &str, body: Option<&str>) -> ResultOf<Value> {
         return Ok(json!({"id":"me","lastOrganization":"sample"}));
     }
     let (tail, q) = path.split_once('?').unwrap_or((path, ""));
-    if tail.ends_with("/repositories/7") {
+    if tail.ends_with("/repositories/7") || tail.ends_with("/repositories/sample%2Fcart") {
         return Ok(
             json!({"id":7,"defaultBranch":"main","webUrl":"https://codeup.aliyun.com/sample/cart"}),
         );

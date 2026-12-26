@@ -11,7 +11,7 @@ fn host() -> MockHost {
         "net:openapi-rdc.aliyuncs.com",
     ]);
     host.set_project_root(Some("/demo"));
-    host.set_setting("repository", r#""7""#);
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/cart.git")]);
     host
 }
 
@@ -26,7 +26,7 @@ fn reads_use_the_project_account_and_never_mutate_reviews() {
     let h = host();
     assert_eq!(
         call(&h, "list_repositories", json!({})).unwrap(),
-        json!({"repositories":[{"repository":"7"}]})
+        json!({"repositories":[{"repository":"sample/cart"}]})
     );
     let list = call(&h, "list_mrs", json!({"state":"all"})).unwrap();
     assert!(
@@ -59,13 +59,21 @@ fn reads_use_the_project_account_and_never_mutate_reviews() {
 fn repository_listing_does_not_echo_raw_urls() {
     let h = MockHost::install().with_capabilities(&["project.read", "vcs.read"]);
     h.set_project_root(Some("/demo"));
-    h.set_setting(
-        "repository",
-        r#""https://user:test-only@codeup.aliyun.com/org/repo""#,
+    h.set_vcs_remotes(&[(
+        "origin",
+        "https://user:test-only@codeup.aliyun.com/org/repo",
+    )]);
+    assert_eq!(
+        call(&h, "list_repositories", json!({})).unwrap(),
+        json!({"repositories":[]})
     );
+    h.set_vcs_remotes(&[(
+        "origin",
+        "https://codeup.aliyun.com/org/user:test-only@repo",
+    )]);
     let error = call(&h, "list_repositories", json!({})).unwrap_err();
     assert!(!error.to_string().contains("test-only"));
-    h.set_setting("repository", r#""org/repo""#);
+    h.set_vcs_remotes(&[("origin", "https://codeup.aliyun.com/org/repo")]);
     let rows = call(&h, "list_repositories", json!({})).unwrap();
     assert_eq!(rows["repositories"][0]["repository"], "org/repo");
     assert!(h.requests().is_empty());
@@ -74,7 +82,7 @@ fn repository_listing_does_not_echo_raw_urls() {
 #[test]
 fn arguments_cannot_redirect_the_connection_or_select_ambiguous_repositories() {
     let h = host();
-    h.set_setting("repository", r#""""#);
+    h.set_setting("repository", r#""unrelated/repo""#);
     h.set_vcs_repositories(
         ["cart", "orders"]
             .map(|name| RepositoryInfo {
@@ -237,7 +245,7 @@ fn missing_ci_is_not_success_and_errors_do_not_become_empty_results() {
 #[test]
 fn agent_reads_preserve_cached_review_patches() {
     let h = host();
-    let api = Api::connect(None, "7").unwrap();
+    let api = Api::connect("sample/cart").unwrap();
     let mr = api.request_reference("!41").unwrap().unwrap();
     let patches = api.patches(&mr).unwrap();
     api.remember_review(&mr, Some(&patches));

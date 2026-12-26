@@ -47,7 +47,7 @@ Interactive sign-in, credential renewal, write validation and mutations still ru
 
 - The connected build uses the [Git branch context menu](https://github.com/l0ng-ai/openidea/pull/7980) to open a draft with a verified Codeup source. It uses the existing Git read permission. The storage-only sample omits this menu.
 - The [Tools submenu](https://github.com/l0ng-ai/openidea/pull/11169) exposes the creation and inbox actions. Find Action also lists each command.
-- The connected package groups its [settings under Tools](https://github.com/l0ng-ai/openidea/pull/11968) and [focuses the repository field](https://github.com/l0ng-ai/openidea/pull/11898) from an unlinked inbox.
+- The connected package groups its [settings under Tools](https://github.com/l0ng-ai/openidea/pull/11968).
 - [Call budgets](https://github.com/l0ng-ai/openidea/pull/10900) bound synchronous reads. Each host-managed background request has its own timeout.
 
 The creation and detail tabs use OpenIDEA's [WebView theme variables](https://github.com/l0ng-ai/openidea/pull/9865)

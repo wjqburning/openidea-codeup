@@ -14,7 +14,7 @@ Create, review and merge Alibaba Cloud Yunxiao Codeup merge requests (MRs) in Op
 2. Open a project with a Codeup Git remote. In the **Codeup** tool window, choose **Sign in to Yunxiao** and review the grant in your browser. One sign-in covers all repositories in this installation.
 3. Select a request or use **Search Codeup** to look up a title, MR number or link. Click a file to preview it in the MR tab. Double-click to open a separate Diff editor with discussions.
 
-If no repository appears, choose **Configure repository**, enter its Codeup path or ID, then **Refresh**. You can also [clone a repository](docs/user-guide.md#clone-a-codeup-repository) from OpenIDEA.
+If no repository appears, check that the project has a Git remote on `codeup.aliyun.com`, then choose **Refresh**. You can also [clone a repository](docs/user-guide.md#clone-a-codeup-repository) from OpenIDEA.
 
 **Upgrading from 0.3.0?** Update in place to keep your sign-in and local data. Review the new optional permissions for IDE events and Codeup links. If a creation tab expires, close it and reopen **New merge request** from the same repository and entry point (inbox or Git branch) to restore the saved draft.
 
@@ -23,7 +23,7 @@ If no repository appears, choose **Configure repository**, enter its Codeup path
 | Feature | Available in 0.4.0 Beta |
 | --- | --- |
 | [Sign-in](docs/user-guide.md#connect-to-codeup) | Sign in through your browser with automatic OAuth renewal or use a personal token. Repositories share a sign-in. The Local build stores OAuth credentials separately. |
-| [Repositories](docs/user-guide.md#clone-a-codeup-repository) | Detect a Codeup remote or specify a path or repository ID. Browse by organization and clone over SSH or HTTPS. |
+| [Repositories](docs/user-guide.md#clone-a-codeup-repository) | Detect Codeup repositories from Git remotes. Browse by organization and clone over SSH or HTTPS. |
 | [Multi-repository workspaces](docs/user-guide.md#multiple-repositories) | Switch checkouts without losing filters, selection or drafts. Follow the active file with `events` and `editor.read`. |
 | [MR inbox](docs/user-guide.md#find-a-merge-request) | Switch between **Created by me**, **Needs my review** and **All merge requests**. See status counts, branches, conflicts and unresolved discussions. |
 | [Search and filters](docs/user-guide.md#recent-searches-and-current-branch) | Look up titles, numbers or links. Filter by status, author, reviewer, type, target branch, label or creation date. Reuse the last ten searches and filter combinations. |

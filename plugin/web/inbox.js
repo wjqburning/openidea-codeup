@@ -12,6 +12,7 @@ const strings = {
   applyOptions: ["Apply", "应用"], clearDates: ["Clear dates", "清空日期"],
   states: ["Merge request status", "合并请求状态"],
   retry: mrStrings.retry,
+  offline: ["Showing saved results. Refresh to retry.", "正在显示上次结果，请刷新重试。"],
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
   all: ["All", "全部"],
   search: ["Search", "搜索"],
@@ -42,7 +43,7 @@ const popup = $("options");
 let scopes, menu, targetPicker, reset, generation = 0;
 let recent = [];
 // A Tools command can arrive while the initial list or another action is loading.
-let ready = false, connected = false;
+let ready = false, connected = false, readOnlySnapshot = false;
 const commands = [];
 const restoredWindows = new Map();
 function attachRestored() {
@@ -137,6 +138,8 @@ document.addEventListener("keydown", event => {
 });
 
 async function act(action, key, afterSwitch) {
+  if (readOnlySnapshot && !["load", "context", "repository", "tick", "revisit"].includes(action) &&
+      !(action === "button" && key === "refresh")) return;
   const query = ["scope", "options", "apply", "search", "recall"].includes(action) ||
     (action === "button" && (key.startsWith("openidea.choice.") ||
       (key.startsWith("clear-") && key !== "clear-history") ||
@@ -183,7 +186,7 @@ async function act(action, key, afterSwitch) {
       checkout = data.checkout;
       renderRepository();
     }
-    if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume) commands.unshift(afterSwitch);
+    if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume && !data.review.connectionError) commands.unshift(afterSwitch);
     $("error").textContent = "";
     render(data.review);
     if (["load", "context", "repository", "tick", "revisit"].includes(action) || refresh || login || action === "scope" && key === "pending") {
@@ -270,7 +273,7 @@ function clearAssociation() {
 }
 
 function scheduleCheck() {
-  if (!connected || !resume) return;
+  if (!connected || !resume || readOnlySnapshot) return;
   clearTimeout(checkTimer);
   const generation = ++checkGeneration;
   clearTimeout(associationTimer);
@@ -446,6 +449,14 @@ function requestButton(row, unread) {
 }
 
 function render(data) {
+  const wasReadOnly = readOnlySnapshot;
+  readOnlySnapshot = !!data.connectionError;
+  if (readOnlySnapshot) {
+    clearTimeout(checkTimer);
+    ++checkGeneration;
+    clearAssociation();
+    requestedTicket = undefined;
+  }
   const sameQuery = resume?.tag === data.resume?.tag;
   resume = data.resume;
   quickFind.dataset.label = t("localFind");
@@ -550,6 +561,11 @@ function render(data) {
     } else $("tools").append(el);
   }
   list.replaceChildren(fragment);
+  if (readOnlySnapshot || wasReadOnly) {
+    for (const el of [$("scope"), $("states"), $("filters"), list, ...$("tools").children]) {
+      if (el.dataset.control !== "refresh") el.inert = readOnlySnapshot;
+    }
+  }
   finder.refresh();
   highlight(data.selected);
   list.scrollTop = scroll;
@@ -564,7 +580,10 @@ function render(data) {
     const match = Array.from(elements).find(el => control ? el.dataset.control === control : el.dataset.request === requestKey);
     match?.focus({ preventScroll: true });
   }
-  $("summary").textContent = data.status || "";
+  const summary = $("summary");
+  summary.textContent = readOnlySnapshot ? t("offline") + " " + data.connectionError : data.status || "";
+  summary.classList.toggle("offline", readOnlySnapshot);
+  summary.title = readOnlySnapshot ? summary.textContent : "";
   schedulePage();
   if (requestedTicket !== (data.refreshTicket ?? data.countTicket)) requestedTicket = undefined;
   refreshTicket = data.refreshTicket;
@@ -853,9 +872,9 @@ async function filter(el, field) {
 let warmDetailTimer, warmPageTimer;
 function schedulePreload(el) {
   const list = currentList;
-  if (!connected || !resume || list == null || refreshTicket != null) return;
+  if (!connected || !resume || readOnlySnapshot || list == null || refreshTicket != null) return;
   const run = () => {
-    if (currentList !== list || refreshTicket != null || deferListUpdate() ||
+    if (readOnlySnapshot || currentList !== list || refreshTicket != null || deferListUpdate() ||
         document.querySelector("dialog[open]")) return;
     if (el ? !el.isConnected || !el.matches(":hover,:focus") :
         !requests.querySelector("[data-next]:enabled")) return;
@@ -884,7 +903,7 @@ function schedulePage() {
   scheduled = true;
   requestAnimationFrame(() => {
     scheduled = false;
-    if (refreshTicket != null || !requests.clientHeight || deferListUpdate()) return;
+    if (readOnlySnapshot || refreshTicket != null || !requests.clientHeight || deferListUpdate()) return;
     const next = requests.querySelector("[data-next]:enabled");
     if (!next || requests.scrollHeight - requests.scrollTop - requests.clientHeight > 3 * next.offsetHeight) return;
     // Stop on an empty filtered page or a failed request. The explicit button remains available.

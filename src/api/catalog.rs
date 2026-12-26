@@ -36,7 +36,7 @@ pub(crate) fn signed_in() -> bool {
 }
 
 pub(crate) async fn organizations(io: &Read) -> ResultOf<Vec<Organization>> {
-    let mut rows: Vec<Organization> = Connection::current()?
+    let rows: Vec<Organization> = Connection::current()?
         .read(io, "/platform/organizations", None)
         .await?;
     if rows
@@ -44,9 +44,6 @@ pub(crate) async fn organizations(io: &Read) -> ResultOf<Vec<Organization>> {
         .any(|o| !valid_id(&o.id) || o.name.trim().is_empty())
     {
         return Err(tr("Invalid organization details", "云效返回的组织信息无效").into());
-    }
-    if let Some(preferred) = host::setting_string("organization") {
-        rows.sort_by_key(|o| o.id != preferred.trim());
     }
     Ok(rows)
 }

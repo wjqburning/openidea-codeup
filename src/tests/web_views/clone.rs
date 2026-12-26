@@ -54,7 +54,8 @@ fn clone_without_project_lists_organizations_and_searches_only_the_selected_one(
     });
     send(&host, json!({"action":"organizations","id":2}));
     let data = reply(&host, 2);
-    assert_eq!(data["data"][0]["id"], "second");
+    assert_eq!(data["data"][0]["id"], "first");
+    assert_eq!(data["data"][1]["id"], "second");
     send(
         &host,
         json!({"action":"repositories","id":3,"org":"second","page":2,"query":" cart & + "}),

@@ -97,14 +97,62 @@ impl Connection {
     }
 
     fn identity(self) -> ResultOf<Identity> {
-        immediate(self.read_identity(&Read::Inline))
+        request::<Identity>("/platform/user", None, self)?.checked()
     }
-    async fn read_identity(self, io: &Read) -> ResultOf<Identity> {
-        let user: Identity = self.read(io, "/platform/user", None).await?;
-        if user.id.trim().is_empty() {
+
+    // Only a failed transport or a temporary HTTP status can preserve a
+    // previously verified list. Authentication and decoding errors cannot.
+    async fn connect_get<T: DeserializeOwned>(
+        self,
+        io: &Read,
+        path: &str,
+        same_context: bool,
+    ) -> Result<T, ConnectError> {
+        let response = match self.response(io, path, None).await {
+            Ok(response) => response,
+            Err(SendError::Transport(e @ openidea_plugin::Error::Failed(_))) if same_context => {
+                return Err(ConnectError::Offline(e.to_string()));
+            }
+            Err(e) => return Err(ConnectError::Failed(e.into())),
+        };
+        let temporary = same_context && matches!(response.status, 408 | 429 | 500..=599);
+        decode(response, false)
+            .map_err(|error| {
+                if temporary {
+                    ConnectError::Offline(error)
+                } else {
+                    ConnectError::Failed(error)
+                }
+            })?
+            .ok_or_else(|| ConnectError::Failed(not_found()))
+    }
+}
+
+impl Identity {
+    fn checked(self) -> ResultOf<Self> {
+        if self.id.trim().is_empty() {
             return Err(tr("Missing Codeup user ID", "云效未返回用户 ID").into());
         }
-        Ok(user)
+        Ok(self)
+    }
+}
+
+pub(crate) enum ConnectError {
+    Offline(String),
+    Failed(String),
+}
+
+impl From<String> for ConnectError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<ConnectError> for String {
+    fn from(error: ConnectError) -> Self {
+        match error {
+            ConnectError::Offline(message) | ConnectError::Failed(message) => message,
+        }
     }
 }
 
@@ -520,8 +568,8 @@ pub struct CommentAnchor<'a> {
 
 pub fn repository_required() -> String {
     tr(
-        "Open a Codeup repository or set the repository in the plugin settings",
-        "请打开一个 Codeup 代码库，或在插件设置里指定代码库",
+        "Open a Git repository with a Codeup remote",
+        "请打开有 Codeup 远端的 Git 仓库",
     )
     .into()
 }
@@ -584,6 +632,7 @@ pub struct RequestPage {
 #[derive(Clone)]
 pub struct Api {
     pub checkout: Option<crate::workspace::Checkout>,
+    pub(crate) remote: String,
     pub org: String,
     pub repo: u64,
     pub uid: String,
@@ -598,7 +647,6 @@ pub(crate) enum Project {
     Sample,
     Connected {
         checkout: Option<crate::workspace::Checkout>,
-        org: Option<String>,
         repo: String,
     },
 }
@@ -611,6 +659,7 @@ impl Api {
         Ok(Self {
             org: user.last.ok_or("Missing sample organization")?,
             repo: 7,
+            remote: "sample/cart".into(),
             checkout: None,
             uid: user.id,
             connection,
@@ -640,16 +689,22 @@ impl Api {
     }
 
     pub(crate) async fn resolve(io: &Read, project: Option<Project>) -> ResultOf<Option<Self>> {
+        Self::reconnect(io, project, None).await.map_err(Into::into)
+    }
+
+    pub(crate) async fn reconnect(
+        io: &Read,
+        project: Option<Project>,
+        previous: Option<&Api>,
+    ) -> Result<Option<Self>, ConnectError> {
         match project {
             None => Ok(None),
             #[cfg(feature = "preview")]
-            Some(Project::Sample) => Self::sample().map(Some),
-            Some(Project::Connected {
-                org,
-                repo,
-                checkout,
-            }) => {
-                let mut api = Self::read_connection(io, org, &repo).await?;
+            Some(Project::Sample) => Ok(Some(Self::sample()?)),
+            Some(Project::Connected { repo, checkout }) => {
+                let previous =
+                    previous.filter(|api| api.remote == repo && api.checkout == checkout);
+                let mut api = Self::read_connection(io, &repo, previous).await?;
                 api.checkout = checkout;
                 Ok(Some(api))
             }
@@ -668,16 +723,16 @@ impl Api {
     }
 
     #[cfg(test)]
-    pub fn connect(org: Option<String>, repository: &str) -> ResultOf<Self> {
-        immediate(Self::read_connection(&Read::Inline, org, repository))
+    pub fn connect(repository: &str) -> ResultOf<Self> {
+        immediate(async { Ok(Self::read_connection(&Read::Inline, repository, None).await?) })
     }
 
-    async fn read_connection(io: &Read, org: Option<String>, repository: &str) -> ResultOf<Self> {
-        let repository = repository.trim();
-        let id = repository.parse::<u64>().ok();
-        if repository.is_empty() || id == Some(0) {
-            return Err(repository_required());
-        }
+    async fn read_connection(
+        io: &Read,
+        repository: &str,
+        previous: Option<&Api>,
+    ) -> Result<Self, ConnectError> {
+        let (namespace, _) = repository.split_once('/').ok_or_else(repository_required)?;
         let title = tr("Connect to Codeup", "连接云效");
         // Keychain access is synchronous. Only a call-scoped task extends the
         // current invocation's budget. Detached progress spans the network waits.
@@ -690,29 +745,38 @@ impl Api {
                 io.task(title)?
             }
         };
-        let user = connection.read_identity(io).await?;
-        let org = org
-            .or(user.last)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| tr("Set the organization ID", "请配置组织 ID").to_owned())?;
-        let repo = match id {
-            Some(id) => id,
-            None => {
-                let path = format!(
-                    "{}/repositories/{}",
-                    organization_root(&org),
-                    enc(repository)
-                );
-                let id = connection.read::<Repo>(io, &path, None).await?.id;
-                if id == 0 {
-                    return Err(repository_required());
-                }
-                id
-            }
+        let previous = previous.filter(|api| api.connection == connection);
+        let user = connection
+            .connect_get::<Identity>(io, "/platform/user", previous.is_some())
+            .await?
+            .checked()?;
+        let org = if namespace.len() == 24 && namespace.bytes().all(|b| b.is_ascii_hexdigit()) {
+            namespace.to_owned()
+        } else {
+            user.last.filter(|s| !s.is_empty()).ok_or_else(|| {
+                tr(
+                    "Could not identify the organization. Check the Codeup remote and your active organization in Yunxiao.",
+                    "无法识别组织，请检查 Codeup 远端和云效当前组织。",
+                ).to_owned()
+            })?
         };
+        let path = format!(
+            "{}/repositories/{}",
+            organization_root(&org),
+            enc(repository)
+        );
+        let same_account = previous.is_some_and(|api| api.uid == user.id && api.org == org);
+        let repo = connection
+            .connect_get::<Repo>(io, &path, same_account)
+            .await?
+            .id;
+        if repo == 0 {
+            return Err(repository_required().into());
+        }
         Ok(Self {
             org,
             repo,
+            remote: repository.to_owned(),
             checkout: None,
             uid: user.id,
             connection,
@@ -857,6 +921,9 @@ impl Api {
         page: usize,
     ) -> ResultOf<RequestPage> {
         let (state, size) = Self::list_scope(query);
+        if page == 0 || page.checked_mul(size).is_none() {
+            return Err("Invalid merge request page".into());
+        }
         let path = self.list_path(query, state, page, size);
         self.read_list_page(io, query, page, self.read_list_response(io, &path).await?)
             .await
@@ -894,13 +961,32 @@ impl Api {
                 if list.iter().all(|m| m.state().is_some()) {
                     break;
                 }
-                let prefix = self.list_path(query, scope, 1, (page * size).min(100));
-                let (matches, count) = self.read_list_response(io, &prefix).await?;
-                totals[scope as usize] = count;
-                for m in list.iter_mut().filter(|m| m.state().is_none()) {
-                    if matches.iter().any(|n| n.identity() == m.identity()) {
-                        m.status = Some(scope.key().to_ascii_uppercase());
+                // Filtering can only move an item earlier in the same sort order.
+                // Cover the first two batches and the furthest possible batch,
+                // without scanning the entire history or fetching each MR.
+                let end = page * size;
+                let batch = end.min(100);
+                let mut last = end.div_ceil(batch);
+                let mut number = 1;
+                loop {
+                    let path = self.list_path(query, scope, number, batch);
+                    let (matches, count) = self.read_list_response(io, &path).await?;
+                    if let Some(total) = count {
+                        totals[scope as usize] = Some(total);
+                        last = last.min(total.div_ceil(batch));
                     }
+                    for m in list.iter_mut().filter(|m| m.state().is_none()) {
+                        if matches.iter().any(|n| n.identity() == m.identity()) {
+                            m.status = Some(scope.key().to_ascii_uppercase());
+                        }
+                    }
+                    if matches.len() < batch
+                        || number >= last
+                        || list.iter().all(|m| m.state().is_some())
+                    {
+                        break;
+                    }
+                    number = if number == 1 { 2 } else { last };
                 }
             }
         }

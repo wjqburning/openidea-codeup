@@ -115,6 +115,7 @@ struct SavedList {
 
 pub(crate) struct Inbox {
     active: bool,
+    connection_error: Option<String>,
     creation_key: String,
     session: String,
     window: [u32; 4],
@@ -201,6 +202,7 @@ impl Inbox {
             creation_key: creation::new_key(&session),
             session,
             active: true,
+            connection_error: None,
             window: pane.window,
             picker: None,
             saved: vec![],
@@ -470,6 +472,11 @@ impl Inbox {
             }
             r.status = Some(self.status());
         }
+        if let Some(error) = &self.connection_error {
+            r.connection_error = Some(error.clone());
+            r.refresh_ticket = None;
+            r.count_ticket = None;
+        }
         r
     }
 
@@ -591,16 +598,13 @@ fn unlinked_project() -> Review {
         rows: vec![group(
             "no-repository",
             tr(
-                "No Codeup repository linked to this project",
-                "当前项目未关联 Codeup 代码库",
+                "No Codeup remote found in this project",
+                "当前项目未检测到 Codeup 远端",
             ),
             None,
             None,
         )],
-        toolbar: vec![
-            refresh_button(),
-            button("repository", tr("Configure repository", "配置代码库"), None),
-        ],
+        toolbar: vec![refresh_button()],
         ..Review::default()
     }
 }
@@ -889,9 +893,6 @@ impl InboxPane {
             Action::Button(id) if id == "permissions" && !cfg!(feature = "preview") => {
                 host::open_permissions()?
             }
-            Action::Button(id) if id == "repository" && !cfg!(feature = "preview") => {
-                host::open_settings(Some("#repository"))?;
-            }
             Action::Button(id) if id == "clear-history" => {
                 let slot = self.state.borrow();
                 let Ok(Some(inbox)) = &*slot else {
@@ -1009,6 +1010,19 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         }
         return owner.send_reply(id, Ok(serde_json::Value::Null));
     }
+    let disconnected = key.state().is_some_and(
+        |state| matches!(&*state.borrow(), Ok(Some(i)) if i.connection_error.is_some()),
+    );
+    let command = if disconnected {
+        match command {
+            Action::Tick | Action::Revisit => Action::Context,
+            Action::Release | Action::Load | Action::Context | Action::Repository(_) => command,
+            Action::Button(ref id) if id == "refresh" => command,
+            _ => return owner.send_reply(id, Err(crate::actions::stale())),
+        }
+    } else {
+        command
+    };
     if let Action::Association = command {
         if cfg!(feature = "preview") || key.state().is_none() {
             return owner.send_reply(id, Ok(serde_json::Value::Null));

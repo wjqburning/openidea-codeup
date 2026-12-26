@@ -2186,9 +2186,11 @@ async function inboxRepositories() {
       }));
       const toolbar = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"]]
         .map(([id,label,icon])=>({id,label,icon,enabled:true}));
+      if (action === "scope") window.lastScope = [checkout, key];
       const scopes = [{id:"mine",label:"我发起的",selected:true}];
       const reply = () => receive(JSON.stringify({id,data:{scopes,locale:"zh-CN",repositories,checkout,
-        review:{states,toolbar,rows,listId:checkout==="cart"?1:2,resume:{tag:checkout,query:{}}}}}));
+        review:{states,toolbar,rows,connectionError:window.offline ? "HTTP 503" : undefined,
+          listId:checkout==="cart"?1:2,resume:{tag:checkout,query:{}}}}}));
       if (action === "load") window.finishInitialLoad = reply;
       else reply();
     }};
@@ -2230,6 +2232,21 @@ async function inboxRepositories() {
       document.getElementById("selectors").getBoundingClientRect().right <= document.getElementById("tools").getBoundingClientRect().left + 1 ||
       (innerWidth < 260 && document.getElementById("selectors").getBoundingClientRect().bottom <= document.getElementById("tools").getBoundingClientRect().top))));
   }
+  const refresh = p.locator('[data-control="refresh"]');
+  const before = await p.innerText("#requests");
+  await p.evaluate(() => { window.offline = true; });
+  await refresh.click();
+  await p.getByText(/正在显示上次结果.*503/).waitFor();
+  await p.setViewportSize({width:420,height:280});
+  await p.screenshot({path:"target/inbox-offline.png"});
+  assert.equal(await p.innerText("#requests"), before);
+  assert(await p.evaluate(() => $("requests").inert && document.querySelector('[data-control="new-mr"]').inert));
+  await p.evaluate(() => { window.offline = false; });
+  await refresh.click();
+  await p.waitForFunction(() => !$("requests").inert && !$("summary").classList.contains("offline"));
+  await p.evaluate(() => receive(JSON.stringify({event:"command", action:"scope", key:"pending", checkout:"cart"})));
+  await p.waitForFunction(() => window.lastScope);
+  assert.deepEqual(await p.evaluate(() => window.lastScope), ["cart", "pending"]);
   await p.close();
 }
 
@@ -2893,14 +2910,14 @@ async function inbox() {
   }), 0);
 
   await p.evaluate(() => {
-    receive(JSON.stringify({event:"updated", review:{rows:[{key:"no-repository", label:"当前项目未关联 Codeup 代码库"}], toolbar:[
-      {id:"refresh", label:"刷新",icon:"refresh",enabled:true},
-      {id:"repository", label:"配置代码库",enabled:true}
+    receive(JSON.stringify({event:"updated", review:{rows:[{key:"no-repository", label:"当前项目未检测到 Codeup 远端"}], toolbar:[
+      {id:"refresh", label:"刷新",icon:"refresh",enabled:true}
     ]}}));
   });
   await p.screenshot({path:"target/inbox-settings.png"});
-  await p.getByRole("button",{name:"配置代码库"}).click();
-  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"repository"});
+  assert.equal(await p.getByRole("button",{name:"配置代码库"}).count(), 0);
+  await p.getByRole("button",{name:"刷新",exact:true}).click();
+  assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"refresh"});
   await p.setViewportSize({width:260,height:500});
   await p.evaluate(() => {
     const original = openidea.postMessage;

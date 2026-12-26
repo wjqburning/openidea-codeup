@@ -52,6 +52,8 @@ use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default, Serialize)]
 pub(crate) struct Review {
+    #[serde(rename = "connectionError", skip_serializing_if = "Option::is_none")]
+    connection_error: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     history: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

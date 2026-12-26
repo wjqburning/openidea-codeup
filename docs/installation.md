@@ -113,9 +113,8 @@ openidea-plugin link plugin
 
 In **Settings → Plugins**, enable **Codeup** (`wjqburning.codeup`). Sign in
 through the browser or configure a personal access token as described in
-[Connect to Codeup](user-guide.md#connect-to-codeup). Leave **Repository**
-blank for automatic remote detection. Choose **Refresh** after switching
-remotes, projects or credentials.
+[Connect to Codeup](user-guide.md#connect-to-codeup). The plugin detects Codeup Git remotes
+automatically. Choose **Refresh** after switching remotes, projects or credentials.
 
 ## Refresh or remove
 

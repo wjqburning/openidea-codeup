@@ -36,7 +36,7 @@ fn web_inbox_host() -> MockHost {
         "project.read",
         "vcs.read",
     ]);
-    host.set_setting("repository", r#""7""#);
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/cart.git")]);
     host
 }
 
@@ -158,25 +158,28 @@ fn refresh_discards_the_old_inbox_when_the_repository_is_unlinked() {
     assert_eq!(row["target"], "main");
     assert!(row["author"].is_string() && row["state"].is_string());
     assert!(row["detail"].as_str().unwrap().contains("Comments"));
-    host.set_setting("repository", r#""""#);
+    host.set_setting("repository", r#""sample/cart""#);
     host.set_vcs_remotes(&[("origin", "https://github.com/example/repo.git")]);
     let refreshed = inbox_command(&host, json!({"id":3, "action":"button", "key":"refresh"}));
     let rows = refreshed["review"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["key"], "no-repository");
-    assert!(
-        refreshed["review"]["toolbar"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|b| b["id"] == "repository")
-    );
-    inbox_command(&host, json!({"id":5,"action":"button","key":"repository"}));
-    assert_eq!(host.opened_settings(), [Some("#repository".into())]);
+    let toolbar = refreshed["review"]["toolbar"].as_array().unwrap();
+    assert_eq!(toolbar.len(), 1);
+    assert_eq!(toolbar[0]["id"], "refresh");
     let requests = host.requests().len();
     inbox_command(&host, json!({"id":4, "action":"select", "key":"mr:7:41"}));
     assert!(host.web_tabs().is_empty());
     assert_eq!(host.requests().len(), requests);
+    host.set_vcs_remotes(&[("origin", "https://codeup.aliyun.com/sample/cart.git")]);
+    let restored = inbox_command(&host, json!({"id":5,"action":"button","key":"refresh"}));
+    assert!(
+        restored["review"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == "mr:7:41")
+    );
 }
 
 #[test]
@@ -761,7 +764,7 @@ fn web_inbox_to_revision_bound_review() {
         host.opened_review_diff_positions().last(),
         Some(&(2, 1, openidea_plugin::ReviewSide::Right))
     );
-    host.set_setting("repository", r#""""#);
+    host.set_vcs_remotes(&[]);
     let refreshes = host.refreshed_views().len();
     let unlinked = inbox(json!({"id":7,"action":"button","key":"refresh"}));
     assert_eq!(unlinked["review"]["rows"][0]["key"], "no-repository");
@@ -1613,11 +1616,30 @@ fn reclaimed_tab_reconnects_before_the_inbox_without_replaying_a_write() {
     let mut wrong_window = load.clone();
     wrong_window["window"] = json!([1, 2, 3, 5]);
     assert!(editor_message(&host, &tab, &key, wrong_window)["error"].is_string());
-    host.set_setting("repository", r#""8""#);
+    host.on_fetch(|req| {
+        let data = match req.url.rsplit_once("/oapi/v1").unwrap().1 {
+            "/platform/user" => json!({"id":"me","lastOrganization":"sample"}),
+            "/codeup/organizations/sample/repositories/sample%2Forders" => json!({"id":8}),
+            "/codeup/organizations/0123456789abcdef01234567/repositories/0123456789abcdef01234567%2Fcart" => json!({"id":7}),
+            path => panic!("Unexpected request {path}"),
+        };
+        Ok(HttpResponse { status: 200, headers: vec![], body: data.to_string().into_bytes() })
+    });
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/orders.git")]);
     assert!(editor_message(&host, &tab, &key, load.clone())["error"].is_string());
-    host.set_setting("repository", r#""7""#);
-    host.set_setting("organization", r#""different""#);
+    host.set_vcs_remotes(&[(
+        "origin",
+        "git@codeup.aliyun.com:0123456789abcdef01234567/cart.git",
+    )]);
     assert!(editor_message(&host, &tab, &key, load)["error"].is_string());
+    assert!(
+        host.requests()[before..]
+            .iter()
+            .any(|r| r.url.ends_with("/repositories/sample%2Forders"))
+    );
+    assert!(host.requests()[before..].iter().any(|r| r.url.ends_with(
+        "/organizations/0123456789abcdef01234567/repositories/0123456789abcdef01234567%2Fcart"
+    )));
     assert!(
         !host.requests()[before..]
             .iter()
@@ -2276,6 +2298,26 @@ fn native_search_and_split_are_project_scoped_and_do_not_fetch_on_typing() {
         views::TabPlacement,
     };
     let host = web_inbox_host();
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        let mut data = sample::response(path, None).unwrap();
+        if let Some(rows) = data.as_array_mut() {
+            for row in rows {
+                row["detailUrl"] = json!(format!(
+                    "https://codeup.aliyun.com/sample/cart/change/{}",
+                    row["localId"]
+                ));
+            }
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: data.to_string().into_bytes(),
+        })
+    });
     let ctx = host.invocation();
     inbox_command(&host, json!({"id":1,"action":"load"}));
     inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
@@ -2297,7 +2339,7 @@ fn native_search_and_split_are_project_scoped_and_do_not_fetch_on_typing() {
     let tabs = host.web_tabs();
     let tab = tabs.values().next().unwrap();
     assert_eq!(tab.placement, TabPlacement::BesideRight);
-    host.set_setting("repository", r#""other/team""#);
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:other/team.git")]);
     assert!(Codeup.run_command(id, &ctx, arg.as_deref()).is_err());
     assert!(
         Codeup
@@ -2318,7 +2360,7 @@ fn codeup_routes_only_the_active_repository_and_git_links_use_full_revisions() {
         subject: "test".into(),
     }]);
     host.set_project_root(Some("/demo"));
-    host.set_setting("repository", r#""team/demo""#);
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:team/demo.git")]);
     host.set_vcs_repositories(vec![RepositoryInfo {
         root: "/demo".into(),
         commit: Some(sha.clone()),
@@ -2468,6 +2510,105 @@ fn restored_tab_rebinds_to_new_mount_and_keeps_its_original_key() {
             .iter()
             .any(|(_, s)| serde_json::from_str::<Value>(s).unwrap()["event"] == "updated")
     );
+}
+
+#[test]
+fn temporary_connection_failure_keeps_only_the_same_inbox_read_only() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    let all = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    let fail = |status| {
+        host.on_fetch(move |_| {
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: vec![],
+            })
+        })
+    };
+    fail(503);
+    let lost = inbox_command(&host, json!({"id":3,"action":"context"}));
+    assert_eq!(lost["review"]["rows"], all["review"]["rows"]);
+    assert_eq!(lost["review"]["listId"], all["review"]["listId"]);
+    assert!(
+        lost["review"]["connectionError"]
+            .as_str()
+            .unwrap()
+            .contains("503")
+    );
+    begin_inbox(&host, json!({"id":4,"action":"button","key":"new-mr"}));
+    assert!(host.web_tabs().is_empty());
+    host.on_fetch(|req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&sample::response(path, None).unwrap()).unwrap(),
+        })
+    });
+    let back = inbox_command(&host, json!({"id":5,"action":"context"}));
+    assert!(back["review"]["connectionError"].is_null());
+    assert_eq!(back["review"]["listId"], all["review"]["listId"]);
+    assert_eq!(back["review"]["rows"], all["review"]["rows"]);
+    let ticket = &back["review"]["refreshTicket"];
+    assert!(ticket.is_number());
+    let fresh = inbox_command(&host, json!({"id":51,"action":"revalidate","key":ticket}));
+    assert_eq!(fresh["review"]["rows"], all["review"]["rows"]);
+    host.on_fetch(|_| Err(openidea_plugin::Error::Failed("Timed out".into())));
+    let timeout = inbox_command(&host, json!({"id":52,"action":"button","key":"refresh"}));
+    assert_eq!(timeout["review"]["rows"], all["review"]["rows"]);
+    assert!(timeout["review"]["connectionError"].is_string());
+    fail(403);
+    let denied = inbox_command(&host, json!({"id":6,"action":"context"}));
+    assert_eq!(denied["review"]["rows"][0]["key"], "error");
+    assert!(denied["review"]["resume"].is_null());
+}
+
+#[test]
+fn a_repository_outage_after_an_account_change_cannot_reuse_the_inbox() {
+    let host = web_inbox_host();
+    let list = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let outage = |user| {
+        host.on_fetch(move |req| {
+            let identity = req.url.ends_with("/platform/user");
+            Ok(HttpResponse {
+                status: if identity { 200 } else { 503 },
+                headers: vec![],
+                body: serde_json::to_vec(&json!({"id":user,"lastOrganization":"sample"})).unwrap(),
+            })
+        })
+    };
+    outage("me");
+    let temporarily_offline = inbox_command(&host, json!({"id":2,"action":"context"}));
+    assert_eq!(
+        temporarily_offline["review"]["listId"],
+        list["review"]["listId"]
+    );
+    assert!(temporarily_offline["review"]["connectionError"].is_string());
+    outage("another");
+    let switched = inbox_command(&host, json!({"id":3,"action":"context"}));
+    assert!(switched["review"]["listId"].is_null());
+    assert_eq!(switched["review"]["rows"][0]["key"], "error");
+}
+
+#[test]
+fn failed_resolution_after_a_remote_change_clears_the_old_inbox() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/other.git")]);
+    host.on_fetch(|_| {
+        Ok(HttpResponse {
+            status: 503,
+            headers: vec![],
+            body: vec![],
+        })
+    });
+    let changed = inbox_command(&host, json!({"id":2,"action":"context"}));
+    assert_eq!(changed["review"]["rows"][0]["key"], "error");
+    assert!(changed["review"]["resume"].is_null());
 }
 
 #[test]

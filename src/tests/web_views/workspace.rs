@@ -15,7 +15,6 @@ fn mapping(root: &str, path: &str, branch: &str) -> RepositoryInfo {
 
 fn workspace() -> MockHost {
     let host = web_inbox_host();
-    host.set_setting("repository", r#""""#);
     host.set_project_root(Some("/demo"));
     host.set_vcs_repositories(vec![
         mapping("server", "orders", "release"),
@@ -32,9 +31,7 @@ fn workspace() -> MockHost {
             .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
             .unwrap();
         assert!(req.body.is_none());
-        let data = if path.ends_with("/repositories/sample%2Fcart") {
-            json!({"id":7})
-        } else if path.ends_with("/repositories/sample%2Forders") {
+        let data = if path.ends_with("/repositories/sample%2Forders") {
             json!({"id":8})
         } else {
             let mut data = sample::response(path, None).unwrap();
@@ -56,17 +53,57 @@ fn workspace() -> MockHost {
 }
 
 #[test]
+fn review_notification_returns_to_its_checkout_and_rejects_removed_mappings() {
+    let host = workspace();
+    let initial = inbox_command(&host, json!({"action":"load","id":1}));
+    let client = &initial["checkout"];
+    let server = &initial["repositories"][1]["id"];
+    assert_ne!(client, server);
+    let mut old = inbox_command(
+        &host,
+        json!({"action":"check","id":2,"checkout":client,"key":null}),
+    )["snapshot"]
+        .clone();
+    old["counts"] = json!({});
+    host.set_setting("autoRefresh", "true");
+    host.set_setting("reviewNotifications", "true");
+    inbox_command(
+        &host,
+        json!({"action":"check","id":3,"checkout":client,"key":old}),
+    );
+    let notes = host.notifications_with_actions();
+    let alert = &notes[0].actions[0];
+    inbox_command(
+        &host,
+        json!({"action":"repository","id":4,"key":server,"checkout":client}),
+    );
+    let click = || {
+        Codeup.run_command(
+            &alert.command,
+            &host.invocation(),
+            alert.argument.as_deref(),
+        )
+    };
+    click().unwrap();
+    let event: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(event["checkout"], *client);
+    assert_eq!(event["key"], "pending");
+    host.set_vcs_repositories(vec![mapping("server", "orders", "release")]);
+    assert!(click().is_err());
+}
+
+#[test]
 fn mapped_repositories_follow_files_and_keep_independent_queries_and_tabs() {
     let host = workspace();
     host.open_editor("/demo/server", "rust", "", &[]);
+    let before = host.requests().len();
     let initial = inbox_command(&host, json!({"action":"load","id":1}));
     let client = &initial["repositories"][0]["id"];
     let server = &initial["repositories"][1]["id"];
     assert_eq!(initial["repositories"].as_array().unwrap().len(), 2);
     assert_eq!(&initial["checkout"], server);
     assert!(
-        !host
-            .requests()
+        !host.requests()[before..]
             .iter()
             .any(|r| r.url.ends_with("sample%2Fcart"))
     );
@@ -168,9 +205,9 @@ fn switch_cancels_the_previous_query_and_rejects_stale_roots() {
     assert!(host.web_tabs().is_empty());
     assert!(host.opened_urls().is_empty());
     host.set_setting("repository", r#""7""#);
-    let manual = inbox_command(&host, json!({"id":7,"action":"context","checkout":server}));
-    assert_eq!(manual["repositories"], json!([]));
-    assert!(manual["checkout"].is_null());
+    let detected = inbox_command(&host, json!({"id":7,"action":"context","checkout":server}));
+    assert_eq!(detected["repositories"].as_array().unwrap().len(), 1);
+    assert_eq!(&detected["checkout"], server);
 }
 
 #[test]
@@ -427,7 +464,7 @@ fn review_writes_invalidate_pending_branch_matches_and_badges() {
     begin_inbox(&host, check.clone());
     let late = host.finish_fetches();
     assert_eq!(host.requests().len(), before + 2);
-    let api = Api::connect(None, "7").unwrap();
+    let api = Api::connect("sample/cart").unwrap();
     api.invalidate_reviews();
     Codeup.handle_events(&late, &host.invocation());
     assert!(!host.status_items()["reviews"].text.contains("!41"));
@@ -447,7 +484,7 @@ fn queued_reads_share_wakeups_and_finish_in_their_own_window() {
     use crate::reads::{Lane, Owner};
     use crate::view::inbox::PaneId;
     let host = web_inbox_host();
-    let api = Api::connect(None, "7").unwrap();
+    let api = Api::connect("sample/cart").unwrap();
     let before = host.requests().len();
     let owners = [1, 2].map(|i| Owner::Inbox(PaneId::new(&host.invocation(), [i; 4]).unwrap()));
     for id in 0..24 {

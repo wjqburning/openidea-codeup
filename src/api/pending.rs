@@ -9,23 +9,23 @@ struct PendingRead {
 }
 
 impl PendingRead {
-    pub fn poll(&mut self) -> Option<ResultOf<HttpResponse>> {
+    pub fn poll(&mut self) -> Option<Result<HttpResponse, SendError>> {
         let response = match self.handle.poll()? {
             Ok(response) => response,
-            Err(e) => return Some(Err(e.to_string())),
+            Err(e) => return Some(Err(SendError::Transport(e))),
         };
         if response.status == 401
             && let Some((session, request)) = self.retry.take()
         {
             if let Err(e) = session.refresh_pending() {
-                return Some(Err(e));
+                return Some(Err(SendError::BeforeSend(e)));
             }
             match host::start_fetch(&request, Some(&self.timer)) {
                 Ok(handle) => {
                     self.handle = handle;
                     return None;
                 }
-                Err(e) => return Some(Err(e.to_string())),
+                Err(e) => return Some(Err(SendError::BeforeSend(e.to_string()))),
             }
         }
         Some(Ok(response))
@@ -54,12 +54,14 @@ impl Connection {
         io: &Read,
         path: &str,
         body: Option<&str>,
-    ) -> ResultOf<HttpResponse> {
+    ) -> Result<HttpResponse, SendError> {
         if matches!(io, Read::Inline) {
-            return send(path, body.map(|b| ("POST", b)), *self, Intent::Read).map_err(Into::into);
+            return send(path, body.map(|b| ("POST", b)), *self, Intent::Read);
         }
-        let (_permit, timer) = io.acquire().await?;
-        let mut pending = self.start_read(path, body, &timer)?;
+        let (_permit, timer) = io.acquire().await.map_err(SendError::BeforeSend)?;
+        let mut pending = self
+            .start_read(path, body, &timer)
+            .map_err(SendError::BeforeSend)?;
         std::future::poll_fn(|_| {
             pending
                 .poll()

@@ -94,17 +94,7 @@ pub(super) fn created(mr: &Mr) {
     let Some((repo, url)) = mr_link(mr) else {
         return;
     };
-    let reference = if host::setting_string("repository")
-        .is_some_and(|v| v.trim() == mr.target_project_id.to_string())
-    {
-        json!([
-            mr.target_project_id.to_string(),
-            format!("!{}", mr.local_id)
-        ])
-    } else {
-        json!([repo, url])
-    }
-    .to_string();
+    let reference = json!([repo, url]).to_string();
     let body = format!(
         "{} !{}",
         tr("Created merge request", "已创建合并请求"),
@@ -135,6 +125,21 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
                 return Ok(Some("unhandled".into()));
             };
             send_to("search", json!(url), checkout.as_deref())?;
+        }
+        "pending" if arg.is_some() => {
+            let (repo, checkout): (String, Option<String>) =
+                serde_json::from_str(arg.ok_or(Error::Stale)?).map_err(|_| Error::Stale)?;
+            let mut workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
+            if let Some(id) = &checkout {
+                workspace.select(id).map_err(Error::Failed)?;
+            }
+            if workspace.selected != checkout
+                || !matches!(workspace.project(ctx).map_err(Error::Failed)?,
+                    Some(Project::Connected { repo: path, .. }) if path == repo)
+            {
+                return Err(Error::Stale);
+            }
+            send_to("scope", json!("pending"), checkout.as_deref())?;
         }
         "open-result" => {
             let (repo, reference): (String, String) =
@@ -310,11 +315,7 @@ impl SearchProvider for crate::Codeup {
                 .iter()
                 .chain(i.saved.iter().flat_map(|s| s.list.rows.iter()))
             {
-                let Some(url) = link(&repo, &mr.detail_url).or_else(|| {
-                    (repo.parse::<u64>().ok() == Some(i.api.repo)
-                        && mr.target_project_id == i.api.repo)
-                        .then(|| format!("!{}", mr.local_id))
-                }) else {
+                let Some(url) = link(&repo, &mr.detail_url) else {
                     continue;
                 };
                 if !mr.title.to_lowercase().contains(&needle) || !seen.insert(mr.local_id) {
@@ -358,7 +359,7 @@ fn creation_shortcuts_and_local_comparison_validate_the_request_destination() {
         )],
         ..Default::default()
     }]);
-    host.set_setting("repository", r#""7""#);
+    host.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/cart.git")]);
     let mut mr = api
         .list(&ListQuery::opened(Filter::All), 1)
         .unwrap()

@@ -1,5 +1,6 @@
 //! Keep the visible list usable until the next page or selection is complete.
 use super::*;
+use crate::api::ConnectError;
 use crate::reads::Read;
 use serde_json::Value;
 
@@ -118,9 +119,16 @@ impl Plan {
                         remotes,
                     } = *plan;
                     let previous = resume.as_ref().map(|s| s.tag.clone());
+                    let visible = edit(&key, |i| {
+                        Ok(((i.active || i.connection_error.is_some())
+                            && i.created_to_open.is_none())
+                        .then(|| i.api.clone()))
+                    })
+                    .ok()
+                    .flatten();
                     let api = match project {
-                        Ok(project) => Api::resolve(&io, project).await,
-                        Err(e) => Err(e),
+                        Ok(project) => Api::reconnect(&io, project, visible.as_ref()).await,
+                        Err(e) => Err(ConnectError::Failed(e)),
                     };
                     refresh(&key, &io, api, resume, context_changed).await?;
                     if let Some(action) = intent
@@ -238,13 +246,23 @@ async fn picker(key: &PaneId, io: &Read, action: Action) -> ResultOf<Value> {
 async fn refresh(
     key: &PaneId,
     io: &Read,
-    api: ResultOf<Option<Api>>,
+    api: Result<Option<Api>, ConnectError>,
     resume: Option<Resume>,
     context_changed: bool,
 ) -> ResultOf<()> {
     let Some(api) = (match api {
         Ok(a) => a,
-        Err(e) => {
+        Err(ConnectError::Offline(message)) => {
+            return edit(key, |i| {
+                i.active = false;
+                i.connection_error = Some(message);
+                i.association = None;
+                i.refreshing = None;
+                i.picker = None;
+                Ok(())
+            });
+        }
+        Err(ConnectError::Failed(e)) => {
             monitor::status(None, None);
             detail::inline::retire(key.window);
             return access(key, |pane| {
@@ -271,7 +289,11 @@ async fn refresh(
                 i.api = api.clone();
                 i.active = true;
                 pane.scope = i.list.query.scope;
-                i.schedule_revalidation();
+                if i.connection_error.take().is_some() {
+                    i.refreshing = Some(RequestList::empty(i.list.query.clone()));
+                } else {
+                    i.schedule_revalidation();
+                }
                 return Ok(true);
             }
             Ok(false)
@@ -313,6 +335,7 @@ async fn refresh(
         {
             i.api = api;
             i.active = true;
+            i.connection_error = None;
             match result {
                 Ok(list) => i.replace_query(list),
                 Err(error) => i.error = Some(error),
@@ -455,8 +478,7 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         let state = key.state().ok_or_else(crate::actions::stale)?;
         return edit(key, |i| i.open_detail(mr, &state, TabPlacement::Active));
     }
-    // The single-root path also permits a manually configured repository.
-    // Check its identity before associating a local branch with any MR.
+    // Verify the single root still points to the resolved repository before matching a branch.
     if let Some((path, _, _)) = &checkout
         && api.checkout.is_none()
         && api.read_repository_path(io).await? != *path

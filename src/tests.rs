@@ -47,7 +47,7 @@ fn wire_with_budget(answer_ms: Option<u32>, interrupt_ms: u32) -> (MockHost, Api
             body: serde_json::to_vec(&obj).unwrap(),
         })
     });
-    let api = Api::connect(None, "7").unwrap();
+    let api = Api::connect("sample/cart").unwrap();
     (host, api)
 }
 #[test]
@@ -90,8 +90,8 @@ fn saved_status_is_scoped_to_the_account_organization_and_repository() {
 fn inbox_never_queries_an_entire_organization() {
     let (host, api) = wire();
     let before = host.requests().len();
-    for invalid in ["", "  ", "0", "00", " 0 "] {
-        assert!(Api::connect(None, invalid).is_err());
+    for invalid in ["", "  ", "0", "00", " 0 ", "7"] {
+        assert!(Api::connect(invalid).is_err());
     }
     assert_eq!(host.requests().len(), before);
     let query = ListQuery::opened(Filter::Mine);
@@ -204,7 +204,7 @@ fn remote_matching_is_host_specific() {
     }
 }
 #[test]
-fn project_connection_resolves_current_remotes_and_settings_on_each_refresh() {
+fn project_connection_uses_only_current_remotes_even_with_legacy_settings() {
     let host = MockHost::install().with_capabilities(&[
         "project.read",
         "vcs.read",
@@ -258,12 +258,11 @@ fn project_connection_resolves_current_remotes_and_settings_on_each_refresh() {
     }
     assert_eq!(host.requests().len(), before);
     host.set_setting("repository", r#""7""#);
-    assert!(first.same_scope(&connect()));
     host.set_setting("organization", r#""different""#);
-    assert!(!first.same_scope(&connect()));
-    host.set_setting("repository", r#""""#);
     assert!(Api::for_project(&host.invocation()).unwrap().is_none());
-    host.set_setting("organization", r#""""#);
+    assert_eq!(host.requests().len(), before);
+    host.set_vcs_remotes(&[upstream]);
+    assert!(second.same_scope(&connect()));
     host.set_vcs_remotes(&[origin]);
     assert!(first.same_scope(&connect()));
 }
@@ -271,6 +270,7 @@ fn project_connection_resolves_current_remotes_and_settings_on_each_refresh() {
 #[test]
 fn scope_auth_filters_and_read_only_endpoints() {
     let (host, api) = wire();
+    let before = host.requests().len();
     let super::api::RequestPage {
         rows: mut list,
         more,
@@ -331,11 +331,11 @@ fn scope_auth_filters_and_read_only_endpoints() {
         assert!(r.method == "GET" || (r.method == "POST" && r.url.ends_with("/comments/list")));
     }
     assert!(
-        host.requests()[1]
+        host.requests()[before]
             .url
             .contains("projectIds=7&reviewerIds=me&state=opened")
     );
-    assert!(host.requests()[3].url.contains("search=%"));
+    assert!(host.requests()[before + 2].url.contains("search=%"));
     assert!(m.url().is_ok());
 }
 #[test]
@@ -422,7 +422,7 @@ fn missing_sides_binary_and_mismatched_objects() {
 #[test]
 fn no_token_and_denied_requests_do_not_expose_data() {
     let host = MockHost::install().with_capabilities(&["secrets", "net:openapi-rdc.aliyuncs.com"]);
-    assert!(Api::connect(None, "7").is_err());
+    assert!(Api::connect("sample/cart").is_err());
     assert!(host.requests().is_empty());
     host.set_secret("token", "test-only");
     host.on_fetch(|_| {
@@ -432,7 +432,7 @@ fn no_token_and_denied_requests_do_not_expose_data() {
             body: b"private response".to_vec(),
         })
     });
-    let e = Api::connect(None, "7").err().unwrap();
+    let e = Api::connect("sample/cart").err().unwrap();
     assert!(e.contains("403") && !e.contains("private") && !e.contains("test-only"));
 }
 
@@ -738,6 +738,7 @@ fn list_state_and_detail_status_are_both_used_without_extra_queries() {
 #[test]
 fn sparse_lists_resolve_state_in_batches_by_repository_and_id() {
     let (host, api) = wire();
+    let before = host.requests().len();
     host.on_fetch(|r| {
         let mut items = sample::response("/changeRequests", None).unwrap();
         for item in items.as_array_mut().unwrap() {
@@ -761,7 +762,55 @@ fn sparse_lists_resolve_state_in_batches_by_repository_and_id() {
         list.iter().map(Mr::state).collect::<Vec<_>>(),
         vec![Some("OPENED"), Some("CLOSED"), Some("MERGED")]
     );
-    assert_eq!(host.requests().len(), 4);
+    assert_eq!(host.requests().len() - before, 3);
+}
+
+#[test]
+fn sparse_status_follows_full_batches_but_limits_requests_on_deep_pages() {
+    let (host, api) = wire();
+    host.on_fetch(|r| {
+        let mut item = sample::response("/changeRequests", None).unwrap()[0].clone();
+        item.as_object_mut().unwrap().remove("status");
+        let start = if r.url.contains("state=closed") {
+            0
+        } else if r.url.contains("page=6&") {
+            101
+        } else if r.url.contains("page=500&") {
+            9981
+        } else if r.url.contains("page=2&") {
+            101
+        } else if r.url.contains("page=100&") {
+            9901
+        } else {
+            1
+        };
+        let n = if start == 0 {
+            0
+        } else if r.url.contains("state=opened") {
+            100
+        } else {
+            1
+        };
+        let rows: Vec<_> = (start..start + n)
+            .map(|id| {
+                item["localId"] = id.into();
+                item.clone()
+            })
+            .collect();
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&rows).unwrap(),
+        })
+    });
+    let before = host.requests().len();
+    let list = api.list(&ListQuery::default(), 6).unwrap();
+    assert_eq!(list.rows[0].state(), Some("OPENED"));
+    assert_eq!(host.requests().len() - before, 3);
+    let before = host.requests().len();
+    let deep = api.list(&ListQuery::default(), 500).unwrap();
+    assert_eq!(deep.rows[0].state(), Some("OPENED"));
+    assert_eq!(host.requests().len() - before, 4);
 }
 
 #[test]
@@ -2769,6 +2818,7 @@ fn inbox_pickers_combine_cancel_reset_and_keep_scope() {
 fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
     use super::inbox::RequestList;
     let (host, api) = wire_with_budget(None, 60_000);
+    let before = host.requests().len();
     host.on_fetch(|req| {
         assert!(req.url.contains("projectIds=7&authorIds=me&reviewerIds=me"));
         assert!(req.url.contains("search=fix%26a"));
@@ -2800,7 +2850,7 @@ fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
     };
     let mut list = RequestList::fetch(&api, q).unwrap();
     assert_eq!(list.counts, [Some(0), None, None, None]);
-    assert_eq!(host.requests().len(), 2);
+    assert_eq!(host.requests().len() - before, 1);
     let ticket = list.count_ticket.unwrap();
     assert!(list.finish_counts(&api, ticket));
     assert!(!list.finish_counts(&api, ticket));
@@ -2813,7 +2863,7 @@ fn inbox_state_counts_use_scoped_totals_and_cap_badges_only() {
         [Some(0), Some(123), Some(76), Some(199)]
     );
     let requests = host.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len() - before, 3);
     assert!(requests.iter().all(|req| req.timeout_ms == Some(10_000)));
     // Connection, list and optional badges finish independently.
     assert_eq!(host.tasks().len(), 3);
@@ -2995,6 +3045,7 @@ fn inbox_keeps_list_labels_when_only_the_review_type_needs_a_detail_lookup() {
 fn inbox_sparse_label_pages_use_scoped_lookups_without_losing_progress() {
     use super::inbox::RequestList;
     let (host, api) = wire();
+    let before = host.requests().len();
     host.on_fetch(|req| {
         let body = if req.url.ends_with("/42/labels") {
             serde_json::json!([{"id":"bug"}])
@@ -3047,7 +3098,7 @@ fn inbox_sparse_label_pages_use_scoped_lookups_without_losing_progress() {
     assert_eq!(list.scanned, 6);
     assert_eq!(list.counts, [Some(1), None, None, None]);
     assert!(!list.can_load_more());
-    assert_eq!(host.requests().len(), 5);
+    assert_eq!(host.requests().len() - before, 4);
 }
 
 #[test]

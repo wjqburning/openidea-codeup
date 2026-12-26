@@ -93,7 +93,9 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 #requests .inbox-more { text-align: center; color: var(--link); }
 #requests p, #summary, #error:not(:empty) { padding: 5px 8px; overflow-wrap: anywhere; }
 #summary:not(:empty) { border-top: 1px solid var(--border); font-size: .93em; }
-#error, #requests .inbox-error { color: var(--danger); }
+#inbox-bar [inert], #filters[inert] { opacity: .55; }
+#summary.offline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#summary.offline, #error, #requests .inbox-error { color: var(--danger); }
 #options.compact { width: 195px; }
 #options [data-control="reset"] { margin-top: 4px; border-top: 1px solid var(--border); }
 #options [data-control="reset"] svg { color: var(--muted); }

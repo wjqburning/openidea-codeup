@@ -5,7 +5,7 @@ use crate::{
     api::{Project, remote_path},
     tr,
 };
-use openidea_plugin::{Invocation, RepositoryInfo, host};
+use openidea_plugin::{Invocation, RepositoryInfo};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -90,12 +90,6 @@ pub(crate) struct Workspace {
     pub selected: Option<String>,
 }
 
-fn setting(key: &str) -> Option<String> {
-    host::setting_string(key)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
 impl Workspace {
     pub fn current(&self) -> Option<&Checkout> {
         self.entries
@@ -105,7 +99,7 @@ impl Workspace {
 
     pub fn discover(ctx: &Invocation) -> ResultOf<Self> {
         let mut workspace = Self::default();
-        if cfg!(feature = "preview") || setting("repository").is_some() {
+        if cfg!(feature = "preview") {
             return Ok(workspace);
         }
         let Some(project) = ctx.project() else {
@@ -168,24 +162,18 @@ impl Workspace {
             return Ok(Some(Project::Sample));
         }
         let checkout = self.current().cloned();
-        let mut repo = setting("repository");
-        if repo.is_none() {
-            if let Some(entry) = &checkout {
-                repo = Some(entry.path.clone());
-            } else if let Some(project) = ctx.project() {
-                repo =
-                    remote(&project.vcs_remotes().map_err(|e| e.to_string())?).map(str::to_owned);
-            }
-        }
-        let Some(repo) = repo else { return Ok(None) };
-        let org = setting("organization").or_else(|| {
-            let (id, _) = repo.split_once('/')?;
-            (id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
-        });
-        Ok(Some(Project::Connected {
-            org,
-            repo,
-            checkout,
-        }))
+        let repo = if let Some(entry) = &checkout {
+            entry.path.clone()
+        } else {
+            let Some(project) = ctx.project() else {
+                return Ok(None);
+            };
+            let remotes = project.vcs_remotes().map_err(|e| e.to_string())?;
+            let Some(path) = remote(&remotes) else {
+                return Ok(None);
+            };
+            path.to_owned()
+        };
+        Ok(Some(Project::Connected { repo, checkout }))
     }
 }

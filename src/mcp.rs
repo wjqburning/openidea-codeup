@@ -71,10 +71,7 @@ impl McpProvider for Codeup {
                 && let Some(Project::Connected { repo, .. }) =
                     workspace.project(ctx).map_err(Error::Failed)?
             {
-                // A free-form setting can contain a pasted URL with embedded credentials.
-                if !repo.parse::<u64>().is_ok_and(|id| id > 0) {
-                    crate::api::catalog::repository_url(&repo).map_err(Error::Failed)?;
-                }
+                crate::api::catalog::repository_url(&repo).map_err(Error::Failed)?;
                 rows.push(json!({"repository":repo}));
             }
             return Ok(json!({"repositories": rows}).to_string());
@@ -91,9 +88,7 @@ impl McpProvider for Codeup {
         let project = workspace
             .project(ctx)
             .map_err(Error::Failed)?
-            .ok_or_else(|| {
-                Error::Failed("No Codeup repository configured for this project".into())
-            })?;
+            .ok_or_else(|| Error::Failed("No Codeup remote found in this project".into()))?;
         // MCP has a single synchronous result. Use the same budgeted inline reads as review commands.
         let result = immediate(query.run(project)).map_err(Error::Failed)?;
         let text = result.to_string();

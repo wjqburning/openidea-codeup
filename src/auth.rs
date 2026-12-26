@@ -370,6 +370,7 @@ mod tests {
                     assert_eq!(params["redirect_uri"],"http://127.0.0.1:49153/oauth/callback");
                     json!({"access_token":"test-access","token_type":"Bearer","refresh_token":"test-refresh","expires_in":86400})
                 }
+                "/oapi/v1/codeup/organizations/org/repositories/sample%2Fcart" => json!({"id":7}),
                 "/oapi/v1/platform/user" => {
                     assert!(req.headers.contains(&("Authorization".into(),"Bearer test-access".into())));
                     assert!(!req.headers.iter().any(|(h,_)|h=="x-yunxiao-token"));
@@ -442,7 +443,7 @@ mod tests {
         let session: Session = serde_json::from_str(&data).unwrap();
         assert_eq!(session.client_id, "public-id");
         assert!(session.refresh_at.unwrap() > now().unwrap());
-        crate::api::Api::connect(None, "7").unwrap();
+        crate::api::Api::connect("sample/cart").unwrap();
     }
 
     fn response(status: u16, value: serde_json::Value) -> HttpResponse {
@@ -463,7 +464,7 @@ mod tests {
     }
 
     fn connect() -> ResultOf<()> {
-        crate::api::Api::connect(None, "7").map(|_| ())
+        crate::api::Api::connect("sample/cart").map(|_| ())
     }
 
     #[test]
@@ -479,11 +480,16 @@ mod tests {
                 return Ok(response(200,json!({"token_type":"Bearer","access_token":"new-access","refresh_token":"new-refresh","expires_in":86400})));
             }
             assert!(req.headers.contains(&("Authorization".into(),"Bearer new-access".into())));
+            if req.url.ends_with("/repositories/sample%2Fcart") { return Ok(response(200, json!({"id":7}))); }
             Ok(response(200,json!({"id":"me","lastOrganization":"org"})))
         });
         connect().unwrap();
         connect().unwrap();
-        assert_eq!(h.requests().len(), 3);
+        assert_eq!(h.requests().len(), 5);
+        assert_eq!(
+            h.requests().iter().filter(|r| r.url == TOKEN_URL).count(),
+            1
+        );
         assert!(
             !host::storage::get(SESSION)
                 .unwrap()
@@ -502,8 +508,14 @@ mod tests {
     fn late_unauthorized_reads_share_a_single_renewal_and_retry_once() {
         use crate::model::{ListQuery, ListState};
         let h = signed_in(None);
-        h.on_fetch(|_| Ok(response(200, json!({"id":"me","lastOrganization":"org"}))));
-        let api = crate::api::Api::connect(None, "7").unwrap();
+        h.on_fetch(|req| {
+            if req.url.ends_with("/repositories/sample%2Fcart") {
+                Ok(response(200, json!({"id":7})))
+            } else {
+                Ok(response(200, json!({"id":"me","lastOrganization":"org"})))
+            }
+        });
+        let api = crate::api::Api::connect("sample/cart").unwrap();
         h.on_fetch(|req| {
             if req.url == TOKEN_URL {
                 return Ok(response(200,json!({"token_type":"Bearer","access_token":"new-access","refresh_token":"new-refresh","expires_in":86400})));

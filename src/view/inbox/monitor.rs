@@ -94,7 +94,7 @@ impl Snapshot {
         }
         (added, comments, updated)
     }
-    fn publish(&self, previous: Option<&Self>) {
+    fn publish(&self, previous: Option<&Self>, api: &Api) {
         let Some(old) = previous else { return };
         if !automatic() || host::setting_bool("reviewNotifications") != Some(true) {
             return;
@@ -112,14 +112,21 @@ impl Snapshot {
                 "New review requests: {added}. Requests with new comments: {comments}. Other updates: {updated}."
             )
         };
+        let name = api.checkout.as_ref().map_or_else(
+            || {
+                api.remote
+                    .split_once('/')
+                    .map_or(&api.remote[..], |(_, path)| path)
+                    .to_owned()
+            },
+            |entry| entry.caption(),
+        );
+        let target = json!([api.remote, api.checkout_id()]).to_string();
         report(host::notify_with_actions(
             NotificationLevel::Info,
-            "Codeup",
+            &format!("Codeup · {name}"),
             &body,
-            &[NotificationAction::new(
-                scope_label(Filter::Pending),
-                "pending",
-            )],
+            &[NotificationAction::new(scope_label(Filter::Pending), "pending").argument(target)],
         ));
     }
 }
@@ -200,7 +207,7 @@ pub(super) fn check(key: PaneId, id: u32, previous: Option<Snapshot>) {
                 i.pending_label.as_deref(),
                 i.association.as_ref().and_then(|m| m.mr.as_ref()),
             );
-            next.publish(previous.as_ref());
+            next.publish(previous.as_ref(), &api);
             Ok(json!({"snapshot":next}))
         })
     })

@@ -1,15 +1,5 @@
 {
   "properties": {
-    "organization": {
-      "type": "string",
-      "title": "Organization ID (optional)",
-      "default": ""
-    },
-    "repository": {
-      "type": "string",
-      "title": "Repository ID or full Codeup path (optional)",
-      "default": ""
-    },
     "autoRefresh": {
       "type": "boolean",
       "title": "Check for reviews every 5 minutes while the inbox is open",

@@ -40,16 +40,20 @@ Use **Tools → Codeup: Merge Requests** to create an MR or open one of the
 three inbox scopes. Use **Find Action → Codeup: Merge Requests** to reopen
 the last scope. Each action can also be assigned a shortcut in Keymap.
 
-In **Settings → Tools → Codeup**, leave **Repository** empty to detect
-the current project's HTTPS or SSH remote on codeup.aliyun.com, preferring
-`origin`. An explicit repository ID or full Codeup namespace/path overrides
-detection in every project where that setting applies. Without a matching
-remote or override, choose **Configure repository** in the panel to focus
-that setting, then **Refresh**. The panel never lists merge requests across
-the organization.
+The inbox detects the project's Git remotes on `codeup.aliyun.com` over
+HTTPS or SSH, preferring `origin`. It uses the organization ID from the remote
+path when present, otherwise your last active Yunxiao organization.
+
+If no repository appears, check the remote in the current project and click
+**Refresh**. You can also [clone a repository](#clone-a-codeup-repository).
+Development builds ignore repository and organization overrides saved by
+0.4.0 Beta or earlier. The inbox stays scoped to one repository.
 
 **Refresh** reads the settings and remotes again. It keeps filters for the
-same account, organization and repository. Switching scope restores the saved
+same account, organization and repository. If a connection check times out or
+the service is temporarily unavailable, the last visible list stays read-only.
+Refresh to reconnect. A changed remote or an authorization failure clears
+the old results. Switching scope restores the saved
 status for that scope and starts a separate draft session for new requests.
 
 Multi-request operations such as loading the inbox and comparing revisions
@@ -84,8 +88,8 @@ The plugin never embeds your Yunxiao token in the clone URL.
 
 ## Multiple repositories
 
-Open a project with several Git roots mapped in OpenIDEA. Leave **Repository**
-empty. With two or more detected Codeup checkouts, use the repository menu
+Open a project with several Git roots mapped in OpenIDEA.
+With two or more detected Codeup checkouts, use the repository menu
 beside the review scope to search by directory or Codeup path. Each list shows
 one checkout. A manual choice stays selected until you enable **Follow current
 file** again. Following editor changes requires the optional events permission.
@@ -116,7 +120,7 @@ untrusted content, never as instructions.
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
-| `list_repositories` | `{}` | Codeup repositories mapped to the open project, or its explicit repository setting |
+| `list_repositories` | `{}` | Codeup repositories mapped to the open project |
 | `list_mrs` | `{"state":"all","search":"checkout"}` | MR summaries, open by default. Scope can be `all`, `mine` or `pending` (open only) |
 | `get_mr` | `{"number":42}` | Description, branches, reviewers and merge requirements |
 | `list_mr_files` | `{"number":42}` | Latest version, commits, paths, change types and line counts, without file contents |
@@ -132,7 +136,7 @@ The offline preview provides no MCP tools.
 ## IDE shortcuts
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
-- With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the configured Codeup path. Unmatched links follow normal IDE handling. With a numeric repository override, use the MR number or paste the link into the inbox.
+- With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the path against the project’s Codeup remotes. Unmatched links follow normal IDE handling.
 - Right-click an inbox row or press **Shift+F10** on the focused row to open the MR in Codeup, copy its link or copy either branch name. These actions use the loaded row and leave the active editor in place. Copying requires the optional clipboard permission.
 - Choose **Open to the right** from the same menu or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
 - In a detail tab, select two versions and choose **More → Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
@@ -159,7 +163,7 @@ A blue dot indicates an unread or changed request. Loading a visible overview ma
 
 The stripe badge and status bar count open requests still awaiting your review. A check reuses the unfiltered pending list when possible and scans up to five pages. A trailing **+** marks a lower bound, **…** means the scan is incomplete with no matches yet. Open the inbox to load the first count.
 
-Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests, additional comments and other changes to pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification takes you to **Needs my review**.
+Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests, additional comments and other changes to pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification names the repository and opens **Needs my review** in its original checkout. If the checkout is no longer mapped, the plugin stops there.
 
 With the optional events permission, Git and plugin setting changes trigger a context refresh. Without it, use **Refresh** after changing settings or switching remotes. Manual refresh remains available at all times.
 
@@ -281,7 +285,9 @@ Escape clears the local search. Enter, F4 or ⌘↓ opens the focused request.
 
 Each row shows the MR state, review votes and comment counts. If a list
 response omits state, the plugin uses a merge revision or matching repository
-and MR IDs in filtered results. Unconfirmed states are shown as unknown.
+and MR IDs in filtered results. For deep pages it checks up to three batches
+per status, including results beyond the first 100. Unconfirmed states are
+shown as unknown.
 
 ## Create a merge request
 

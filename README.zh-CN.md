@@ -14,7 +14,7 @@
 2. 打开 Git 远端指向 Codeup 的项目，在 **Codeup** 工具窗口选择「登录云效」，在浏览器中核对并确认授权。同一安装中的多个仓库共用一次登录。
 3. 从列表选择 MR，或用「云端搜索」输入标题、编号或链接。单击文件在当前页预览，双击文件打开独立 Diff 编辑器查看讨论。
 
-如果没有识别到仓库，点击「配置代码库」，填写 Codeup 仓库路径或 ID 后刷新。也可以直接在 OpenIDEA 中[克隆 Codeup 仓库](docs/user-guide.md#clone-a-codeup-repository)。
+如果没有识别到仓库，请确认当前项目有指向 `codeup.aliyun.com` 的 Git 远端，然后点击「刷新」。也可以直接在 OpenIDEA 中[克隆 Codeup 仓库](docs/user-guide.md#clone-a-codeup-repository)。
 
 **从 0.3.0 升级**时，直接更新即可保留登录信息和本地数据。按需选择新增的 IDE 事件和 Codeup 链接权限。如果原来的新建页提示已失效，关闭该页后回到原仓库，从原入口（列表或 Git 分支菜单）再次新建 MR，即可恢复已保存的草稿。
 
@@ -23,7 +23,7 @@
 | 功能 | 0.4.0 Beta 支持的操作 |
 | --- | --- |
 | [账号与登录](docs/user-guide.md#connect-to-codeup) | 浏览器 OAuth 登录、自动续期、个人令牌。多个仓库共用登录，Local 开发版的 OAuth 凭据独立保存。 |
-| [仓库接入](docs/user-guide.md#clone-a-codeup-repository) | 按 Git 远端识别仓库，或手动指定路径或 ID。按组织浏览仓库，通过 SSH 或 HTTPS 克隆。 |
+| [仓库接入](docs/user-guide.md#clone-a-codeup-repository) | 按 Git 远端自动识别仓库。按组织浏览仓库，通过 SSH 或 HTTPS 克隆。 |
 | [多仓库工作区](docs/user-guide.md#multiple-repositories) | 切换工作目录，分别保留筛选、选中项和草稿。授权 `events` 和 `editor.read` 后可跟随当前文件切换仓库。 |
 | [MR 列表](docs/user-guide.md#find-a-merge-request) | 切换「我发起的」「待我评审」「全部合并请求」。查看状态计数、分支、冲突和未解决讨论。 |
 | [搜索与筛选](docs/user-guide.md#recent-searches-and-current-branch) | 按标题、编号或链接查找。按状态、发起人、评审人、类型、目标分支、类标和创建日期筛选，复用最近 10 组搜索和筛选。 |

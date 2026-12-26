@@ -1,8 +1,8 @@
 {
   "Codeup: Merge Requests": "Codeup：合并请求",
   "Yunxiao personal access token": "云效个人访问令牌",
-  "Organization ID (optional)": "组织 ID（可选）",
-  "Repository ID or full Codeup path (optional)": "代码库 ID 或 Codeup 完整路径（可选）",
+  "Yunxiao browser sign-in (Local)": "云效浏览器登录（Local）",
+  "Yunxiao automatic renewal (Local)": "云效自动续期（Local）",
   "Yunxiao browser sign-in": "云效浏览器登录",
   "Yunxiao automatic renewal": "云效自动续期",
   "Saved by browser sign-in. Clear both browser credentials to sign out.": "浏览器登录后自动保存。退出登录时请清除两项浏览器凭据。",
