@@ -29,7 +29,6 @@ const strings = {
   nobody: ["No reviewers", "暂无评审人"], noCommits: ["No commits", "暂无提交"],
   filesFailed: ["Could not load changed files", "文件改动加载失败"],
   commitsFailed: ["Could not load commits", "提交记录加载失败"],
-  aiNeedsFiles: ["File statistics unavailable", "暂时无法获取文件统计"],
   noFiles: ["No changed files", "暂无文件改动"], version: ["Version ", "版本"],
   base: ["Target ", "目标版本"], changed: ["Updated target branch", "更新目标分支"],
   added: ["Added", "新增"],
@@ -169,7 +168,6 @@ async function loadTree(m) {
   const root = $("paths");
   root.inert = true;
   root.setAttribute("aria-busy", "true");
-  $("ai").disabled = true;
   try {
     const tree = await ask("fileTree");
     if (current !== m) return;
@@ -201,7 +199,6 @@ function renderTree(m) {
   totals.replaceChildren();
   totals.hidden = !!m.treeError || (!!tree && !tree.totals);
   if (tree?.totals) totals.append(node("strong", "plus", "+" + tree.totals.added), node("strong", "minus", "−" + tree.totals.deleted));
-  updateAiLimit(m);
   const root = $("paths");
   root.inert = false;
   root.removeAttribute("aria-busy");
@@ -794,7 +791,6 @@ async function start() {
   const tab = await initTab(onTabEvent);
   inboxWindow = tab.window;
   inboxCheckout = tab.checkout;
-  $("local-compare").onclick = () => run(() => ask("localCompare"));
   tabVisible = tab.visible;
   restoreSession = recoverRequest;
   for (const el of document.querySelectorAll("[data-text]")) el.textContent = t(el.dataset.text);

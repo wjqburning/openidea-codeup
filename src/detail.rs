@@ -1,14 +1,13 @@
 //! Public display data for a single request. API credentials and diff bodies stay in Rust.
 use crate::{
     api::{Api, ChangedLines},
-    creation,
     model::{Comment, Commit, Mr, Pair, Patch, Side},
     report,
     tree::Files,
 };
 use serde_json::{Value, json};
 
-pub fn file_summary(mr: &Mr, files: &Files) -> Value {
+pub fn file_summary(files: &Files) -> Value {
     let mut totals = ChangedLines::default();
     for change in &files.changes {
         totals.include(change);
@@ -28,8 +27,7 @@ pub fn file_summary(mr: &Mr, files: &Files) -> Value {
         .collect::<Vec<_>>();
     json!({
         "files":entries,"count":files.changes.len(),
-        "totals":(!totals.incomplete).then(||json!({"added":totals.added,"deleted":totals.deleted})),
-        "aiLimit":creation::ai_review_limit(files.changes.len(), &totals, mr.ahead.unwrap_or(0))
+        "totals":(!totals.incomplete).then(||json!({"added":totals.added,"deleted":totals.deleted}))
     })
 }
 
@@ -80,7 +78,7 @@ pub fn overview(
         "canMerge":latest && mr.can_merge(),
         "fastForward":mr.support_merge_fast_forward_only==Some(true),
         "versions":versions,"left":pair.left.patch_set_biz_id,"right":pair.right.patch_set_biz_id,
-        "tree":files.map(|f|file_summary(mr,f))
+        "tree":files.map(file_summary)
     })
 }
 

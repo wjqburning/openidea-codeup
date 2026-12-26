@@ -11,8 +11,7 @@ const actionStrings = {
   resolveThread: ["Resolve discussion", "解决讨论"], reopenThread: ["Reopen discussion", "重新打开讨论"],
   unlinkItem: ["Unlink work item", "解除工作项关联"], manageItem: ["Link or unlink work item", "关联或解除关联工作项"],
   editTitle: ["Edit title", "编辑标题"], editDescription: ["Edit description", "编辑描述"],
-  addDescription: ["Add description", "点击添加"], generate: ["Generate in Codeup", "生成描述"],
-  assistant: ["Yunxiao AI", "云效 AI 助手"], requestReview: ["Request review", "请求评审"],
+  addDescription: ["Add description", "点击添加"],
   linkedItems: ["Work items", "关联工作项"], linkItem: ["Link work item", "关联工作项"],
   viewItems: ["View in Codeup", "在云效查看全部"], reviewOptions: ["Review options", "评审选项"],
   subscribers: ["Subscribers", "订阅人"], noSubscribers: ["No subscribers", "暂无订阅人"],
@@ -28,8 +27,7 @@ const actionStrings = {
   keep: ["The source branch will be kept.", "合并后保留源分支。"], method: ["Merge method", "合并方式"],
   normal: ["Merge commit", "普通合并"], squash: ["Squash", "压缩合并"], rebase: ["Rebase", "变基合并"],
   fast: ["Fast-forward only", "仅快进合并"], latestOnly: ["Use the latest target and source versions.", "请切换到最新目标版本和源版本。"],
-  download: ["Download merge request", "下载合并请求"], newBranch: ["Check out a new branch", "下载并检出到新分支"],
-  detached: ["Check out the commit", "下载并检出到提交号"], pull: ["Pull into current branch", "下载并拉取到当前分支"],
+  download: ["Download merge request", "下载合并请求"],
   patch: ["Patch archive", "补丁（Patches）文件"], diff: ["Diff archive", "差异（Diff）文件"],
   reuseWorktree: ["Open existing worktree…", "打开已有工作树…"],
   local: ["Resolve in OpenIDEA", "在本地解决冲突"],
@@ -396,15 +394,6 @@ async function editDescription() {
 
 function downloads() {
   const fields = [];
-  const source = current.versions.find(p => p.id === current.right && p.source);
-  if (source) {
-    const ref = "origin refs/changes/" + current.number + "/" + source.version;
-    for (const [name, cmd] of [
-      ["newBranch", "git fetch " + ref + " && git checkout -b change-" + current.number + " FETCH_HEAD"],
-      ["detached", "git fetch " + ref + " && git checkout FETCH_HEAD"],
-      ["pull", "git pull " + ref],
-    ]) fields.push(node("span", "", t(name)), node("pre", "command", cmd));
-  }
   for (const file of ["patch", "diff"]) {
     const download = button(t(file), () => {
       $("operation").close();
@@ -446,11 +435,10 @@ function actionVisibility(m, name) {
   $("edit-title").hidden = !(live && m.canEditMetadata);
   $("review-actions").hidden = $("merge-tip").hidden = !(live && m.active);
   $("more-actions").hidden = sample;
-  $("local-compare").hidden = !live;
   $("source-compare").hidden = !live;
   $("source-actions").hidden = sample;
   $("source-ref").disabled = sample;
-  $("source-worktree").hidden = $("review-worktree").hidden = !live || !m.canReviewWorktree;
+  $("source-worktree").hidden = !live || !m.canReviewWorktree;
   $("lifecycle").classList.toggle("danger", m.active);
   $("download").hidden = !live;
   $("delete-source").hidden = !live || m.state !== "MERGED" || !sameRepositorySource(m) || m.sourceExists !== true;
@@ -476,9 +464,9 @@ function displayActions(m) {
     m.requirements === false ? t("mergeTip") : t("unavailable");
   for (const menu of detailMenus) menu.close();
   const editable = m.canEditMetadata;
-  $("edit-description").hidden = $("generate").hidden = !editable;
+  $("edit-description").hidden = !editable;
   $("edit-description").textContent = t(m.description.html || m.description.text ? "editDescription" : "addDescription");
-  $("ai-section").hidden = $("add-item").hidden = $("label-picker").hidden = !editable;
+  $("add-item").hidden = $("label-picker").hidden = !editable;
   $("reviewer-picker").hidden = !editable || !m.reviewers.every(r => r.userId);
   const people = m.subscribers;
   $("subscriber-section").hidden = !Array.isArray(people);
@@ -487,12 +475,6 @@ function displayActions(m) {
   $("subscribe").textContent = t(people?.some(p => p.userId === m.viewer) ? "unsubscribe" : "subscribe");
   $("subscribers").replaceChildren(...(people || []).map(p => person(p.name, "")));
   if (!people?.length) $("subscribers").append(node("span", "muted", t("noSubscribers")));
-}
-
-function updateAiLimit(m) {
-  $("ai").disabled = !m.latest || !m.tree || !!m.tree.aiLimit;
-  $("ai-reason").textContent = !m.latest ? t("latestOnly") : m.treeError ? t("aiNeedsFiles") : m.tree?.aiLimit || "";
-  $("ai-tip").title = $("ai-reason").textContent || t("external");
 }
 
 function renderLabels() {
@@ -542,33 +524,32 @@ function prepareActions() {
     const anchor = $(id);
     bindMenu(anchor, $(anchor.getAttribute("aria-controls")));
   }
-  for (const [menu, item] of [["more-options", "review-worktree"], ["source-options", "source-worktree"]]) {
-    const options = $(menu);
-    new MutationObserver(async () => {
-      if (options.hidden || !current) return;
-      if (menu === "more-options") void verifySource(current);
-      else {
-        options.style.left = "0px";
-        const overflow = options.getBoundingClientRect().right + 8 - document.documentElement.clientWidth;
-        if (overflow > 0) options.style.left = -overflow + "px";
-      }
-      const action = $(item);
-      if (action.hidden) return;
-      const at = revision;
-      action.textContent = t("reviewWorktree");
-      action.title = "";
-      try {
-        const exists = await ask("worktreeStatus");
-        if (revision === at && exists) action.textContent = t("reuseWorktree");
-      } catch (error) {
-        if (revision === at) action.title = error.message;
-      }
-    }).observe(options, { attributes: true, attributeFilter: ["hidden"] });
-  }
+  const more = $("more-options");
+  new MutationObserver(() => {
+    if (!more.hidden && current) void verifySource(current);
+  }).observe(more, { attributes: true, attributeFilter: ["hidden"] });
+
+  const options = $("source-options");
+  new MutationObserver(async () => {
+    if (options.hidden || !current) return;
+    options.style.left = "0px";
+    const overflow = options.getBoundingClientRect().right + 8 - document.documentElement.clientWidth;
+    if (overflow > 0) options.style.left = -overflow + "px";
+    const action = $("source-worktree");
+    if (action.hidden) return;
+    const at = revision;
+    action.textContent = t("reviewWorktree");
+    action.title = "";
+    try {
+      const exists = await ask("worktreeStatus");
+      if (revision === at && exists) action.textContent = t("reuseWorktree");
+    } catch (error) {
+      if (revision === at) action.title = error.message;
+    }
+  }).observe(options, { attributes: true, attributeFilter: ["hidden"] });
   $("source-copy").onclick = () => copyReference("source");
-  $("source-compare").onclick = $("local-compare").onclick;
-  $("timings").onclick = showTimings;
-  $("source-worktree").onclick = $("review-worktree").onclick = () => run(() => ask("reviewWorktree"));
+  $("source-compare").onclick = () => run(() => ask("localCompare"));
+  $("source-worktree").onclick = () => run(() => ask("reviewWorktree"));
   $("approve").onclick = () => review("PASS");
   $("reject").onclick = () => review("NOT_PASS");
   $("merge").onclick = mergeRequest;
@@ -593,7 +574,7 @@ function prepareActions() {
   $("edit-title").onclick = () => editTitle(false);
   $("edit-description").onclick = editDescription;
   $("download").onclick = downloads;
-  for (const id of ["generate", "ai", "view-items", "remove-labels"]) {
+  for (const id of ["view-items", "remove-labels"]) {
     $(id).append(iconNode("external-link"));
     $(id).title = t("external");
     $(id).onclick = () => $("web").click();

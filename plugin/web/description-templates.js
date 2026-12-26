@@ -4,7 +4,6 @@
 const builtInTemplates = [
   {
     name: ["Standard template", "标准模板"],
-    icon: "snippet",
     text: `
 ## 本次变更
 <!-- 用一句话说明谁会看到什么变化。 -->
@@ -22,7 +21,6 @@ const builtInTemplates = [
   },
   {
     name: ["Detailed template", "详细模板"],
-    icon: "search",
     text: `
 ## 背景与范围
 <!-- 描述当前限制、要解决的问题，以及本次不涉及的部分。 -->
@@ -45,7 +43,6 @@ const builtInTemplates = [
   },
   {
     name: ["Bug description template", "缺陷描述模板"],
-    icon: "debug",
     text: `
 ## 触发条件
 <!-- 记录受影响的版本、环境和必要的初始状态。 -->

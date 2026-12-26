@@ -60,39 +60,35 @@ impl Draft {
 impl BranchComparison {
     // Codeup central defaults. Exact limits are inclusive.
     pub(crate) fn ai_review_limit(&self) -> Option<String> {
-        ai_review_limit(self.diffs.len(), &self.lines, self.commits.len() as u64)
+        let files = self.diffs.len();
+        let changes = &self.lines;
+        let commits = self.commits.len() as u64;
+        const FILES: usize = 200;
+        const LINES: u64 = 20_000;
+        const COMMITS: u64 = 1_000;
+        let mut reasons = Vec::new();
+        let lines = changes.added.saturating_add(changes.deleted);
+        if files > FILES {
+            reasons.push(format!(
+                "{} ({files}/{FILES})",
+                tr("Too many changed files", "变更文件数超过限制")
+            ));
+        }
+        if lines > LINES {
+            let minimum = if changes.incomplete { "≥" } else { "" };
+            reasons.push(format!(
+                "{} ({minimum}{lines}/{LINES})",
+                tr("Too many changed lines", "变更行数超过限制")
+            ));
+        }
+        if commits > COMMITS {
+            reasons.push(format!(
+                "{} ({commits}/{COMMITS})",
+                tr("Too many commits", "提交数超过限制")
+            ));
+        }
+        (!reasons.is_empty()).then(|| reasons.join(tr(". ", "；")) + tr(".", "。"))
     }
-}
-pub(crate) fn ai_review_limit(
-    files: usize,
-    changes: &crate::api::ChangedLines,
-    commits: u64,
-) -> Option<String> {
-    const FILES: usize = 200;
-    const LINES: u64 = 20_000;
-    const COMMITS: u64 = 1_000;
-    let mut reasons = Vec::new();
-    let lines = changes.added.saturating_add(changes.deleted);
-    if files > FILES {
-        reasons.push(format!(
-            "{} ({files}/{FILES})",
-            tr("Too many changed files", "变更文件数超过限制")
-        ));
-    }
-    if lines > LINES {
-        let minimum = if changes.incomplete { "≥" } else { "" };
-        reasons.push(format!(
-            "{} ({minimum}{lines}/{LINES})",
-            tr("Too many changed lines", "变更行数超过限制")
-        ));
-    }
-    if commits > COMMITS {
-        reasons.push(format!(
-            "{} ({commits}/{COMMITS})",
-            tr("Too many commits", "提交数超过限制")
-        ));
-    }
-    (!reasons.is_empty()).then(|| reasons.join(tr(". ", "；")) + tr(".", "。"))
 }
 
 #[derive(Deserialize)]

@@ -14,13 +14,13 @@ Headless Chrome with simulated Codeup responses.
 
 ![Reusing recent searches and filter combinations](codeup-history.png)
 
-![View-local performance report with simulated HTTP waits](codeup-timings.png)
+![Built-in templates and a repository template in one menu](description-templates.png)
 
 ![Duplicate request warning and shortcut in the creation form](codeup-duplicate.png)
 
 ![Member picker showing your account and distinguishing two members with the same name](member-picker.png)
 
-![Local comparison and separate worktree review in the request menu](codeup-comparison-menu.png)
+![Local comparison and separate worktree review in the source branch menu](codeup-comparison-menu.png)
 
 ![Review progress, file search and mapped discussions](reading-flow.png)
 
@@ -107,10 +107,10 @@ work items and draft comments in place until their requests finish.
 
 ## Unlinked project · 未关联代码库
 
-The connected inbox offers a shortcut to the repository setting.
+The inbox shows a notice and a refresh action when no Codeup remote is detected.
 This example uses a simulated project in headless Chrome.
 
-![Configure the repository from the inbox](inbox-settings.png)
+![Inbox without a Codeup remote](inbox-settings.png)
 
 ## Earlier integration prototype · 早期集成原型
 

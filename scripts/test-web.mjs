@@ -22,6 +22,10 @@ async function open(name, locale = "en", versions, source, visible = true, curre
         { id: "two", sha: "c".repeat(40), version: 2, source: true }],
       sameRepo: true, canReviewWorktree: true, base: true, left: "base", right: "two", canMerge: true, fastForward: true, canReject: true, canApprove: true,
     };
+    for (const patch of overview.versions) {
+      const side = patch.source ? ["Source", "源"] : ["Target", "目标"];
+      patch.label = side[locale.startsWith("zh") ? 1 : 0] + " v" + patch.version + " · " + patch.sha.slice(0, 8);
+    }
     if (versions) {
       overview.versions = versions;
       overview.right = "three";
@@ -107,6 +111,7 @@ async function open(name, locale = "en", versions, source, visible = true, curre
           case "checkDuplicate": return reply(window.duplicate || {partial:false});
           case "openExisting":
           case "reviewWorktree":
+          case "archive":
           case "localCompare":
           case "web": return reply(null);
           case "picker":
@@ -193,7 +198,9 @@ async function open(name, locale = "en", versions, source, visible = true, curre
           case "copySha":
             if (window.blockCopy) return window.receive(JSON.stringify({ id: r.id, error: "Clipboard denied" }));
             return reply(null);
-          case "localForm": return reply(sessionStorage.expired ? {expired:true} : JSON.parse(sessionStorage.getItem("localForm")));
+          case "localForm":
+            if (sessionStorage.failRead) return window.receive(JSON.stringify({id:r.id,error:"Storage unavailable"}));
+            return reply(sessionStorage.expired ? {expired:true} : JSON.parse(sessionStorage.getItem("localForm")));
           case "saveForm": {
             if (window.failSave) return window.receive(JSON.stringify({id:r.id,error:"Draft changed"}));
             const save = () => { sessionStorage.setItem("localForm",JSON.stringify(r.form)); reply(null); };
@@ -297,22 +304,39 @@ async function sharedMrControls() {
     const menu = create ? "#templates .picker-menu" : "#more-options";
     await p.waitForSelector(menu + " button:focus");
     if (!create) {
-      assert(await p.isVisible("#local-compare"));
-      assert(await p.isVisible("#review-worktree"));
-      await p.locator(menu).screenshot({path:"target/codeup-comparison-menu.png"});
+      assert(await p.isVisible("#web"));
+      assert(await p.isVisible("#download"));
+      assert.equal(await p.locator("#local-compare, #review-worktree, #timings, #generate, #ai-section").count(), 0);
+      assert(!await p.evaluate(() => sent.some(r => r.action === "worktreeStatus")));
     }
     await p.keyboard.press("End");
     await p.keyboard.press("Escape");
     assert(await p.isHidden(menu));
     assert(await p.locator(anchor).evaluate(el => el === document.activeElement));
     if (!create) {
+      for (const [index, file] of ["patch", "diff"].entries()) {
+        await p.click("#more");
+        await p.click("#download");
+        const files = p.locator("#operation-content button");
+        assert.deepEqual(await files.allTextContents(), ["Patch archive", "Diff archive"]);
+        assert.doesNotMatch(await p.innerText("#operation-content"), /git (fetch|pull|checkout)/);
+        await files.nth(index).click();
+        assert.equal(await p.evaluate(() => sent.filter(r => r.action === "archive").at(-1).file), file);
+      }
       await p.click("#more");
-      await p.click("#review-worktree");
+      await p.click("#web");
+      assert.equal(await p.evaluate(() => sent.at(-1).action), "web");
+      await p.press("#source-ref", "ArrowDown");
+      await p.waitForSelector("#source-copy:focus");
+      assert(await p.isVisible("#source-compare"));
+      assert(await p.isVisible("#source-worktree"));
+      await p.locator("#source-options").screenshot({path:"target/codeup-comparison-menu.png"});
+      await p.click("#source-worktree");
       const [worktree] = await p.evaluate(() => sent.filter(r => r.action === "reviewWorktree"));
       assert.equal(worktree.revision, 1);
       assert(!("path" in worktree || "sha" in worktree));
-      await p.click("#more");
-      await p.click("#local-compare");
+      await p.click("#source-ref");
+      await p.click("#source-compare");
       assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "localCompare").map(r => r.revision)), [1]);
     }
 
@@ -350,7 +374,6 @@ async function dropdownHeights() {
       ["#source-picker", "#source-options .option"],
       ["#target-picker", "#target-options .option"],
       ["#templates summary", "#repository-templates button"],
-      ["#more-templates summary", "#more-template-options button"],
       ["#label-picker .add-choice", "#label-picker .option"],
       ["#work-item", ".resource-option"],
       ["#project-picker", "#work-item-picker .option:not(.resource-option)"],
@@ -454,12 +477,12 @@ async function memberProfiles() {
 
 async function descriptionTemplates() {
   const p = await open("create-mr", "zh-CN");
-  const names = ["标准模板", "详细模板", "缺陷描述模板", "功能开发模板", "优化改进模板", "提交说明"];
+  const names = ["标准模板", "详细模板", "缺陷描述模板", "功能开发模板", "优化改进模板"];
   const editor = p.locator("#description");
-  const shortcuts = p.locator("#template-shortcuts > button");
-  await shortcuts.first().waitFor();
-  assert.deepEqual(await shortcuts.locator("small").allTextContents(), Array(3).fill("内置模板"));
-  await p.locator(".description-editor").screenshot({path:"target/description-templates.png"});
+  await editor.waitFor();
+  assert.equal(await p.locator("#template-shortcuts, #more-templates").count(), 0);
+  assert(await p.isDisabled("#commit-notes"));
+  const emptyHeight = (await editor.boundingBox()).height;
   await p.click("#reviewer-picker .add-choice");
   const additions = p.locator("#add-reviewers");
   await additions.locator("[data-id=alex]").waitFor();
@@ -507,29 +530,25 @@ async function descriptionTemplates() {
   assert.equal(await p.innerText("#selected-reviewers"), "Alex");
   await p.click("#selected-reviewers .chip");
   assert.equal(await p.locator("#selected-reviewers .chip").count(), 0);
-  await p.click("#more-templates summary");
-  const more = p.locator("#more-template-options button");
-  assert.deepEqual(await more.allTextContents(), names.slice(3));
-  assert(await more.last().isDisabled());
+  const options = p.locator("#built-in-templates button");
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "listTemplates")), false);
+  await p.click("#templates summary");
+  await p.waitForSelector("#repository-templates button");
+  assert.deepEqual(await options.allTextContents(), names);
+  await p.screenshot({path:"target/description-templates.png"});
   await p.keyboard.press("Escape");
-  assert(await more.first().isHidden());
+  assert(await options.first().isHidden());
   const markers = ["| 操作 | 预期 | 实测 |", "- [ ] 已覆盖异常输入与失败恢复", "## 最小复现", "## 用户场景", "## 效果对照"];
   for (const [index, marker] of markers.entries()) {
     await editor.fill("");
-    if (index < 3) {
-      await shortcuts.nth(index).click();
-    } else {
-      await p.click("#more-templates summary");
-      await more.nth(index - 3).click();
-    }
+    await p.click("#templates summary");
+    await options.nth(index).click();
     const body = await editor.inputValue();
     assert(body.startsWith("\n## ") && body.includes(marker) && body.includes("<!--"), names[index]);
-    assert(await p.isHidden("#template-shortcuts"));
+    assert.equal((await editor.boundingBox()).height, emptyHeight);
     await editor.fill("Draft");
     await editor.press("Home");
     await p.click("#templates summary");
-    const options = p.locator("#built-in-templates button");
     assert.deepEqual(await options.allTextContents(), names);
     await options.nth(index).click();
     assert.equal(await editor.inputValue(), "Draft" + body);
@@ -543,8 +562,8 @@ async function descriptionTemplates() {
   await p.getByRole("option", { name: "feature", exact: true }).click();
   await p.waitForFunction(() => document.querySelector("#source-value").textContent === "feature");
   await editor.fill("");
-  await p.click("#more-templates summary");
-  await more.last().click();
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "listTemplates").length), 1);
+  await p.click("#commit-notes");
   await p.evaluate(() => finishNotes());
   assert.match(await editor.inputValue(), /Fix receipt/);
   await p.close();
@@ -683,6 +702,9 @@ async function creation() {
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "submit")), false);
   const reviewerTop = () => p.locator("#reviewer-picker").evaluate(el => el.offsetTop);
   const top = await reviewerTop();
+  await p.check("#ai-review");
+  await p.waitForSelector("#conflict-status[data-state=unchecked] #retry-check");
+  assert.equal(await reviewerTop(), top);
   assert(await p.isEnabled("#submit"));
   await p.click("#commit-notes");
   assert(await p.isDisabled("#submit"));
@@ -754,6 +776,7 @@ async function creation() {
   await p.click("#submit");
   assert(await p.isDisabled("#submit"));
   assert.deepEqual(await filePanel.boundingBox(), before);
+  assert.equal(await p.evaluate(() => sent.find(r => r.action === "submit").draft.ai_review), true);
   await p.evaluate(() => rejectSubmit());
   assert.equal(await p.innerText("#status"), "Rejected test write");
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "submit").map(r => r.draft.work_items)), [["ITEM-1"]]);
@@ -1027,7 +1050,7 @@ async function independentReviewSections() {
   assert(await p.isHidden("#notice"));
   assert(await p.isHidden("#file-count"));
   assert(await p.isHidden("#change-totals"));
-  assert(await p.isDisabled("#ai"));
+  assert.equal(await p.locator("#ai, #generate").count(), 0);
   assert.match(await p.innerText("#markdown-preview"), /Keep the receipt/);
   await p.screenshot({path:"target/mr-file-limit.png"});
   await p.locator("#paths").getByText("Open in Codeup").click();
@@ -1090,12 +1113,12 @@ async function mergedCommitCount() {
   await rows.last().dblclick({ position: { x: 8, y: 10 } });
   assert.deepEqual(await p.evaluate(() => sent.filter(r => r.action === "commit").map(r => r.sha)), ["b".repeat(40)]);
   await p.waitForFunction(() => mounts.at(-1)?.[0] === "embedded");
-  assert(await p.locator("#local-compare").evaluate(button => button.hidden));
-  assert(await p.locator("#review-worktree").evaluate(button => button.hidden));
+  assert(await p.locator("#source-compare").evaluate(button => button.hidden));
+  assert(await p.locator("#source-worktree").evaluate(button => button.hidden));
   await p.getByRole("button", { name: "Back to commits" }).click();
   assert(await rows.last().isVisible());
-  assert(await p.locator("#local-compare").evaluate(button => !button.hidden));
-  assert(await p.locator("#review-worktree").evaluate(button => !button.hidden));
+  assert(await p.locator("#source-compare").evaluate(button => !button.hidden));
+  assert(await p.locator("#source-worktree").evaluate(button => !button.hidden));
   assert.equal(await requests(), before);
   await p.click("[data-page=overview]");
   await p.evaluate(() => {
@@ -1572,9 +1595,19 @@ async function draftRestore() {
   await p.waitForFunction(() => window.tabClosed);
   assert.equal(await p.evaluate(() => JSON.parse(sessionStorage.localForm).title), "Work in progress");
   assert(!await p.evaluate(() => sent.some(r => ["saveForm","submit","branches"].includes(r.action))));
-  await p.evaluate(() => { delete sessionStorage.expired; });
+  await p.evaluate(() => { delete sessionStorage.expired; sessionStorage.failRead = "1"; });
   await p.reload();
+  await p.getByText(/Storage unavailable/).waitFor();
+  await p.locator("footer").screenshot({path:"target/draft-read-retry.png"});
+  assert(await p.isDisabled("#title"));
+  assert(await p.isDisabled("#submit"));
+  assert(await p.evaluate(() => document.querySelector("#branches").inert));
+  assert(!await p.evaluate(()=>sent.some(r => ["saveForm","submit","branches"].includes(r.action))));
+  await p.evaluate(() => { delete sessionStorage.failRead; });
+  await p.click("#retry-draft");
   await p.getByText("已恢复本地草稿").waitFor();
+  assert(await p.isEnabled("#title"));
+  assert.equal(await p.evaluate(() => sent.filter(r=>r.action==="localForm").length), 2);
   assert.equal(await p.inputValue("#title"),"Work in progress");
   assert.equal(await p.inputValue("#description"),"**Local** text");
   assert.equal(await p.innerText("#source-value"),"feature");
@@ -1611,7 +1644,7 @@ async function readingFlow() {
     return load();
   });
   await p.waitForSelector("#more-activity");
-  assert.match(await p.innerText("#review-update"), /自上次评审以来的改动/);
+  assert.match(await p.innerText("#review-update"), /自上次评审以来的改动 · 源 v1 · bbbbbbbb → 源 v2 · cccccccc/);
   assert(await p.locator("#timeline .comment").count()<46);
   await p.click("#more-activity");
   assert.equal(await p.locator("#timeline .comment").count(),46);
@@ -2612,7 +2645,7 @@ async function inbox() {
       if(action==="scope") scopes.forEach(s=>s.selected=s.id===key);
       const data=action==="filter"?{selected:[],rows:[{id:"a",name:"Alex"}]}:
         action==="lookup"?{rows:[{id:"b",name:"Sam"}]}:{review,scopes,connected:true,locale:"zh-CN"};
-      receive(JSON.stringify({id,data:action==="preload"?null:data,timing:{calls:2,network:83,plugin:3.25}}));
+      receive(JSON.stringify({id,data:action==="preload"?null:data}));
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
@@ -2622,13 +2655,10 @@ async function inbox() {
   await p.waitForFunction(()=>sent.some(m=>m.action==="preload"&&m.key.list===17&&m.key.row==="mr:1:3"));
   assert(!await p.evaluate(()=>sent.some(m=>m.action==="select")));
   await p.click("#scope");
-  await p.getByText("耗时报告",{exact:true}).click();
-  await p.waitForSelector("dialog.timings");
-  assert.match(await p.innerText("dialog.timings"),/83\.0/);
-  assert(!await p.innerText("dialog.timings").then(text=>text.includes("mr:1:3")));
-  await p.screenshot({path:"target/codeup-timings.png"});
+  await p.waitForSelector("#options .choices");
+  assert.doesNotMatch(await p.innerText("#options"), /耗时报告|插件权限/);
   await p.keyboard.press("Escape");
-  await p.waitForSelector("dialog.timings",{state:"detached"});
+  await p.waitForSelector("#options", {state:"hidden"});
   await p.click("[data-control=clear-reviewer]");
   assert.deepEqual(await p.evaluate(()=>sent.at(-1)),{action:"button",key:"clear-reviewer"});
   assert(!await p.isVisible("[data-control=clear-reviewer]"));

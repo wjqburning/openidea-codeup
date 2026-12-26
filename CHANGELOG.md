@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Detect repositories from the open project’s Codeup Git remotes only. The plugin no longer reads manual repository or organization overrides. Check the remote before upgrading if you relied on either setting.
+
+- Keep new MR forms locked until the local draft loads and offer a retry when storage fails.
+- Keep the last inbox visible during temporary connection failures. Open review notifications in their original checkout.
+- Check additional status batches for older list responses missing MR states.
+
+- Find local comparison and worktree review in the source branch menu and plugin permissions in the status bar. Keep both archive downloads without checkout commands.
+- Use one description template menu and a separate commit notes button. Keep the AI review option on creation. Use **Open in Codeup** for web-only AI actions on existing requests.
+- Remove the performance report and its per-request timing data.
+
 ## 0.4.0 Beta
 
 Requires OpenIDEA 0.1.63 or later with plugin API 1.26. The connected build adds optional IDE events and Codeup link handling. Existing OpenAPI network access is unchanged.

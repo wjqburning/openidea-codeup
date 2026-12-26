@@ -712,7 +712,6 @@ impl Editor {
             }
             Action::FileTree => {
                 let mut data = crate::detail::file_summary(
-                    &r.mr,
                     r.files.as_ref().ok_or_else(crate::actions::stale)?,
                 );
                 r.reading_tree(api, &mut data).unwrap_or_else(reading::warn);

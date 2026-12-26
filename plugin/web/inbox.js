@@ -25,7 +25,6 @@ const strings = {
   markRead: ["Mark as read", "标为已读"],
   markUnread: ["Mark as unread", "标为未读"],
   beside: ["Open to the right", "在右侧打开"],
-  permissions: ["Plugin permissions", "插件权限"],
   onlyMatches: ["Show only matches", "只看匹配项"],
   repositories: ["Search repositories", "搜索代码库"],
   follow: ["Follow active file", "跟随当前文件"],
@@ -677,13 +676,11 @@ $("scope").onclick = () => {
     item.dataset.control = "list-options";
     list.append(item);
   }
-  if (connected) list.append(pickerRow(t("permissions"), () => act("button", "permissions"), "external-link"));
   if (reset) {
     const item = pickerRow(reset.label, () => act("button", "reset"), reset.icon);
     item.dataset.control = "reset";
     list.append(item);
   }
-  list.append(pickerRow(t("timings"), () => { hide(); showTimings(); }));
   popup.append(list);
   list.querySelector("[aria-pressed=true]").focus();
 };

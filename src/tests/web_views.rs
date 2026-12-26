@@ -596,7 +596,7 @@ fn preload_requires_current_list_and_never_opens_a_tab_or_replays_a_write() {
         json!({"id":5,"revision":0,"action":"load"}),
     );
     assert!(opened["data"]["overview"]["title"].is_string(), "{opened}");
-    assert_eq!(opened["timing"]["calls"], 0);
+    assert!(opened.get("timing").is_none());
     assert_eq!(host.requests().len(), before + 2);
     let refreshed = editor_message(
         &host,
@@ -604,9 +604,12 @@ fn preload_requires_current_list_and_never_opens_a_tab_or_replays_a_write() {
         &key,
         json!({"id":6,"revision":1,"action":"load"}),
     );
-    assert_eq!(refreshed["timing"]["calls"], 2);
-    assert!(refreshed["timing"]["network"].is_number());
-    assert!(refreshed["timing"]["plugin"].is_number());
+    assert!(
+        refreshed["data"]["overview"]["title"].is_string(),
+        "{refreshed}"
+    );
+    assert!(refreshed.get("timing").is_none());
+    assert_eq!(host.requests().len(), before + 4);
 }
 
 #[test]
@@ -1829,18 +1832,18 @@ fn oversized_change_tree_does_not_block_overview_or_commits() {
             .unwrap()
             .contains("HTTP 413")
     );
+    let before = host.requests().len();
     let history = ask("commits", 1);
     assert!(history["data"].is_array(), "{history}");
+    let after_history = host.requests().len();
+    assert!(after_history > before);
     let retry = ask("fileTree", 1);
+    assert!(host.requests().len() > after_history);
+    assert!(retry["data"].get("aiLimit").is_none());
     assert!(retry["data"]["count"].as_u64().unwrap() > 0);
     let reads = host.requests().len();
-    for (action, mut fetched) in [("fileTree", retry), ("commits", history)] {
-        let mut cached = ask(action, 1);
-        assert_eq!(cached["timing"]["calls"], 0);
-        assert!(fetched["timing"]["calls"].as_u64().unwrap() > 0);
-        for reply in [&mut cached, &mut fetched] {
-            reply.as_object_mut().unwrap().remove("timing");
-        }
+    for (action, fetched) in [("fileTree", retry), ("commits", history)] {
+        let cached = ask(action, 1);
         assert_eq!(cached, fetched);
     }
     assert_eq!(host.requests().len(), reads);
@@ -2628,7 +2631,9 @@ fn native_review_monitor_deduplicates_notifications_and_ignores_other_sessions()
             .text
             .ends_with(&count.to_string())
     );
-    assert!(!host.status_menu("reviews").is_empty());
+    assert!(host.status_menu("reviews").iter().any(|entry| matches!(
+        entry, openidea_plugin::StatusMenuEntry::Action { command, .. } if command == "permissions"
+    )));
     let mut old = baseline.clone();
     old["counts"] = json!({});
     check(old.clone());

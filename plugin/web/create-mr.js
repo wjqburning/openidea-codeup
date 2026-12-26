@@ -24,12 +24,9 @@ const strings = {
   noComparison: ["Could not check AI review limits. Retry the comparison on the Commits or Files tab.", "无法检查 AI 评审限制，请在提交列表或文件改动中重试。"],
   runAiReview: ["Run AI review after creation", "新建后立即执行 AI 评审"],
   aiReviewHint: ["Requires Yunxiao AI review to be enabled for your organization.", "需在云效组织开通 AI 评审，使用时可能消耗 AI 积分。"],
-  moreTemplates: ["More templates", "更多模板"],
-  builtInTemplate: ["Built-in template", "内置模板"],
   recentReviewers: ["Recently added", "最近添加过"],
   recentUnavailable: ["Could not load recent reviewers", "最近评审人加载失败"],
   repositoryTemplates: ["Repository templates", "代码库模板"],
-  commitNotesOption: ["Commit notes", "提交说明"],
   emptyDescription: ["The description is empty.", "描述为空。"],
   commitNotes: ["Add commit notes", "添加提交说明"],
   noCommitNotes: ["There are no commit notes for these branches.", "当前分支比较没有可添加的提交说明。"],
@@ -102,9 +99,7 @@ function updateSubmit() {
   $("submit").disabled = sample || sending || locked || selectingBranch || insertingDescription || lookingUpWorkItem ||
     !branches.source || !branches.target || same || !title.replace(wipPrefix, "") || tooLong || longDescription ||
     ($("ai-review").checked && $("ai-review").disabled);
-  for (const option of document.querySelectorAll("[data-commit-notes]")) {
-    option.disabled = insertingDescription || selectingBranch || !branches.source || !branches.target || same;
-  }
+  $("commit-notes").disabled = insertingDescription || selectingBranch || !branches.source || !branches.target || same;
   if (!sending && !locked) {
     const message = same ? t("sameBranch") : tooLong ? t("titleLength") : longDescription ? t("descriptionLength") : "";
     info(message, Boolean(message));
@@ -437,36 +432,13 @@ function prepareDescription() {
   const editor = $("description");
   showMarkdownPreview = markdownControls(editor, $("markdown-preview"), request, t("emptyDescription"));
   const templateMenu = $("templates");
-  const more = $("more-templates");
-  for (const { name, text, icon } of builtInTemplates) {
-    const insert = () => {
-      templateMenu.open = more.open = false;
+  for (const { name, text } of builtInTemplates) {
+    $("built-in-templates").append(button(name[language], () => {
+      templateMenu.open = false;
       appendDescription(text);
-    };
-    $("built-in-templates").append(button(name[language], insert));
-    if (icon) {
-      const shortcut = button("", insert, "template-card");
-      const symbol = node("span", "template-icon");
-      symbol.append(iconNode(icon));
-      symbol.setAttribute("aria-hidden", "true");
-      const label = node("span", "", name[language]);
-      label.append(node("small", "muted", t("builtInTemplate")));
-      shortcut.append(symbol, label);
-      more.before(shortcut);
-    } else {
-      $("more-template-options").append(button(name[language], insert));
-    }
+    }));
   }
-  for (const [menu, options] of [[templateMenu, $("built-in-templates")], [more, $("more-template-options")]]) {
-    const notes = button(t("commitNotesOption"), () => {
-      menu.open = false;
-      $("commit-notes").click();
-    });
-    notes.dataset.commitNotes = "";
-    notes.disabled = $("commit-notes").disabled;
-    options.append(notes);
-    bindMenu(menu.querySelector("summary"), menu.querySelector(".picker-menu"));
-  }
+  bindMenu(templateMenu.querySelector("summary"), $("template-options"));
   const repository = $("repository-templates");
   let loadedTemplates = false;
   // Don't submit a partial description while the requested text is in flight.
@@ -542,8 +514,9 @@ function renderWorkItems() {
 }
 
 function setFormDisabled(disabled) {
-  $("fields").disabled = disabled;
-  $("branches").inert = disabled;
+  const unavailable = disabled || (!sample && !autosave);
+  $("fields").disabled = unavailable;
+  $("branches").inert = unavailable;
   $("discard-local").disabled = sending || locked;
   $("cancel").disabled = sending;
   $("back").disabled = sending;
@@ -707,11 +680,10 @@ async function start() {
   };
   const option = $("ai-option");
   setAiReview("chooseBoth");
-  $("fields").inert = true;
   const restored = await restoreForm(source);
   if (locked) return;
   void loadRecentReviewers();
-  $("fields").inert = false;
+  setFormDisabled(false);
   if (!restored) {
     if (source) setBranch("source", source);
     void loadBranches(1, "").then(async ({ rows }) => {

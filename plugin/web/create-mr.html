@@ -30,7 +30,7 @@
             <button id="retry-check" type="button" data-text="retry" hidden></button>
           </div>
         </header>
-        <section id="branches" aria-label="Branches">
+        <section id="branches" inert aria-label="Branches">
           <svg class="merge-direction" viewBox="0 0 40 56" aria-hidden="true">
             <path d="M6 45C6 26 12 7 30 7M10 49h20"/>
             <path d="M34 14v26" stroke-dasharray="2 4"/>
@@ -60,7 +60,7 @@
             <button type="button" role="tab" id="tab-files" data-page="files" aria-selected="false" aria-controls="files" tabindex="-1"><span data-text="files">Changed files</span><span class="count" hidden></span></button>
           </div>
           <section id="info" role="tabpanel" aria-labelledby="tab-info">
-            <fieldset id="fields">
+            <fieldset id="fields" disabled>
               <div class="field">
                 <label for="title"><span data-text="title">Title</span> <span class="required" aria-hidden="true">*</span></label>
                 <div class="title-field">
@@ -89,7 +89,7 @@
                   <div class="description-toolbar">
                     <div class="description-controls"></div>
                     <div class="description-actions">
-                      <button type="button" id="commit-notes" data-commit-notes disabled><i data-ide-icon="commit"></i><span data-text="commitNotes"></span></button>
+                      <button type="button" id="commit-notes" disabled><i data-ide-icon="commit"></i><span data-text="commitNotes"></span></button>
                       <details id="templates" class="picker">
                         <summary><i data-ide-icon="snippet"></i><span data-text="templates"></span></summary>
                         <div class="picker-menu" id="template-options">
@@ -103,12 +103,6 @@
                     </div>
                   </div>
                   <textarea id="description" name="description" rows="5"></textarea>
-                  <div id="template-shortcuts">
-                    <details id="more-templates" class="picker">
-                      <summary class="template-card"><span class="template-icon" aria-hidden="true" data-ide-icon="more-horizontal"></span><span data-text="moreTemplates"></span></summary>
-                      <div class="picker-menu" id="more-template-options"></div>
-                    </details>
-                  </div>
                   <div id="markdown-preview" class="markdown-body" aria-label="Markdown preview" tabindex="0" hidden></div>
                   <p id="description-status" class="muted editor-status" role="status" hidden></p>
                 </div>
@@ -144,6 +138,7 @@
       <div class="workspace footer-content">
         <div class="draft-actions">
           <small id="draft-state" role="status" class="muted"></small>
+          <button id="retry-draft" type="button" class="text-action" data-text="retry" hidden></button>
           <button id="discard-local" type="button" class="text-action" data-text="discardLocal" hidden></button>
         </div>
         <p id="status" class="muted" role="status"></p>

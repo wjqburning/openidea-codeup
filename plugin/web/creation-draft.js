@@ -86,8 +86,19 @@ function renderLocalLabels() {
 async function restoreForm(source) {
   if (sample) return false;
   let data;
-  try { data = await request("localForm"); }
-  catch (e) { draftNotice(t("localFailed") + " · " + e.message, true); return false; }
+  const retry = $("retry-draft");
+  for (;;) {
+    try {
+      data = await request("localForm");
+      break;
+    } catch (e) {
+      draftNotice(t("localFailed") + " · " + e.message, true);
+      retry.hidden = false;
+      await new Promise(resolve => retry.addEventListener("click", resolve, {once:true}));
+      retry.hidden = true;
+      draftNotice("");
+    }
+  }
   if (data?.expired) {
     locked = true;
     setFormDisabled(true);

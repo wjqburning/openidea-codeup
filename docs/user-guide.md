@@ -139,7 +139,7 @@ The offline preview provides no MCP tools.
 - With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the path against the project’s Codeup remotes. Unmatched links follow normal IDE handling.
 - Right-click an inbox row or press **Shift+F10** on the focused row to open the MR in Codeup, copy its link or copy either branch name. These actions use the loaded row and leave the active editor in place. Copying requires the optional clipboard permission.
 - Choose **Open to the right** from the same menu or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
-- In a detail tab, select two versions and choose **More → Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
+- In a detail tab, select two versions and choose the source branch, then **Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.
 - Open or copy a commit link from Git Log or File History. From the project tree, editor tab or Git change lists, open one file at the checkout's HEAD. Local edits, deleted files and new untracked files may have no corresponding content there.
 - The Git branch popup offers creation, current-branch lookup and pending reviews. If Git passes a single checkout, these actions use it even when the inbox shows another checkout. When Git passes several matching Codeup checkouts, choose one in the IDE picker. Cancel to leave the inbox unchanged. The status bar menu also switches scopes and opens plugin permissions. A creation notification can reopen the request in the IDE or browser.
 
@@ -155,7 +155,7 @@ With the inbox loaded, the status bar shows a unique open MR for the checked-out
 
 With **events** and **editor.read**, the plugin can prepare unresolved inline discussions for that MR without opening it or marking it read. Markers require a matching source revision and unchanged file contents. In the embedded file comparison, choose **Add line comment**, enter a line number and select the side before writing a comment or saving a draft.
 
-After you remember a review version, a newer version adds a **Changes since your last review** shortcut in the header. The request menu groups related actions and puts **Performance report** last. The main button highlights approval for an eligible pending reviewer or merging when available to the author. Permissions and merge checks still apply.
+After you remember a review version, a newer version adds a **Changes since your last review** shortcut in the header. The main button highlights approval for an eligible pending reviewer or merging when available to the author. Permissions and merge checks still apply.
 
 ### Reading status and reminders
 
@@ -171,13 +171,11 @@ With the optional events permission, Git and plugin setting changes trigger a co
 
 In a visible inbox, pause over a row or focus it for 420 ms to prepare its overview and patch list. After 900 ms of idle time the inbox can prepare one more page. Review-type filters skip page preloading because they can require one request per row. Each pane holds at most one speculative page and one detail result for up to 30 seconds. Loading a preview in the background leaves read status unchanged. Refresh to bypass cached results.
 
-Choose **Performance report** in the inbox scope menu or the request's **More actions** menu. The table shows the latest 30 asynchronous reads in that view. HTTP counts requests. Wait covers time suspended with HTTP in flight, including host scheduling, with parallel waits counted once. Plugin measures active Rust polling time. RTT runs from sending a message to receiving the response. Frame measures the additional delay until the next animation frame callback when visible. It does not measure completed GPU painting. Samples stay in memory and omit request parameters, bodies and credentials.
-
 ### Review in a separate Git worktree
 
 Right-click an inbox row to review the latest source patch. In the detail tab, click the source branch to copy it, compare locally or review the selected version in a separate worktree. The menu offers **Open existing worktree…** when the selected revision already has a matching checkout. Opening still checks the worktree and asks for confirmation.
 
-In a trusted local project, open the MR, select a source version on the right and choose **More actions → Review in separate worktree…**. Confirm the MR number, version, full commit ID and destination. OpenIDEA opens the worktree in a new window using its normal project trust flow. Review code before trusting a new project.
+In a trusted local project, open the MR, select a source version on the right and click the source branch, then **Review in separate worktree…**. Confirm the MR number, version, full commit ID and destination. OpenIDEA opens the worktree in a new window using its normal project trust flow. Review code before trusting a new project.
 
 - The action needs the optional **process:git** permission. It is available for same-repository source patches, including historical versions and closed requests. It is hidden for forks, individual commit previews and offline samples.
 - The plugin rechecks the selected patch and repository using the public Codeup API. If the commit is missing, Git fetches that object from the matching remote using your local Git credentials. If the object is unavailable, refresh the MR or use the embedded Diff.
@@ -295,7 +293,8 @@ The connected form saves edits locally after a short pause. Reopen it from
 the same account, repository and launch branch (or the inbox) to resume.
 It restores the title including WIP, description, reviewers, labels and work
 items. Branches are checked again. Reselect missing branches and opt into
-AI review again if needed. Cancel keeps the draft. If saving fails, the
+AI review again if needed. If reading the local draft fails, choose **Retry**
+to load it before editing or submitting. Cancel keeps the draft. If saving fails, the
 form stays open and creation pauses. Resolve the storage error and try again.
 **Discard draft and close**
 asks for confirmation. Confirmed creation clears the form. If creation was
@@ -350,11 +349,10 @@ Enter a title and optionally
 add a Markdown description, reviewers, repository labels, and work items
 from the same Yunxiao organization.
 
-- The description cards and **More templates** append one of five built-in
-  templates for standard changes, detailed reviews, bugs, features or improvements.
-  The plugin keeps their Markdown in Chinese regardless of the IDE language.
-  **Description templates** also lists repository templates from the default branch.
-  Both menus offer commit notes from the branch comparison. The form waits
+- Choose **Description templates** to append one of five built-in Markdown
+  templates or a repository template from the default branch. Built-in
+  templates use Chinese regardless of the IDE language. Choose **Add commit
+  notes** on the toolbar to insert notes from the branch comparison. The form waits
   for the selected template or commit notes before enabling submission. Local Markdown preview
   hides the templates’ instructional comments without removing them from the draft.
 - Click **+** beside **Reviewers** to see suggested repository members or type a name to search the organization.
@@ -580,8 +578,7 @@ immediate update. Separate project windows do not receive live push updates.
   IDs and commit hashes before submitting. These checks cannot prevent changes
   between the last read and the write.
 - Use **More actions** to toggle WIP or close an open request, reopen a closed
-  request, or download a comparison. The download dialog shows Git commands
-  and links to patch and Diff archives.
+  request, or download a comparison. Choose a Patch or Diff archive in the download dialog.
 
 ## Resolve conflicts locally
 
@@ -631,8 +628,8 @@ does not reopen the request.
   lookups on this device. It checks Projex before displaying the items, three
   at a time. Use **Check more links** for the next group or **View in Codeup**
   for the full list, including links added elsewhere.
-  Description generation and AI review also open the request in Codeup,
-  where you can start the corresponding action.
+- For description generation or AI review on an existing request, choose
+  **More actions → Open in Codeup** and continue on the web.
 - After OpenIDEA reclaims an idle plugin, the next interaction restores the
   current filters and fetches the first page again. Open MR tabs reconnect
   when revisited. Recovery checks the project, window, account, and repository.

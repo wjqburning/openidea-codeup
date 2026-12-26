@@ -890,9 +890,6 @@ impl InboxPane {
                     self.open_creation(inbox, Some(source))?;
                 }
             }
-            Action::Button(id) if id == "permissions" && !cfg!(feature = "preview") => {
-                host::open_permissions()?
-            }
             Action::Button(id) if id == "clear-history" => {
                 let slot = self.state.borrow();
                 let Ok(Some(inbox)) = &*slot else {

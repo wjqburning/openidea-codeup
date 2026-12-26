@@ -23,12 +23,10 @@ let restoreSession, inboxWindow, inboxCheckout;
 const pending = new Map();
 function request(action, payload, extraWaitMs = 0) {
   const id = ++sequence;
-  const started = performance.now();
   let timeout;
   return new Promise((resolve, reject) => {
     timeout = setTimeout(() => reject(new Error(t("timeout"))), 65_000 + extraWaitMs);
-    pending.set(id, ({ data, error, restore, timing }) => {
-      if (timing) recordTiming(action, timing, started, !!error);
+    pending.set(id, ({ data, error, restore }) => {
       if (restore && restoreSession) resolve(restoreSession(action, payload));
       else if (error) reject(new Error(error));
       else resolve(data);
@@ -110,45 +108,8 @@ function showCopied() {
   tip.timer = setTimeout(() => { tip.textContent = ""; }, 1600);
 }
 
-const recentTimings = [];
-function recordTiming(action, { calls, network, plugin }, start, failed) {
-  const received = performance.now();
-  const sample = { action, calls, network, plugin, failed, elapsed: received - start };
-  recentTimings.unshift(sample);
-  if (recentTimings.length > 30) recentTimings.pop();
-  if (!document.hidden) requestAnimationFrame(() => {
-    if (!document.hidden) sample.frame = performance.now() - received;
-  });
-}
-function showTimings() {
-  const dialog = node("dialog", "timings");
-  dialog.setAttribute("aria-label", t("timings"));
-  const header = node("div");
-  header.append(node("strong", "", t("timings")), button(t("dismissReport"), () => dialog.close()));
-  const table = node("table");
-  const columns = table.createTHead().insertRow();
-  for (const label of t("timingColumns")) columns.append(node("th", "", label));
-  const body = table.createTBody();
-  const duration = n => n == null ? "—" : n.toFixed(1);
-  for (const s of recentTimings) {
-    const row = body.insertRow();
-    const title = s.action + (s.failed ? " ×" : "");
-    for (const value of [title, s.calls, ...[s.network, s.plugin, s.frame, s.elapsed].map(duration)])
-      row.insertCell().textContent = value;
-  }
-  dialog.append(header, node("p", "muted", t("timingNote")), recentTimings.length ? table : node("p", "", t("noTiming")));
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
 const referenceStrings = {
   reviewWorktree: ["Review in separate worktree…", "在独立工作树中评审…"],
-  timings: ["Performance report", "耗时报告"],
-  dismissReport: ["Close", "关闭"],
-  timingColumns: [["Action","HTTP","Wait","Plugin","Frame","RTT"],["操作","请求","等待","插件","首帧","往返"]],
-  timingNote: ["Last 30 async reads in this view (ms). HTTP waits include host scheduling. Frame is reply to next animation frame, outside round trip.", "本页最近 30 次异步读取（毫秒）。请求为次数，等待含宿主调度，首帧为收到响应至下一帧的时间，另计于往返之外。"],
-  noTiming: ["No async reads yet", "暂无异步读取记录"],
   web: ["Open in Codeup", "在云效打开"],
   copyLink: ["Copy MR link", "复制 MR 链接"],
   copySource: ["Copy source branch", "复制源分支"],
@@ -310,8 +271,7 @@ function markdownControls(editor, preview, send, emptyText) {
     toggle.removeAttribute("aria-busy");
     toggle.setAttribute("aria-pressed", String(show));
     if (show && !editor.hidden) {
-      const shortcuts = editor.parentElement.querySelector("#template-shortcuts");
-      preview.style.minHeight = editor.getBoundingClientRect().height + (shortcuts?.getBoundingClientRect().height || 0) + "px";
+      preview.style.minHeight = editor.getBoundingClientRect().height + "px";
     }
     editor.hidden = show;
     buttons.hidden = show;

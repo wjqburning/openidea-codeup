@@ -52,17 +52,7 @@ pub(crate) enum Lane {
 
 // Leave time to deliver a failure before the WebView expires the request at 65 s.
 // HTTP timeouts alone do not bound a chain of reads or the wait for a permit.
-const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-#[derive(Default)]
-struct Timing {
-    active: Duration,
-    network: Duration,
-    waiting: Option<Instant>,
-    requests: Rc<Cell<u32>>,
-    in_flight: Rc<Cell<usize>>,
-    waiting_for_slot: Rc<Cell<bool>>,
-}
+const READ_LIMIT: Duration = Duration::from_secs(60);
 
 // The host routes timer events to the scheduling window. Share a wakeup
 // there, keeping tab-only requests isolated when no window nonce is known.
@@ -75,8 +65,9 @@ impl Drop for Retry {
 }
 
 struct Job {
-    timing: Timing,
-    deadline: std::time::Instant,
+    in_flight: Rc<Cell<usize>>,
+    waiting_for_slot: Rc<Cell<bool>>,
+    deadline: Instant,
     armed: bool,
     window: Option<[u32; 4]>,
     retry: Option<Rc<Retry>>,
@@ -109,21 +100,10 @@ impl Owner {
         id: u32,
         result: ResultOf<Value>,
     ) -> Result<(), openidea_plugin::Error> {
-        self.deliver(id, result, None)
-    }
-    fn deliver(
-        &self,
-        id: u32,
-        result: ResultOf<Value>,
-        timing: Option<&Timing>,
-    ) -> Result<(), openidea_plugin::Error> {
         let mut reply = match result {
             Ok(data) => json!({"id":id,"data":data}),
             Err(error) => json!({"id":id,"error":error}),
         };
-        if let Some(t) = timing {
-            reply["timing"] = json!({"plugin":t.active.as_secs_f64()*1000.0,"network":t.network.as_secs_f64()*1000.0,"calls":t.requests.get()});
-        }
         let (view, window) = match self {
             Self::Clone(window) => (view::clone::VIEW, window),
             Self::Inbox(key) => (view::inbox::VIEW, &key.window),
@@ -200,16 +180,18 @@ impl Owner {
             Ok(n) => format!("read-{n:016x}"),
             Err(e) => return self.reply(id, Err(e.to_string())),
         };
-        let timing = Timing::default();
+        let in_flight = Rc::new(Cell::new(0));
+        let waiting_for_slot = Rc::new(Cell::new(false));
         let future = Box::pin(run(Read::Deferred {
             timer: timer.clone(),
-            serial: timing.requests.clone(),
-            in_flight: timing.in_flight.clone(),
-            waiting_for_slot: timing.waiting_for_slot.clone(),
+            serial: Cell::new(0),
+            in_flight: in_flight.clone(),
+            waiting_for_slot: waiting_for_slot.clone(),
         }));
         let job = Job {
-            timing,
-            deadline: std::time::Instant::now() + READ_LIMIT,
+            in_flight,
+            waiting_for_slot,
+            deadline: Instant::now() + READ_LIMIT,
             armed: false,
             window,
             retry: None,
@@ -230,8 +212,7 @@ impl Job {
     fn arm(&mut self, timer: &str) -> Result<(), openidea_plugin::Error> {
         // Only jobs holding one of the four HTTP slots need their own alarm.
         // Queued jobs check the same absolute deadline on every retry.
-        if self.timing.in_flight.get() > 0 {
-            self.timing.waiting = Some(Instant::now());
+        if self.in_flight.get() > 0 {
             if !self.armed {
                 let ms = self
                     .deadline
@@ -244,7 +225,7 @@ impl Job {
             cancel_deadline(timer);
             self.armed = false;
         }
-        if !self.timing.waiting_for_slot.get() {
+        if !self.waiting_for_slot.get() {
             self.retry = None;
         } else if self.retry.is_none() {
             self.retry = JOBS.with_borrow(|jobs| {
@@ -266,19 +247,13 @@ impl Job {
 }
 
 fn advance(timer: String, mut job: Job, cancelled: bool) {
-    let start = Instant::now();
-    if let Some(waiting) = job.timing.waiting.take() {
-        job.timing.network += start.saturating_duration_since(waiting);
-    }
     let result = if cancelled {
         Err(tr("Loading cancelled", "已取消加载").into())
-    } else if std::time::Instant::now() >= job.deadline {
+    } else if Instant::now() >= job.deadline {
         timeout()
     } else {
-        job.timing.waiting_for_slot.set(false);
-        let status = poll(job.future.as_mut());
-        job.timing.active += start.elapsed();
-        match status {
+        job.waiting_for_slot.set(false);
+        match poll(job.future.as_mut()) {
             Poll::Pending => {
                 if let Err(e) = job.arm(&timer) {
                     cancel_deadline(&timer);
@@ -292,9 +267,7 @@ fn advance(timer: String, mut job: Job, cancelled: bool) {
         }
     };
     cancel_deadline(&timer);
-    if let Err(e) = job.owner.deliver(job.id, result, Some(&job.timing)) {
-        host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
-    }
+    job.owner.reply(job.id, result);
 }
 
 fn timeout() -> ResultOf<Value> {
@@ -349,7 +322,7 @@ pub(crate) enum Read {
     Inline,
     Deferred {
         timer: String,
-        serial: Rc<Cell<u32>>,
+        serial: Cell<u32>,
         in_flight: Rc<Cell<usize>>,
         waiting_for_slot: Rc<Cell<bool>>,
     },
