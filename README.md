@@ -1,6 +1,6 @@
 # Codeup for OpenIDEA
 
-[简体中文](README.zh-CN.md) · [Features](#features) · [Download 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip) · [Installation](docs/installation.md#install-the-signed-beta) · [User guide](docs/user-guide.md) · [Screenshots](docs/screenshots/README.md)
+[简体中文](README.zh-CN.md) · [Features](#features) · [Download 0.5.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/download/v0.5.0/wjqburning.codeup-0.5.0-beta.zip) · [Installation](docs/installation.md#install-the-signed-beta) · [User guide](docs/user-guide.md) · [Screenshots](docs/screenshots/README.md)
 
 Create, review and merge Alibaba Cloud Yunxiao Codeup merge requests (MRs) in OpenIDEA. Keep the filtered list open in the sidebar while you compare revisions, read discussions and check CI results in a separate tab for each MR.
 
@@ -8,19 +8,19 @@ Create, review and merge Alibaba Cloud Yunxiao Codeup merge requests (MRs) in Op
 
 ## Install and open your first MR
 
-**Codeup 0.4.0 Beta** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26.
+**Codeup 0.5.0 Beta** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26.
 
-1. In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**. Choose **Install** or **Update** for version 0.4.0. If the marketplace still shows 0.3.0, download the [signed Beta ZIP](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip) and follow the [verification and installation steps](docs/installation.md#install-the-signed-beta). The ZIP includes the local catalog, plugin and screenshots.
+1. In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**. Choose **Install** or **Update** for version 0.5.0. If the marketplace still shows 0.4.0, download the [signed Beta ZIP](https://github.com/wjqburning/openidea-codeup/releases/download/v0.5.0/wjqburning.codeup-0.5.0-beta.zip) and follow the [verification and installation steps](docs/installation.md#install-the-signed-beta). The ZIP includes the local catalog, plugin and screenshots.
 2. Open a project with a Codeup Git remote. In the **Codeup** tool window, choose **Sign in to Yunxiao** and review the grant in your browser. One sign-in covers all repositories in this installation.
 3. Select a request or use **Search Codeup** to look up a title, MR number or link. Click a file to preview it in the MR tab. Double-click to open a separate Diff editor with discussions.
 
 If no repository appears, check that the project has a Git remote on `codeup.aliyun.com`, then choose **Refresh**. You can also [clone a repository](docs/user-guide.md#clone-a-codeup-repository) from OpenIDEA.
 
-**Upgrading from 0.3.0?** Update in place to keep your sign-in and local data. Review the new optional permissions for IDE events and Codeup links. If a creation tab expires, close it and reopen **New merge request** from the same repository and entry point (inbox or Git branch) to restore the saved draft.
+**Upgrading from 0.4.0?** Update in place to keep your sign-in and local data. The permissions are unchanged. **Check your Git remote before upgrading.** Codeup now detects repositories from Git remotes only and ignores saved organization and repository overrides. If a creation tab expires, close it and reopen **New merge request** from the same repository and entry point (inbox or Git branch) to restore the saved draft.
 
 ## Features
 
-| Feature | Available in 0.4.0 Beta |
+| Feature | Available in 0.5.0 Beta |
 | --- | --- |
 | [Sign-in](docs/user-guide.md#connect-to-codeup) | Sign in through your browser with automatic OAuth renewal or use a personal token. Repositories share a sign-in. The Local build stores OAuth credentials separately. |
 | [Repositories](docs/user-guide.md#clone-a-codeup-repository) | Detect Codeup repositories from Git remotes. Browse by organization and clone over SSH or HTTPS. |
@@ -48,7 +48,7 @@ If no repository appears, check that the project has a Git remote on `codeup.ali
 
 ![Selecting draft comments to publish with a review using sample data](docs/screenshots/codeup-draft-review.png)
 
-[Repository picker](docs/screenshots/workspace.png) · [Member picker](docs/screenshots/member-picker.png) · [Worktree menu](docs/screenshots/codeup-comparison-menu.png) · [Full gallery](docs/screenshots/README.md)
+[Repository picker](docs/screenshots/workspace.png) · [Member picker](docs/screenshots/member-picker.png) · [Description templates](docs/screenshots/description-templates.png) · [Worktree menu](docs/screenshots/codeup-comparison-menu.png) · [Full gallery](docs/screenshots/README.md)
 
 ## Permissions and local Git changes
 
@@ -67,6 +67,6 @@ Choose **Tools → Codeup: Merge Requests → Codeup: All merge requests**. Look
 
 ## Project
 
-[Release notes](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0) · [Changelog](CHANGELOG.md) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Release notes](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.5.0) · [Changelog](CHANGELOG.md) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 The original plugin code is licensed under [Apache-2.0](LICENSE). See [third-party material](docs/compatibility.md#third-party-material) for icon credits and dependency licenses.

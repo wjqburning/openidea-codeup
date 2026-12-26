@@ -330,7 +330,6 @@ async function sharedMrControls() {
       await p.waitForSelector("#source-copy:focus");
       assert(await p.isVisible("#source-compare"));
       assert(await p.isVisible("#source-worktree"));
-      await p.locator("#source-options").screenshot({path:"target/codeup-comparison-menu.png"});
       await p.click("#source-worktree");
       const [worktree] = await p.evaluate(() => sent.filter(r => r.action === "reviewWorktree"));
       assert.equal(worktree.revision, 1);
@@ -1639,7 +1638,7 @@ async function readingFlow() {
   const p=await open("mr-detail","zh-CN");
   await p.waitForSelector("#left");
   await p.evaluate(()=>{
-    window.updates = {reading:{baseline:"one"},unresolved:1,description:{html:"<h2>变更摘要</h2><p>购物车和结算页统一使用订单金额，切换优惠券后同步更新明细。</p><h3>本次改动</h3><ul><li>更新购物车商品计数</li><li>刷新结算页时保留优惠信息</li></ul><h3>验证结果</h3><p>已覆盖空购物车、优惠券失效和商品数量变化。</p>" + Array.from({length:16},(_,i)=>"<p>"+(["检查不同币种的显示精度。","检查优惠券切换后的金额。","确认折扣明细与付款金额一致。","确认切换商品后重新计算运费。"][i] ?? "结算流程回归测试 · "+(i+1))+"</p>").join("")},
+    window.updates = {title:"统一购物车与结算页金额",stateLabel:"评审中",source:"feature/cart-total",reading:{baseline:"one"},unresolved:1,description:{html:"<h2>变更摘要</h2><p>购物车和结算页统一使用订单金额，切换优惠券后同步更新明细。</p><h3>本次改动</h3><ul><li>更新购物车商品计数</li><li>刷新结算页时保留优惠信息</li></ul><h3>验证结果</h3><p>已覆盖空购物车、优惠券失效和商品数量变化。</p>" + Array.from({length:16},(_,i)=>"<p>"+(["检查不同币种的显示精度。","检查优惠券切换后的金额。","确认折扣明细与付款金额一致。","确认切换商品后重新计算运费。"][i] ?? "结算流程回归测试 · "+(i+1))+"</p>").join("")},
       tree:{count:2,files:[{parent:null,key:"dir",label:"src"},
         {parent:"dir",key:"a",label:"cart.ts",file:{path:"src/cart.ts",status:"modified"}},
         {parent:"dir",key:"b",label:"checkout.ts",file:{path:"src/checkout.ts",status:"added"}}]}};
@@ -1649,6 +1648,11 @@ async function readingFlow() {
     return load();
   });
   await p.waitForSelector("#more-activity");
+  await p.press("#source-ref","ArrowDown");
+  await p.waitForSelector("#source-copy:focus");
+  await p.screenshot({path:"target/codeup-comparison-menu.png"});
+  await p.keyboard.press("Escape");
+  assert(await p.isHidden("#source-options"));
   assert.match(await p.innerText("#review-update"), /自上次评审以来的改动 · 源 v1 · bbbbbbbb → 源 v2 · cccccccc/);
   assert(await p.locator("#timeline .comment").count()<46);
   await p.click("#more-activity");

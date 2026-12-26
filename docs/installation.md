@@ -4,11 +4,14 @@
 
 Use [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or a later release compatible with plugin API 1.26.
 In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**.
-When **0.4.0** appears, choose **Install** or **Update**. Update 0.3.0 in place to keep the existing plugin ID, credentials and local data.
-Check your optional grants after updating. You can decline the new IDE events and Codeup link permissions and still review requests manually.
-If the marketplace still offers 0.3.0, check the IDE version and use the signed archive below while the listing is pending.
+When **0.5.0** appears, choose **Install** or **Update**. Update 0.4.0 in place to keep the existing plugin ID, credentials and local data.
+The publisher key, five required permissions and six optional permissions are unchanged.
+**Before upgrading**, check for a Git remote on `codeup.aliyun.com`. Manual
+organization and repository overrides no longer apply. If the inbox cannot
+find the repository, check the project's Git mappings and choose **Refresh**.
+If the marketplace still offers 0.4.0, check the IDE version and use the signed archive below while the listing is pending.
 
-1. Download `wjqburning.codeup-0.4.0-beta.zip` from [the 0.4.0 Beta release](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0).
+1. Download `wjqburning.codeup-0.5.0-beta.zip` from [the 0.5.0 Beta release](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.5.0).
    Extract it into a dedicated folder. Keep `index.json`, the signed `.oiplugin`, the `screenshots/` folder and `SHA256SUMS` together.
 2. From that folder, run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux.
    Compare the package digest and the publisher key in `index.json` with the values below.
@@ -17,14 +20,14 @@ If the marketplace still offers 0.3.0, check the IDE version and use the signed 
    Enter the absolute path to the extracted `index.json` file and save. This temporarily replaces the catalog and its trusted publisher list.
 4. Select **Codeup** and choose **Install** or **Update**. Check the [permissions](permissions.md) in either installation flow.
    Basic review uses the five required permissions. For a minimal installation, clear any preselected options and leave all six optional permissions unchecked.
-5. Check **Installed → Codeup** for version **0.4.0** and make sure the plugin is enabled. Open the Codeup tool window to activate it.
+5. Check **Installed → Codeup** for version **0.5.0** and make sure the plugin is enabled. Open the Codeup tool window to activate it.
    Restore the previous repository address, or clear it to return to the default marketplace.
    [Connect to Codeup](user-guide.md#connect-to-codeup) and refresh the inbox. Reopen old MR tabs from the inbox if prompted. If a New MR tab has expired, close it and use the same repository and entry point (inbox or specific branch) to reopen your saved local draft.
 
 | Release check | Expected value |
 | --- | --- |
 | Publisher Ed25519 key | `fCkDxtl0b2BfmPUCHVAw2WjBAJjuLYlj0x8Ajau0Ok8=` |
-| Signed package SHA-256 | `b6b3db1408d20305824e43559a842c9e43e58cce8ccbce69bb78e305743b006f` |
+| Signed package SHA-256 | `5c519f3925d27d029969798c89cff02fe07311da1c85e0f492c08050d58a5fa3` |
 
 ## Development builds
 
@@ -41,7 +44,7 @@ for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
 git -C openidea switch --detach v0.1.63
-git clone --branch v0.4.0 https://github.com/wjqburning/openidea-codeup.git
+git clone --branch v0.5.0 https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
 cargo build --locked -p ide-host --bin openidea-plugin

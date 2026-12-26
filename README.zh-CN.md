@@ -1,6 +1,6 @@
 # Codeup for OpenIDEA
 
-[English](README.md) · [功能列表](#功能列表) · [下载 0.4.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip) · [安装说明](docs/installation.md#install-the-signed-beta) · [使用指南](docs/user-guide.md) · [界面截图](docs/screenshots/README.md)
+[English](README.md) · [功能列表](#功能列表) · [下载 0.5.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/download/v0.5.0/wjqburning.codeup-0.5.0-beta.zip) · [安装说明](docs/installation.md#install-the-signed-beta) · [使用指南](docs/user-guide.md) · [界面截图](docs/screenshots/README.md)
 
 在 OpenIDEA 里创建、评审和合并阿里云云效 Codeup 的合并请求（MR）。左侧保留列表和筛选条件，每个 MR 在独立标签页打开，方便对比版本、查看讨论和检查 CI 结果。
 
@@ -8,19 +8,19 @@
 
 ## 安装并打开第一个 MR
 
-**Codeup 0.4.0 Beta** 需要 [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) 或支持插件 API 1.26 的更新版本。
+**Codeup 0.5.0 Beta** 需要 [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) 或支持插件 API 1.26 的更新版本。
 
-1. 在「设置 → 插件 → 插件市场」搜索 **Codeup**，确认发布者是 **wjqburning**，选择 0.4.0 版本的「安装」或「更新」。如果市场仍显示 0.3.0，可下载[已签名的 Beta 压缩包](https://github.com/wjqburning/openidea-codeup/releases/download/v0.4.0/wjqburning.codeup-0.4.0-beta.zip)，按[安装说明](docs/installation.md#install-the-signed-beta)校验并安装。压缩包内含本地市场索引、插件和截图。
+1. 在「设置 → 插件 → 插件市场」搜索 **Codeup**，确认发布者是 **wjqburning**，选择 0.5.0 版本的「安装」或「更新」。如果市场仍显示 0.4.0，可下载[已签名的 Beta 压缩包](https://github.com/wjqburning/openidea-codeup/releases/download/v0.5.0/wjqburning.codeup-0.5.0-beta.zip)，按[安装说明](docs/installation.md#install-the-signed-beta)校验并安装。压缩包内含本地市场索引、插件和截图。
 2. 打开 Git 远端指向 Codeup 的项目，在 **Codeup** 工具窗口选择「登录云效」，在浏览器中核对并确认授权。同一安装中的多个仓库共用一次登录。
 3. 从列表选择 MR，或用「云端搜索」输入标题、编号或链接。单击文件在当前页预览，双击文件打开独立 Diff 编辑器查看讨论。
 
 如果没有识别到仓库，请确认当前项目有指向 `codeup.aliyun.com` 的 Git 远端，然后点击「刷新」。也可以直接在 OpenIDEA 中[克隆 Codeup 仓库](docs/user-guide.md#clone-a-codeup-repository)。
 
-**从 0.3.0 升级**时，直接更新即可保留登录信息和本地数据。按需选择新增的 IDE 事件和 Codeup 链接权限。如果原来的新建页提示已失效，关闭该页后回到原仓库，从原入口（列表或 Git 分支菜单）再次新建 MR，即可恢复已保存的草稿。
+**从 0.4.0 升级**时，直接更新即可保留登录信息和本地数据。权限保持不变。**升级前请检查 Git 远端。** 插件现在仅通过 Git 远端识别仓库，之前手动填写的组织和仓库配置不再生效。如果原来的新建页提示已失效，关闭该页后回到原仓库，从原入口（列表或 Git 分支菜单）再次新建 MR，即可恢复已保存的草稿。
 
 ## 功能列表
 
-| 功能 | 0.4.0 Beta 支持的操作 |
+| 功能 | 0.5.0 Beta 支持的操作 |
 | --- | --- |
 | [账号与登录](docs/user-guide.md#connect-to-codeup) | 浏览器 OAuth 登录、自动续期、个人令牌。多个仓库共用登录，Local 开发版的 OAuth 凭据独立保存。 |
 | [仓库接入](docs/user-guide.md#clone-a-codeup-repository) | 按 Git 远端自动识别仓库。按组织浏览仓库，通过 SSH 或 HTTPS 克隆。 |
@@ -48,7 +48,7 @@
 
 ![使用示例数据选择随评审发布的评论草稿](docs/screenshots/codeup-draft-review.png)
 
-[仓库切换](docs/screenshots/workspace.png) · [成员选择器](docs/screenshots/member-picker.png) · [工作树菜单](docs/screenshots/codeup-comparison-menu.png) · [全部截图](docs/screenshots/README.md)
+[仓库切换](docs/screenshots/workspace.png) · [成员选择器](docs/screenshots/member-picker.png) · [描述模板](docs/screenshots/description-templates.png) · [工作树菜单](docs/screenshots/codeup-comparison-menu.png) · [全部截图](docs/screenshots/README.md)
 
 ## 权限与本地 Git 操作
 
@@ -67,6 +67,6 @@
 
 ## 项目资料
 
-[发布说明](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.4.0) · [变更记录](CHANGELOG.md) · [开发指南](docs/development.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+[发布说明](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.5.0) · [变更记录](CHANGELOG.md) · [开发指南](docs/development.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
 插件原创代码采用 [Apache-2.0](LICENSE) 协议。图标和依赖的授权见[第三方内容说明](docs/compatibility.md#third-party-material)。

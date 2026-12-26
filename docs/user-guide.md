@@ -46,7 +46,7 @@ path when present, otherwise your last active Yunxiao organization.
 
 If no repository appears, check the remote in the current project and click
 **Refresh**. You can also [clone a repository](#clone-a-codeup-repository).
-Development builds ignore repository and organization overrides saved by
+Codeup 0.5.0 ignores repository and organization overrides saved by
 0.4.0 Beta or earlier. The inbox stays scoped to one repository.
 
 **Refresh** reads the settings and remotes again. It keeps filters for the

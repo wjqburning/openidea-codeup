@@ -1,8 +1,31 @@
 # Host compatibility and release status
 
-**0.4.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
+**0.5.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
 Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
+
+## Codeup 0.5.0 Beta
+
+The signed package passed a clean install and an in-place update on the
+official OpenIDEA 0.1.63 macOS build in separate profiles. Both used the
+same existing Yunxiao sign-in and read only from a sandbox repository.
+
+- **Clean install.** With all six optional permissions disabled, the inbox
+  detected the Git remote and showed ten requests. An already merged request
+  opened with two changed files and one commit. The native Diff showed the
+  selected file. The new request form and member picker opened successfully.
+- **Upgrade from 0.4.0.** The five required grants and the previous selection
+  of only `events` among the optional permissions survived the update. The
+  closed filter, seven matching requests and the open MR returned without
+  another login. The expired creation tab blocked submission. Reopening it
+  from the inbox restored the local draft title and target branch. The
+  description template menu and inbox refresh worked after recovery.
+
+The package uses the same publisher key, plugin API and network permissions.
+Check the [Git remote before upgrading](installation.md#install-the-signed-beta).
+Automated tests simulated account changes, service errors, stale responses,
+draft storage failures and rapid checkout changes. The desktop release checks
+did not force token expiry, simulate an outage or write to Yunxiao.
 
 ## Codeup 0.4.0 Beta
 
