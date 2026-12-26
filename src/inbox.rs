@@ -134,7 +134,11 @@ impl RequestList {
         }
     }
 
-    pub async fn read(api: &Api, io: &crate::reads::Read, query: ListQuery) -> ResultOf<Self> {
+    pub async fn read(
+        api: &Api,
+        io: &crate::reads::Read,
+        query: ListQuery,
+    ) -> Result<Self, crate::api::ConnectError> {
         let mut list = Self::empty(query);
         list.append(api.read_list(io, &list.query, 1).await?)?;
         list.complete();
@@ -166,7 +170,9 @@ impl RequestList {
 
     pub fn fetch(api: &Api, query: ListQuery) -> ResultOf<Self> {
         let _task = api.task(tr("Load merge requests", "加载合并请求"));
-        crate::reads::immediate(Self::read(api, &crate::reads::Read::Inline, query))
+        crate::reads::immediate(async {
+            Ok(Self::read(api, &crate::reads::Read::Inline, query).await?)
+        })
     }
 
     fn complete(&mut self) {

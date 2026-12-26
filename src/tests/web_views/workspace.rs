@@ -260,6 +260,29 @@ fn duplicate_checkouts_of_one_remote_keep_distinct_detail_tabs_and_drafts() {
 }
 
 #[test]
+fn repository_outage_retires_native_review_indicators() {
+    let host = workspace();
+    let data = inbox_command(&host, json!({"id":1,"action":"load"}));
+    let client = &data["checkout"];
+    inbox_command(&host, json!({"id":2,"action":"check","checkout":client}));
+    assert!(host.view_badges().contains_key("codeup"));
+    assert_eq!(
+        inbox_command(
+            &host,
+            json!({"id":3,"action":"association","checkout":client})
+        ),
+        "mr:7:41"
+    );
+    assert!(host.status_items()["reviews"].text.contains("!41"));
+    repository_outage(&host, Some(503));
+    let lost = inbox_command(&host, json!({"id":4,"action":"context","checkout":client}));
+    assert!(lost["review"]["connectionError"].is_string());
+    assert_eq!(host.status_items()["reviews"].text, "Codeup");
+    assert!(!host.view_badges().contains_key("codeup"));
+    assert!(!host.status_menu("reviews").iter().any(|item|matches!(item,openidea_plugin::StatusMenuEntry::Action{command,..} if command=="current-files")));
+}
+
+#[test]
 fn current_branch_uses_the_selected_root_and_opens_only_a_unique_match() {
     let host = workspace();
     let data = inbox_command(&host, json!({"id":1,"action":"load"}));

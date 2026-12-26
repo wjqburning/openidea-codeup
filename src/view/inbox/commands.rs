@@ -116,8 +116,8 @@ pub(super) fn created(mr: &Mr) {
 }
 
 pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
-    match id {
-        "open-link" => {
+    match (id, arg) {
+        ("open-link", _) => {
             let Some((url, checkout)) = arg.and_then(request_url).and_then(|(path, url)| {
                 let (_, checkout) = configured(ctx, Some(path))?;
                 Some((url, checkout))
@@ -126,9 +126,9 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
             };
             send_to("search", json!(url), checkout.as_deref())?;
         }
-        "pending" if arg.is_some() => {
+        ("pending", Some(target)) => {
             let (repo, checkout): (String, Option<String>) =
-                serde_json::from_str(arg.ok_or(Error::Stale)?).map_err(|_| Error::Stale)?;
+                serde_json::from_str(target).map_err(|_| Error::Stale)?;
             let mut workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
             if let Some(id) = &checkout {
                 workspace.select(id).map_err(Error::Failed)?;
@@ -141,7 +141,7 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
             }
             send_to("scope", json!("pending"), checkout.as_deref())?;
         }
-        "open-result" => {
+        ("open-result", _) => {
             let (repo, reference): (String, String) =
                 serde_json::from_str(arg.ok_or(Error::Stale)?).map_err(|_| Error::Stale)?;
             let (_, checkout) = configured(ctx, Some(&repo)).ok_or(Error::Stale)?;
@@ -155,11 +155,11 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
             }
             send_to("search", json!(reference), checkout.as_deref())?;
         }
-        "web-request" => {
+        ("web-request", _) => {
             let (_, url) = arg.and_then(request_url).ok_or(Error::Stale)?;
             host::open_url(&url)?;
         }
-        "web-file" | "web-commit" | "copy-commit" => {
+        ("web-file" | "web-commit" | "copy-commit", _) => {
             let url = git_url(ctx, id == "web-file")?;
             if id == "copy-commit" {
                 host::copy_to_clipboard(&url).inspect_err(crate::permission_hint)?;
@@ -167,7 +167,7 @@ pub(crate) fn run(id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Optio
                 host::open_url(&url)?;
             }
         }
-        "permissions" => host::open_permissions()?,
+        ("permissions", _) => host::open_permissions()?,
         _ => run_command(id, ctx)?,
     }
     Ok(None)

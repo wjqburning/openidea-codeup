@@ -50,10 +50,12 @@ Development builds ignore repository and organization overrides saved by
 0.4.0 Beta or earlier. The inbox stays scoped to one repository.
 
 **Refresh** reads the settings and remotes again. It keeps filters for the
-same account, organization and repository. If a connection check times out or
-the service is temporarily unavailable, the last visible list stays read-only.
-Refresh to reconnect. A changed remote or an authorization failure clears
-the old results. Switching scope restores the saved
+same account, organization and repository. Once the account is verified, a
+temporary repository or list outage leaves the last visible list read-only
+and clears the branch shortcuts and review badge. Refresh to reconnect.
+The list stays locked until Codeup returns the requested pages. If the account
+cannot be verified, the remote changes or Codeup denies access, the plugin
+clears the old results. Switching scope restores the saved
 status for that scope and starts a separate draft session for new requests.
 
 Multi-request operations such as loading the inbox and comparing revisions
@@ -93,6 +95,9 @@ With two or more detected Codeup checkouts, use the repository menu
 beside the review scope to search by directory or Codeup path. Each list shows
 one checkout. A manual choice stays selected until you enable **Follow current
 file** again. Following editor changes requires the optional events permission.
+If you switch files while a repository is loading, the inbox follows the last
+active file. Filter and status clicks on the previous list do not carry over
+to the new checkout.
 Use **Refresh** after changing Git mappings.
 
 ![Choosing a repository in the inbox with sample data](screenshots/workspace.png)
@@ -164,6 +169,9 @@ A blue dot indicates an unread or changed request. Loading a visible overview ma
 The stripe badge and status bar count open requests still awaiting your review. A check reuses the unfiltered pending list when possible and scans up to five pages. A trailing **+** marks a lower bound, **…** means the scan is incomplete with no matches yet. Open the inbox to load the first count.
 
 Under **Settings → Tools → Codeup**, enable the five-minute check for a visible inbox. Enable review notifications separately for new requests, additional comments and other changes to pending requests. Both settings default to off. The first successful check establishes a baseline for that window and account. Incomplete baselines suppress new-request alerts. Checks pause while a menu or quick search is open. A notification names the repository and opens **Needs my review** in its original checkout. If the checkout is no longer mapped, the plugin stops there.
+In a read-only inbox, a reminder waits for a successful refresh. Repeated
+clicks open the list once. Changing account, checkout or query cancels the
+pending navigation. The plugin never queues edits for replay.
 
 With the optional events permission, Git and plugin setting changes trigger a context refresh. Without it, use **Refresh** after changing settings or switching remotes. Manual refresh remains available at all times.
 
@@ -213,7 +221,8 @@ Each window keeps the pages, filters, title search and scroll position for
 each scope during the session. Refresh reloads the current scope from the
 first page. Refreshing also invalidates cached results in other scopes without
 discarding their filters. Returning to the inbox rechecks the loaded pages in
-the background, preserving the scroll position. Changing repositories or
+the background, preserving the scroll position. A background refresh verifies
+the account and organization before requesting the first page. Changing repositories or
 accounts starts a new session.
 In wide panes the status tabs share the header with the scope and actions.
 In narrow panes the tabs move below the header. Select a status to switch
@@ -294,7 +303,7 @@ the same account, repository and launch branch (or the inbox) to resume.
 It restores the title including WIP, description, reviewers, labels and work
 items. Branches are checked again. Reselect missing branches and opt into
 AI review again if needed. If reading the local draft fails, choose **Retry**
-to load it before editing or submitting. Cancel keeps the draft. If saving fails, the
+to load it before editing, opening templates or submitting. Cancel keeps the draft. If saving fails, the
 form stays open and creation pauses. Resolve the storage error and try again.
 **Discard draft and close**
 asks for confirmation. Confirmed creation clears the form. If creation was

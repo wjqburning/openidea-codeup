@@ -168,6 +168,11 @@ impl Inbox {
         self.picker = None;
     }
 
+    fn mark_connected(&mut self) {
+        self.active = true;
+        self.connection_error = None;
+    }
+
     fn finish_revalidation(&mut self, result: ResultOf<bool>) -> ResultOf<serde_json::Value> {
         match result {
             Ok(false) => return Ok(json!({"more":true})),
@@ -177,6 +182,7 @@ impl Inbox {
             }
             Ok(true) => self.list = self.refreshing.take().ok_or("Missing refresh")?,
         }
+        self.mark_connected();
         self.invalidate_related_lists();
         self.error = None;
         Ok(json!({"review":self.render()}))
@@ -466,17 +472,10 @@ impl Inbox {
                 tag: Resume::tag(&self.session, &self.list.query),
             });
             r.list_id = Some(self.list.id);
-            r.refresh_ticket = self.refreshing.as_ref().map(|list| list.id);
-            if r.refresh_ticket.is_none() {
-                r.count_ticket = self.list.count_ticket;
-            }
+            [r.count_ticket, r.refresh_ticket] = self.tickets();
             r.status = Some(self.status());
         }
-        if let Some(error) = &self.connection_error {
-            r.connection_error = Some(error.clone());
-            r.refresh_ticket = None;
-            r.count_ticket = None;
-        }
+        r.connection_error = self.connection_error.clone();
         r
     }
 
@@ -692,6 +691,11 @@ enum Action {
     ManageLabels,
 }
 impl Action {
+    fn refreshes_context(&self) -> bool {
+        matches!(self, Self::Load | Self::Context | Self::Repository(_))
+            || matches!(self, Self::Button(id) if id == "refresh")
+    }
+
     fn placement(&self) -> TabPlacement {
         if matches!(self, Self::Beside(_)) {
             TabPlacement::BesideRight
@@ -1013,8 +1017,8 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     let command = if disconnected {
         match command {
             Action::Tick | Action::Revisit => Action::Context,
-            Action::Release | Action::Load | Action::Context | Action::Repository(_) => command,
-            Action::Button(ref id) if id == "refresh" => command,
+            Action::Release | Action::Revalidate(_) => command,
+            _ if command.refreshes_context() => command,
             _ => return owner.send_reply(id, Err(crate::actions::stale())),
         }
     } else {
@@ -1099,10 +1103,8 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
             }
         }
         let switching = matches!(command, Action::Repository(_));
-        let refresh = switching
-            || matches!(command, Action::Load | Action::Context)
-            || (cold && matches!(command, Action::Tick | Action::Revisit))
-            || matches!(&command,Action::Button(s) if s=="refresh");
+        let refresh = command.refreshes_context()
+            || (cold && matches!(command, Action::Tick | Action::Revisit));
         let login =
             matches!(&command,Action::Button(s) if s=="login") && pane.state.borrow().is_err();
         if cold || refresh || login {

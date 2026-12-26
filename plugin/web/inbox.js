@@ -13,6 +13,7 @@ const strings = {
   states: ["Merge request status", "合并请求状态"],
   retry: mrStrings.retry,
   offline: ["Showing saved results. Refresh to retry.", "正在显示上次结果，请刷新重试。"],
+  pendingOffline: ["Refresh to reconnect and open Needs my review.", "请刷新重试，恢复连接后将打开待评审列表。"],
   timeout: ["Codeup timed out. Refresh to retry.", "请求超时，请刷新重试。"],
   all: ["All", "全部"],
   search: ["Search", "搜索"],
@@ -44,6 +45,9 @@ let recent = [];
 // A Tools command can arrive while the initial list or another action is loading.
 let ready = false, connected = false, readOnlySnapshot = false;
 const commands = [];
+// Only a read-only notification may wait for recovery. The resume tag includes
+// the window, account, repository, checkout and current query.
+let pendingReviewTag;
 const restoredWindows = new Map();
 function attachRestored() {
   if (!ready || !resume) return;
@@ -58,6 +62,10 @@ function drainCommands() {
   const command = commands.shift();
   if (command.checkout && command.checkout !== checkout) {
     void act("repository", command.checkout, command);
+  } else if (readOnlySnapshot && command.action === "scope" && command.key === "pending" && resume) {
+    pendingReviewTag = resume.tag;
+    $("error").textContent = t("pendingOffline");
+    queueMicrotask(drainCommands);
   } else void act(command.action, command.key);
 }
 listenForReplies(message => {
@@ -137,8 +145,13 @@ document.addEventListener("keydown", event => {
 });
 
 async function act(action, key, afterSwitch) {
-  if (readOnlySnapshot && !["load", "context", "repository", "tick", "revisit"].includes(action) &&
-      !(action === "button" && key === "refresh")) return;
+  const refresh = action === "button" && key === "refresh";
+  const reconnect = refresh || ["load", "context", "repository", "tick", "revisit"].includes(action);
+  if (readOnlySnapshot && !reconnect) {
+    $("error").textContent = t("offline");
+    queueMicrotask(drainCommands);
+    return;
+  }
   const query = ["scope", "options", "apply", "search", "recall"].includes(action) ||
     (action === "button" && (key.startsWith("openidea.choice.") ||
       (key.startsWith("clear-") && key !== "clear-history") ||
@@ -151,7 +164,6 @@ async function act(action, key, afterSwitch) {
   }
   hide();
   targetPicker?.close();
-  const refresh = action === "button" && key === "refresh";
   const refreshButton = document.querySelector('[data-control="refresh"]');
   if (refresh) refreshButton?.setAttribute("aria-busy", "true");
   else refreshButton?.removeAttribute("aria-busy");
@@ -176,6 +188,7 @@ async function act(action, key, afterSwitch) {
     if (data.repositories) {
       repositories = data.repositories;
       if (checkout !== data.checkout) {
+        pendingNavigation = undefined;
         clearTimeout(checkTimer);
         ++checkGeneration;
         clearAssociation();
@@ -185,10 +198,10 @@ async function act(action, key, afterSwitch) {
       checkout = data.checkout;
       renderRepository();
     }
-    if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume && !data.review.connectionError) commands.unshift(afterSwitch);
+    if (afterSwitch && checkout === afterSwitch.checkout && data.review.resume) commands.unshift(afterSwitch);
     $("error").textContent = "";
     render(data.review);
-    if (["load", "context", "repository", "tick", "revisit"].includes(action) || refresh || login || action === "scope" && key === "pending") {
+    if (reconnect || login || action === "scope" && key === "pending") {
       inboxReturn.fresh();
       if (!resume) {
         clearAssociation();
@@ -458,6 +471,19 @@ function render(data) {
   }
   const sameQuery = resume?.tag === data.resume?.tag;
   resume = data.resume;
+  if (pendingReviewTag) {
+    const sameTarget = pendingReviewTag === resume?.tag;
+    if (readOnlySnapshot && sameTarget) {
+      $("error").textContent = t("pendingOffline");
+    } else {
+      pendingReviewTag = undefined;
+      $("error").textContent = "";
+      if (sameTarget) {
+        commands.unshift({action:"scope", key:"pending", checkout});
+        queueMicrotask(drainCommands);
+      }
+    }
+  }
   quickFind.dataset.label = t("localFind");
   recent = data.history || [];
   if (scopes) {
@@ -592,7 +618,9 @@ function render(data) {
 }
 
 function followEditor() {
-  if (!follow || !focusedCheckout || checkout === focusedCheckout) return;
+  if (!follow || !focusedCheckout) return;
+  // While a switch is in flight, checkout still names the previous repository.
+  if (checkout === focusedCheckout && !document.body.hasAttribute("aria-busy")) return;
   if (deferListUpdate()) {
     focusTimer = setTimeout(followEditor, 500);
     return;

@@ -2515,21 +2515,177 @@ fn restored_tab_rebinds_to_new_mount_and_keeps_its_original_key() {
     );
 }
 
+fn repository_outage(host: &MockHost, status: Option<u16>) {
+    host.on_fetch(move |req| {
+        if req.url.ends_with("/platform/user") {
+            return Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: serde_json::to_vec(&json!({"id":"me","lastOrganization":"sample"})).unwrap(),
+            });
+        }
+        Ok(HttpResponse {
+            status: status.ok_or_else(|| openidea_plugin::Error::Failed("Timed out".into()))?,
+            headers: vec![],
+            body: vec![],
+        })
+    });
+}
+
+#[test]
+fn unverified_replacement_token_cannot_reuse_a_list() {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    let old = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    assert!(old["review"]["listId"].is_number());
+    host.set_secret("token", "second-test-account");
+    host.on_fetch(|req| {
+        assert!(req.url.ends_with("/platform/user"));
+        Ok(HttpResponse {
+            status: 503,
+            headers: vec![],
+            body: vec![],
+        })
+    });
+    let failed = inbox_command(&host, json!({"id":3,"action":"context"}));
+    assert_eq!(failed["review"]["rows"][0]["key"], "error");
+    assert!(failed["review"]["resume"].is_null());
+    assert!(failed["review"]["listId"].is_null());
+}
+
+#[test]
+fn background_refresh_checks_the_account_before_reusing_a_query() {
+    for (action, status, user, org) in [
+        ("revisit", 200, "another", "sample"),
+        ("tick", 503, "me", "sample"),
+        ("tick", 200, "me", "other-org"),
+    ] {
+        let host = web_inbox_host();
+        host.set_setting("autoRefresh", "true");
+        inbox_command(&host, json!({"id":1,"action":"load"}));
+        let all = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+        let next = inbox_command(&host, json!({"id":3,"action":action}));
+        let ticket = &next["review"]["refreshTicket"];
+        assert!(ticket.is_number());
+        host.set_secret("token", "second-test-account");
+        host.on_fetch(move |req| {
+            assert!(
+                req.url.ends_with("/platform/user"),
+                "Unexpected query after account change"
+            );
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: serde_json::to_vec(&json!({"id":user,"lastOrganization":org})).unwrap(),
+            })
+        });
+        let before = host.requests().len();
+        let rejected = inbox_command(&host, json!({"id":4,"action":"revalidate","key":ticket}));
+        assert_ne!(
+            rejected["review"]["listId"], all["review"]["listId"],
+            "{action} {status} {user} {org}"
+        );
+        assert_eq!(rejected["review"]["rows"][0]["key"], "error");
+        assert!(rejected["review"]["resume"].is_null());
+        assert_eq!(host.requests().len(), before + 1);
+    }
+}
+
+fn list_response(host: &MockHost, status: u16) {
+    host.on_fetch(move |req| {
+        let path = req
+            .url
+            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
+            .unwrap();
+        if path.contains("changeRequests") && status != 200 {
+            return Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: vec![],
+            });
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&sample::response(path, None).unwrap()).unwrap(),
+        })
+    });
+}
+
+#[test]
+fn an_older_reconnect_cannot_unlock_a_newer_one() {
+    let host = web_inbox_host();
+    let list = inbox_command(&host, json!({"id":1,"action":"load"}));
+    list_response(&host, 503);
+    let offline = inbox_command(&host, json!({"id":2,"action":"button","key":"refresh"}));
+    assert_eq!(offline["review"]["listId"], list["review"]["listId"]);
+    assert!(offline["review"]["connectionError"].is_string());
+    list_response(&host, 200);
+    let first = inbox_command(&host, json!({"id":3,"action":"context"}));
+    let ticket = &first["review"]["refreshTicket"];
+    assert!(ticket.is_number());
+    begin_inbox(&host, json!({"id":4,"action":"revalidate","key":ticket}));
+    let second = inbox_command(&host, json!({"id":5,"action":"context"}));
+    let next = &second["review"]["refreshTicket"];
+    assert_ne!(ticket, next);
+    assert!(second["review"]["connectionError"].is_string());
+    assert!(inbox_command(&host, json!({"id":6,"action":"revalidate","key":ticket})).is_null());
+    begin_inbox(&host, json!({"id":7,"action":"button","key":"new-mr"}));
+    assert!(host.web_tabs().is_empty());
+    let restored = inbox_command(&host, json!({"id":8,"action":"revalidate","key":next}));
+    assert_eq!(restored["review"]["listId"], list["review"]["listId"]);
+    assert!(restored["review"]["connectionError"].is_null());
+    inbox_command(&host, json!({"id":9,"action":"button","key":"new-mr"}));
+    assert_eq!(host.web_tabs().len(), 1);
+}
+
+fn denied_list_on_reconnect(background: bool) {
+    let host = web_inbox_host();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    let all = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    repository_outage(&host, Some(503));
+    let offline = inbox_command(&host, json!({"id":3,"action":"context"}));
+    assert_eq!(offline["review"]["rows"], all["review"]["rows"]);
+    list_response(&host, 403);
+    let denied = if background {
+        let data = inbox_command(&host, json!({"id":4,"action":"revisit"}));
+        let ticket = &data["review"]["refreshTicket"];
+        assert!(ticket.is_number());
+        assert!(data["review"]["connectionError"].is_string());
+        begin_inbox(&host, json!({"id":5,"action":"button","key":"new-mr"}));
+        assert!(host.web_tabs().is_empty());
+        inbox_command(&host, json!({"id":6,"action":"revalidate","key":ticket}))
+    } else {
+        inbox_command(&host, json!({"id":4,"action":"button","key":"refresh"}))
+    };
+    assert_eq!(denied["review"]["rows"][0]["key"], "error");
+    assert!(
+        denied["review"]["rows"][0]["label"]
+            .as_str()
+            .unwrap()
+            .contains("403")
+    );
+    assert!(denied["review"]["resume"].is_null());
+    begin_inbox(&host, json!({"id":7,"action":"button","key":"new-mr"}));
+    assert!(host.web_tabs().is_empty());
+}
+
+#[test]
+fn manual_reconnect_requires_list_access() {
+    denied_list_on_reconnect(false);
+}
+
+#[test]
+fn background_reconnect_requires_list_access() {
+    denied_list_on_reconnect(true);
+}
+
 #[test]
 fn temporary_connection_failure_keeps_only_the_same_inbox_read_only() {
     let host = web_inbox_host();
     inbox_command(&host, json!({"id":1,"action":"load"}));
     let all = inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
-    let fail = |status| {
-        host.on_fetch(move |_| {
-            Ok(HttpResponse {
-                status,
-                headers: vec![],
-                body: vec![],
-            })
-        })
-    };
-    fail(503);
+    repository_outage(&host, Some(503));
     let lost = inbox_command(&host, json!({"id":3,"action":"context"}));
     assert_eq!(lost["review"]["rows"], all["review"]["rows"]);
     assert_eq!(lost["review"]["listId"], all["review"]["listId"]);
@@ -2541,30 +2697,21 @@ fn temporary_connection_failure_keeps_only_the_same_inbox_read_only() {
     );
     begin_inbox(&host, json!({"id":4,"action":"button","key":"new-mr"}));
     assert!(host.web_tabs().is_empty());
-    host.on_fetch(|req| {
-        let path = req
-            .url
-            .strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1")
-            .unwrap();
-        Ok(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::to_vec(&sample::response(path, None).unwrap()).unwrap(),
-        })
-    });
+    list_response(&host, 200);
     let back = inbox_command(&host, json!({"id":5,"action":"context"}));
-    assert!(back["review"]["connectionError"].is_null());
+    assert!(back["review"]["connectionError"].is_string());
     assert_eq!(back["review"]["listId"], all["review"]["listId"]);
     assert_eq!(back["review"]["rows"], all["review"]["rows"]);
     let ticket = &back["review"]["refreshTicket"];
     assert!(ticket.is_number());
     let fresh = inbox_command(&host, json!({"id":51,"action":"revalidate","key":ticket}));
     assert_eq!(fresh["review"]["rows"], all["review"]["rows"]);
-    host.on_fetch(|_| Err(openidea_plugin::Error::Failed("Timed out".into())));
+    assert!(fresh["review"]["connectionError"].is_null());
+    repository_outage(&host, None);
     let timeout = inbox_command(&host, json!({"id":52,"action":"button","key":"refresh"}));
     assert_eq!(timeout["review"]["rows"], all["review"]["rows"]);
     assert!(timeout["review"]["connectionError"].is_string());
-    fail(403);
+    repository_outage(&host, Some(403));
     let denied = inbox_command(&host, json!({"id":6,"action":"context"}));
     assert_eq!(denied["review"]["rows"][0]["key"], "error");
     assert!(denied["review"]["resume"].is_null());

@@ -6,16 +6,19 @@ use serde_json::Value;
 
 impl Inbox {
     pub(super) fn tickets(&self) -> [Option<u32>; 2] {
-        [
-            self.list.count_ticket,
-            self.refreshing.as_ref().map(|r| r.id),
-        ]
+        let refresh = self.refreshing.as_ref().map(|r| r.id);
+        let counts = self
+            .list
+            .count_ticket
+            .filter(|_| refresh.is_none() && self.connection_error.is_none());
+        [counts, refresh]
     }
 
     pub(super) fn accepts(&self, action: &Action) -> bool {
+        let [counts, refresh] = self.tickets();
         match action {
-            Action::Counts(ticket) => self.list.count_ticket == Some(*ticket),
-            Action::Revalidate(ticket) => self.refreshing.as_ref().is_some_and(|r| r.id == *ticket),
+            Action::Counts(ticket) => counts == Some(*ticket),
+            Action::Revalidate(ticket) => refresh == Some(*ticket),
             _ => false,
         }
     }
@@ -28,16 +31,46 @@ pub(super) async fn load(key: &PaneId, io: &Read, action: Action) -> ResultOf<Va
             let next = i.refreshing.as_ref().ok_or_else(crate::actions::stale)?;
             Ok((next.query.clone(), next.next_page()))
         })?;
-        let result = api.read_list(io, &query, page).await;
-        return edit(key, |i| {
-            let Some(next) = i
-                .refreshing
-                .as_mut()
-                .filter(|r| r.id == ticket && r.next_page() == page)
-            else {
+        let current = || {
+            edit(key, |i| {
+                Ok(i.refreshing
+                    .as_ref()
+                    .is_some_and(|r| r.id == ticket && r.next_page() == page))
+            })
+        };
+        let failed = |error| {
+            Owner::Inbox(key.clone()).cancel(&[
+                Lane::Monitor,
+                Lane::Association,
+                Lane::WarmPage,
+                Lane::WarmDetail,
+                Lane::Picker,
+                Lane::Worktree,
+            ]);
+            navigation::disconnect(key, Some(error))?;
+            let state = key.state().ok_or_else(crate::actions::stale)?;
+            Ok(json!({"review":snapshot(&state)}))
+        };
+        if page == 1 {
+            let identity = api.verify_list_account(io).await;
+            if !current()? {
                 return Ok(Value::Null);
-            };
-            let result = result.and_then(|rows| next.finish_refresh(rows, &i.list));
+            }
+            if let Err(error) = identity {
+                return failed(error.into());
+            }
+        }
+        let result = api.read_list(io, &query, page).await;
+        if !current()? {
+            return Ok(Value::Null);
+        }
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(error) => return failed(error),
+        };
+        return edit(key, |i| {
+            let next = i.refreshing.as_mut().ok_or_else(crate::actions::stale)?;
+            let result = next.finish_refresh(rows, &i.list);
             if matches!(result, Ok(true)) {
                 // A refresh keeps the list id for scroll restoration. Old
                 // preloads and branch checks must not repopulate its caches.

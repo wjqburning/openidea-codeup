@@ -60,7 +60,7 @@
             <button type="button" role="tab" id="tab-files" data-page="files" aria-selected="false" aria-controls="files" tabindex="-1"><span data-text="files">Changed files</span><span class="count" hidden></span></button>
           </div>
           <section id="info" role="tabpanel" aria-labelledby="tab-info">
-            <fieldset id="fields" disabled>
+            <fieldset id="fields" disabled inert>
               <div class="field">
                 <label for="title"><span data-text="title">Title</span> <span class="required" aria-hidden="true">*</span></label>
                 <div class="title-field">
@@ -139,7 +139,7 @@
         <div class="draft-actions">
           <small id="draft-state" role="status" class="muted"></small>
           <button id="retry-draft" type="button" class="text-action" data-text="retry" hidden></button>
-          <button id="discard-local" type="button" class="text-action" data-text="discardLocal" hidden></button>
+          <button id="discard-local" disabled type="button" class="text-action" data-text="discardLocal" hidden></button>
         </div>
         <p id="status" class="muted" role="status"></p>
         <div class="actions">

@@ -1603,11 +1603,16 @@ async function draftRestore() {
   assert(await p.isDisabled("#submit"));
   assert(await p.evaluate(() => document.querySelector("#branches").inert));
   assert(!await p.evaluate(()=>sent.some(r => ["saveForm","submit","branches"].includes(r.action))));
+  await p.locator("#templates summary").click({force:true});
+  assert(!await p.evaluate(() => $("templates").open || sent.some(r => r.action === "listTemplates")));
   await p.evaluate(() => { delete sessionStorage.failRead; });
   await p.click("#retry-draft");
   await p.getByText("已恢复本地草稿").waitFor();
   assert(await p.isEnabled("#title"));
   assert.equal(await p.evaluate(() => sent.filter(r=>r.action==="localForm").length), 2);
+  await p.click("#templates summary");
+  await p.waitForSelector("#repository-templates button");
+  await p.keyboard.press("Escape");
   assert.equal(await p.inputValue("#title"),"Work in progress");
   assert.equal(await p.inputValue("#description"),"**Local** text");
   assert.equal(await p.innerText("#source-value"),"feature");
@@ -2204,6 +2209,7 @@ async function inboxRepositories() {
     const repositories = ["cart","orders"].map(id=>({id,label:"shop/"+id,path:"sample/shop/"+id,directory:id}));
     let checkout = "cart";
     window.attached = [];
+    window.stateChanges = [];
     window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
       const {id,action,key} = JSON.parse(text);
       if (action === "attach") {
@@ -2211,6 +2217,7 @@ async function inboxRepositories() {
         return receive(JSON.stringify({id,data:null}));
       }
       if (action === "repository") checkout = key || "cart";
+      if (action === "button" && key.startsWith("openidea.choice.")) window.stateChanges.push([checkout, key]);
       const states = ["已开启","已合并","已关闭","全部"].map((label,i)=>({
         id:"openidea.choice."+(i===0?"on.":"off.")+i,label,count:[2,10,1,13][i],selected:!i,enabled:true
       }));
@@ -2219,13 +2226,16 @@ async function inboxRepositories() {
       }));
       const toolbar = [["refresh","刷新","refresh"],["new-mr","新建 MR","plus"],["search","搜索","search"]]
         .map(([id,label,icon])=>({id,label,icon,enabled:true}));
-      if (action === "scope") window.lastScope = [checkout, key];
+      if (action === "scope") { window.lastScope = [checkout, key]; window.scopeCalls = (window.scopeCalls || 0) + 1; }
       const scopes = [{id:"mine",label:"我发起的",selected:true}];
       const reply = () => receive(JSON.stringify({id,data:{scopes,locale:"zh-CN",repositories,checkout,
         review:{states,toolbar,rows,connectionError:window.offline ? "HTTP 503" : undefined,
-          listId:checkout==="cart"?1:2,resume:{tag:checkout,query:{}}}}}));
+          listId:checkout==="cart"?1:2,resume:{tag:window.accountTag || checkout,query:{}}}}}));
       if (action === "load") window.finishInitialLoad = reply;
-      else reply();
+      else if (action === "repository" && window.holdSwitch) {
+        window.holdSwitch = false;
+        window.finishSwitch = reply;
+      } else reply();
     }};
   });
   await p.goto(new URL("../plugin/web/inbox.html",import.meta.url).href);
@@ -2235,6 +2245,17 @@ async function inboxRepositories() {
   await p.waitForTimeout(240);
   await p.evaluate(() => finishInitialLoad());
   await p.waitForSelector("#repository:has-text('orders')");
+  // Return to the original editor while the previous switch is still in flight.
+  await p.evaluate(() => { window.holdSwitch = true; });
+  await focus("cart");
+  await p.waitForFunction(() => window.finishSwitch);
+  await p.getByRole("tab", { name: /已合并/ }).click();
+  await focus("orders");
+  await p.waitForTimeout(240);
+  await p.evaluate(() => finishSwitch());
+  assert.deepEqual(await p.evaluate(() => window.stateChanges), []);
+  await p.waitForSelector("#repository:has-text('orders')");
+  assert.match(await p.innerText("#requests"), /Alex · orders/);
   await focus("cart");
   await p.waitForSelector("#repository:has-text('cart')");
   await selector.click();
@@ -2274,9 +2295,29 @@ async function inboxRepositories() {
   await p.screenshot({path:"target/inbox-offline.png"});
   assert.equal(await p.innerText("#requests"), before);
   assert(await p.evaluate(() => $("requests").inert && document.querySelector('[data-control="new-mr"]').inert));
+  const pending = () => p.evaluate(() => receive(JSON.stringify({event:"command",action:"scope",key:"pending",checkout:"orders"})));
+  await pending();
+  await pending();
+  await p.getByText(/恢复连接后将打开待评审/).waitFor();
+  await p.screenshot({path:"target/inbox-notification-retry.png"});
+  await refresh.click();
+  await p.getByText(/恢复连接后将打开待评审/).waitFor();
+  assert(!await p.evaluate(() => window.lastScope));
   await p.evaluate(() => { window.offline = false; });
   await refresh.click();
   await p.waitForFunction(() => !$("requests").inert && !$("summary").classList.contains("offline"));
+  await p.waitForFunction(() => window.lastScope);
+  assert.deepEqual(await p.evaluate(() => window.lastScope), ["orders", "pending"]);
+  assert.equal(await p.evaluate(() => window.scopeCalls), 1);
+  await p.evaluate(() => { window.lastScope = null; window.offline = true; });
+  await refresh.click();
+  await p.getByText(/正在显示上次结果.*503/).waitFor();
+  await pending();
+  await p.getByText(/恢复连接后将打开待评审/).waitFor();
+  await p.evaluate(() => { window.offline = false; window.accountTag = "another-account"; });
+  await refresh.click();
+  await p.waitForFunction(() => !$("requests").inert && !$("error").textContent);
+  assert.equal(await p.evaluate(() => window.scopeCalls), 1);
   await p.evaluate(() => receive(JSON.stringify({event:"command", action:"scope", key:"pending", checkout:"cart"})));
   await p.waitForFunction(() => window.lastScope);
   assert.deepEqual(await p.evaluate(() => window.lastScope), ["cart", "pending"]);

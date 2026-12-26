@@ -214,8 +214,7 @@ summary.check-row:hover { background: var(--hover); }
 #resolve-local { margin-left: 10px; }
 #conditions .link:hover { color: var(--link); }
 #conditions > span { display: flex; align-items: center; flex-wrap: wrap; }
-.fact-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.fact-heading { margin: 18px 0 8px; }
+.fact-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 18px 0 8px; }
 #item-confirm .ellipsis { min-width: 0; flex: 1; }
 #work-item-status { margin: 8px 12px; }
 .linked-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; padding: 6px 0; }

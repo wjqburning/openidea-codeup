@@ -100,31 +100,48 @@ impl Connection {
         request::<Identity>("/platform/user", None, self)?.checked()
     }
 
+    async fn read_account(self, io: &Read, repository: &str) -> ResultOf<(String, String)> {
+        let (namespace, _) = repository.split_once('/').ok_or_else(repository_required)?;
+        let user = self
+            .read::<Identity>(io, "/platform/user", None)
+            .await?
+            .checked()?;
+        let org = if namespace.len() == 24 && namespace.bytes().all(|b| b.is_ascii_hexdigit()) {
+            namespace.to_owned()
+        } else {
+            user.last.filter(|s| !s.is_empty()).ok_or_else(|| {
+                tr(
+                    "Could not identify the organization. Check the Codeup remote and your active organization in Yunxiao.",
+                    "无法识别组织，请检查 Codeup 远端和云效当前组织。",
+                ).to_owned()
+            })?
+        };
+        Ok((user.id, org))
+    }
+
     // Only a failed transport or a temporary HTTP status can preserve a
     // previously verified list. Authentication and decoding errors cannot.
-    async fn connect_get<T: DeserializeOwned>(
+    async fn connect_get<T>(
         self,
         io: &Read,
         path: &str,
-        same_context: bool,
+        parse: impl FnOnce(HttpResponse) -> ResultOf<T>,
     ) -> Result<T, ConnectError> {
         let response = match self.response(io, path, None).await {
             Ok(response) => response,
-            Err(SendError::Transport(e @ openidea_plugin::Error::Failed(_))) if same_context => {
+            Err(SendError::Transport(e @ openidea_plugin::Error::Failed(_))) => {
                 return Err(ConnectError::Offline(e.to_string()));
             }
             Err(e) => return Err(ConnectError::Failed(e.into())),
         };
-        let temporary = same_context && matches!(response.status, 408 | 429 | 500..=599);
-        decode(response, false)
-            .map_err(|error| {
-                if temporary {
-                    ConnectError::Offline(error)
-                } else {
-                    ConnectError::Failed(error)
-                }
-            })?
-            .ok_or_else(|| ConnectError::Failed(not_found()))
+        let temporary = matches!(response.status, 408 | 429 | 500..=599);
+        parse(response).map_err(|error| {
+            if temporary {
+                ConnectError::Offline(error)
+            } else {
+                ConnectError::Failed(error)
+            }
+        })
     }
 }
 
@@ -732,7 +749,6 @@ impl Api {
         repository: &str,
         previous: Option<&Api>,
     ) -> Result<Self, ConnectError> {
-        let (namespace, _) = repository.split_once('/').ok_or_else(repository_required)?;
         let title = tr("Connect to Codeup", "连接云效");
         // Keychain access is synchronous. Only a call-scoped task extends the
         // current invocation's budget. Detached progress spans the network waits.
@@ -746,29 +762,25 @@ impl Api {
             }
         };
         let previous = previous.filter(|api| api.connection == connection);
-        let user = connection
-            .connect_get::<Identity>(io, "/platform/user", previous.is_some())
-            .await?
-            .checked()?;
-        let org = if namespace.len() == 24 && namespace.bytes().all(|b| b.is_ascii_hexdigit()) {
-            namespace.to_owned()
-        } else {
-            user.last.filter(|s| !s.is_empty()).ok_or_else(|| {
-                tr(
-                    "Could not identify the organization. Check the Codeup remote and your active organization in Yunxiao.",
-                    "无法识别组织，请检查 Codeup 远端和云效当前组织。",
-                ).to_owned()
-            })?
-        };
+        let (uid, org) = connection.read_account(io, repository).await?;
         let path = format!(
             "{}/repositories/{}",
             organization_root(&org),
             enc(repository)
         );
-        let same_account = previous.is_some_and(|api| api.uid == user.id && api.org == org);
+        let same_account = previous.is_some_and(|api| api.uid == uid && api.org == org);
         let repo = connection
-            .connect_get::<Repo>(io, &path, same_account)
-            .await?
+            .connect_get(io, &path, |response| {
+                decode::<Repo>(response, false)?.ok_or_else(not_found)
+            })
+            .await
+            .map_err(|error| {
+                if same_account {
+                    error
+                } else {
+                    ConnectError::Failed(error.into())
+                }
+            })?
             .id;
         if repo == 0 {
             return Err(repository_required().into());
@@ -778,10 +790,31 @@ impl Api {
             repo,
             remote: repository.to_owned(),
             checkout: None,
-            uid: user.id,
+            uid,
             connection,
         })
     }
+
+    // A WebView may hold a background refresh ticket while hidden. Recheck
+    // the account before sending the saved query, even for the same PAT slot.
+    pub(crate) async fn verify_list_account(&self, io: &Read) -> ResultOf<()> {
+        if self.demo() {
+            return Ok(());
+        }
+        let current = Connection::current()?;
+        if current == self.connection {
+            let (uid, org) = current.read_account(io, &self.remote).await?;
+            if uid == self.uid && org == self.org {
+                return Ok(());
+            }
+        }
+        Err(tr(
+            "Codeup account or organization changed. Refresh the list.",
+            "云效账号或组织已变更，请刷新列表。",
+        )
+        .into())
+    }
+
     fn send_write(&self, path: &str, method: &str, body: &str) -> Result<HttpResponse, SendError> {
         if self.demo() {
             return Err(SendError::BeforeSend("Sample is read-only".into()));
@@ -862,15 +895,13 @@ impl Api {
         &self,
         io: &Read,
         path: &str,
-    ) -> ResultOf<(Vec<Mr>, Option<usize>)> {
+    ) -> Result<(Vec<Mr>, Option<usize>), ConnectError> {
         if self.demo() {
-            return self.get(path).map(|rows| (rows, None));
+            return Ok((self.get(path)?, None));
         }
-        let response = self
-            .connection
-            .response(io, &format!("{}/{path}", self.root()), None)
-            .await?;
-        Self::decode_list(response)
+        self.connection
+            .connect_get(io, &format!("{}/{path}", self.root()), Self::decode_list)
+            .await
     }
 
     pub(crate) fn decode_list(response: HttpResponse) -> ResultOf<(Vec<Mr>, Option<usize>)> {
@@ -912,17 +943,17 @@ impl Api {
 
     #[cfg(test)]
     pub fn list(&self, query: &ListQuery, page: usize) -> ResultOf<RequestPage> {
-        immediate(self.read_list(&Read::Inline, query, page))
+        immediate(async { Ok(self.read_list(&Read::Inline, query, page).await?) })
     }
     pub(crate) async fn read_list(
         &self,
         io: &Read,
         query: &ListQuery,
         page: usize,
-    ) -> ResultOf<RequestPage> {
+    ) -> Result<RequestPage, ConnectError> {
         let (state, size) = Self::list_scope(query);
         if page == 0 || page.checked_mul(size).is_none() {
-            return Err("Invalid merge request page".into());
+            return Err("Invalid merge request page".to_owned().into());
         }
         let path = self.list_path(query, state, page, size);
         self.read_list_page(io, query, page, self.read_list_response(io, &path).await?)
@@ -935,7 +966,7 @@ impl Api {
         query: &ListQuery,
         page: usize,
         (mut list, total): (Vec<Mr>, Option<usize>),
-    ) -> ResultOf<RequestPage> {
+    ) -> Result<RequestPage, ConnectError> {
         let (state, size) = Self::list_scope(query);
         let mut totals = [None; 4];
         totals[state as usize] = total;
@@ -947,6 +978,7 @@ impl Api {
                 "Codeup returned an empty page. Refresh the list.",
                 "云效返回了空页，请刷新列表。",
             )
+            .to_owned()
             .into());
         }
         if state != ListState::All {
@@ -1005,6 +1037,7 @@ impl Api {
                         "Codeup did not return a review type.",
                         "云效没有返回该合并请求的评审类型。",
                     )
+                    .to_owned()
                     .into());
                 }
             }

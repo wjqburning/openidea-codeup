@@ -515,9 +515,11 @@ function renderWorkItems() {
 
 function setFormDisabled(disabled) {
   const unavailable = disabled || (!sample && !autosave);
+  // A disabled fieldset still lets the template summary open and start a request.
   $("fields").disabled = unavailable;
+  $("fields").inert = unavailable;
   $("branches").inert = unavailable;
-  $("discard-local").disabled = sending || locked;
+  $("discard-local").disabled = unavailable || sending || locked;
   $("cancel").disabled = sending;
   $("back").disabled = sending;
   $("cancel").textContent = locked ? t("close") : t("cancel");

@@ -120,6 +120,12 @@ impl Plan {
                     } = *plan;
                     let previous = resume.as_ref().map(|s| s.tag.clone());
                     let visible = edit(&key, |i| {
+                        // A prior recovery must not unlock the list during a new identity check.
+                        if i.connection_error.is_some()
+                            && let Some(old) = i.refreshing.take()
+                        {
+                            Owner::Inbox(key.clone()).cancel(&[Lane::Background(old.id)]);
+                        }
                         Ok(((i.active || i.connection_error.is_some())
                             && i.created_to_open.is_none())
                         .then(|| i.api.clone()))
@@ -243,6 +249,27 @@ async fn picker(key: &PaneId, io: &Read, action: Action) -> ResultOf<Value> {
     })
 }
 
+pub(super) fn disconnect(key: &PaneId, error: Option<ConnectError>) -> ResultOf<()> {
+    monitor::status(None, None);
+    detail::inline::retire(key.window);
+    access(key, |pane| {
+        let mut slot = pane.state.borrow_mut();
+        match (error, &mut *slot) {
+            (Some(ConnectError::Offline(message)), Ok(Some(i))) => {
+                i.active = false;
+                i.connection_error = Some(message);
+                i.invalidate_related_lists();
+                i.pending_label = None;
+                i.refreshing = None;
+                i.picker = None;
+            }
+            (Some(error), _) => *slot = Err(error.into()),
+            (None, _) => *slot = Ok(None),
+        }
+        Ok(())
+    })
+}
+
 async fn refresh(
     key: &PaneId,
     io: &Read,
@@ -250,33 +277,9 @@ async fn refresh(
     resume: Option<Resume>,
     context_changed: bool,
 ) -> ResultOf<()> {
-    let Some(api) = (match api {
-        Ok(a) => a,
-        Err(ConnectError::Offline(message)) => {
-            return edit(key, |i| {
-                i.active = false;
-                i.connection_error = Some(message);
-                i.association = None;
-                i.refreshing = None;
-                i.picker = None;
-                Ok(())
-            });
-        }
-        Err(ConnectError::Failed(e)) => {
-            monitor::status(None, None);
-            detail::inline::retire(key.window);
-            return access(key, |pane| {
-                *pane.state.borrow_mut() = Err(e);
-                Ok(())
-            });
-        }
-    }) else {
-        monitor::status(None, None);
-        detail::inline::retire(key.window);
-        return access(key, |pane| {
-            *pane.state.borrow_mut() = Ok(None);
-            Ok(())
-        });
+    let api = match api {
+        Ok(Some(api)) => api,
+        other => return disconnect(key, other.err()),
     };
     // Git events also arrive during ordinary edits. Keep pages and selection
     // when the resolved account and repository still match this window.
@@ -287,11 +290,12 @@ async fn refresh(
                 && i.api.same_scope(&api)
             {
                 i.api = api.clone();
-                i.active = true;
                 pane.scope = i.list.query.scope;
-                if i.connection_error.take().is_some() {
+                if i.connection_error.is_some() {
+                    // Keep the snapshot locked until every visible page is authorized.
                     i.refreshing = Some(RequestList::empty(i.list.query.clone()));
                 } else {
+                    i.active = true;
                     i.schedule_revalidation();
                 }
                 return Ok(true);
@@ -328,27 +332,25 @@ async fn refresh(
         RequestList::read(&api, io, query).await
     }
     .await;
+    let list = match result {
+        Ok(list) => list,
+        Err(error) => return disconnect(key, Some(error)),
+    };
     access(key, |pane| {
         let mut slot = pane.state.borrow_mut();
         if same.is_some()
             && let Ok(Some(i)) = &mut *slot
         {
             i.api = api;
-            i.active = true;
-            i.connection_error = None;
-            match result {
-                Ok(list) => i.replace_query(list),
-                Err(error) => i.error = Some(error),
-            }
+            i.replace_query(list);
+            i.mark_connected();
         } else {
-            *slot = result.map(|list| {
-                let mut i = Inbox::with_list(api, key, list);
-                pane.scope = i.list.query.scope;
-                for tab in detail::bind(&i.session, &pane.state) {
-                    i.track_visibility(tab, true);
-                }
-                Some(i)
-            });
+            let mut i = Inbox::with_list(api, key, list);
+            pane.scope = i.list.query.scope;
+            for tab in detail::bind(&i.session, &pane.state) {
+                i.track_visibility(tab, true);
+            }
+            *slot = Ok(Some(i));
         }
         Ok(())
     })
@@ -461,7 +463,7 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         let (query, warm) = edit(key, |i| Ok((i.list.query.clone(), i.warm.page(list, page))))?;
         let result = match warm {
             Some(rows) => Ok(rows),
-            None => api.read_list(io, &query, page).await,
+            None => api.read_list(io, &query, page).await.map_err(String::from),
         };
         return edit(key, |i| {
             if i.list.id != list || i.list.next_page() != page {
