@@ -330,7 +330,8 @@ async fn refresh(
             Some(q) => q.clone(),
             None => Inbox::initial_query(&api, key, scope, resume)?,
         };
-        RequestList::read(&api, io, query).await
+        api.current_read(|| RequestList::read(&api, io, query.clone()))
+            .await
     }
     .await;
     let list = match result {
@@ -435,23 +436,26 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
             q.scope != i.list.query.scope
                 || (q.state != i.list.query.state && i.list.same_filters(q))
         });
-        let page = if more && i.list.can_load_more() {
+        let page = if more && i.refreshing.is_none() && i.list.can_load_more() {
             Some(i.list.next_page())
         } else {
             None
         };
-        if more {
-            i.refreshing = None;
-        }
         Ok((i.api.clone(), i.list.id, query, switch, page, checkout))
     })?;
     if let Some(page) = page {
+        let invalidated = api.watch_reviews();
         let (query, warm) = edit(key, |i| Ok((i.list.query.clone(), i.warm.page(list, page))))?;
         let result = match warm {
             Some(rows) => Ok(rows),
             None => api.read_list(io, &query, page).await.map_err(String::from),
         };
         return edit(key, |i| {
+            // A write may have shifted every page boundary. Keep its refresh
+            // ticket and discard the old page, including any late failure.
+            if invalidated.get() || i.refreshing.is_some() {
+                return Ok(());
+            }
             if i.list.id != list || i.list.next_page() != page {
                 return Err(crate::actions::stale());
             }
@@ -493,8 +497,14 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         None
     } else {
         let result = match &checkout {
-            Some((_, name, _)) => RequestList::branch_matches(&api, io, name, None).await?,
-            None => RequestList::read(&api, io, query.clone()).await?,
+            Some((_, name, _)) => {
+                api.current_read(|| RequestList::branch_matches(&api, io, name, None))
+                    .await?
+            }
+            None => {
+                api.current_read(|| RequestList::read(&api, io, query.clone()))
+                    .await?
+            }
         };
         if current {
             if Some(branch(&api)?) != checkout {

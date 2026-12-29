@@ -157,6 +157,10 @@ async function open(name, locale = "en", versions, source, visible = true, curre
           case "workItem": return reply({ id: r.query, subject: "Receipt" });
           case "previewCommit": return reply({ revision: 2 });
           case "load":
+            if (window.failLoad) {
+              window.failLoad = false;
+              return window.receive(JSON.stringify({ id:r.id, error:"HTTP 503" }));
+            }
             if (sessionStorage.getItem("detached")) {
               sessionStorage.removeItem("detached");
               return window.receive(JSON.stringify({id: r.id, error: "Reopen from list"}));
@@ -165,7 +169,16 @@ async function open(name, locale = "en", versions, source, visible = true, curre
             if (window.myActivity) overview.comments = window.myActivity.length;
             const remount = JSON.parse(sessionStorage.getItem("remount"));
             sessionStorage.removeItem("remount");
-            return reply({ revision, remount, overview: { ...overview, tree: null } });
+            const destination = JSON.parse(sessionStorage.getItem("destination"));
+            sessionStorage.removeItem("destination");
+            if (destination?.tree) overview.tree = destination.tree;
+            const loaded = { revision, remount, ...destination, overview: { ...overview, tree: null } };
+            if (window.holdLoad) {
+              window.holdLoad = false;
+              window.finishLoad = () => reply(loaded);
+              return;
+            }
+            return reply(loaded);
           case "fileTree": {
             if (window.rejectTree) return window.receive(JSON.stringify({ id: r.id, error: "Data exceeds Codeup's size limit (HTTP 413)" }));
             const tree = overview.tree;
@@ -216,8 +229,10 @@ async function open(name, locale = "en", versions, source, visible = true, curre
               return;
             }
             return reply(null);
-          case "editorComment":
           case "jumpLine":
+            if (r.line === 999) return window.receive(JSON.stringify({id:r.id,error:"Line outside file"}));
+            return reply(null);
+          case "editorComment":
           case "jumpComment":
           case "copyReference": return reply(null);
           case "checkSource": return reply(null);
@@ -846,6 +861,44 @@ async function versionMenus() {
   await p.close();
 }
 
+async function externalFileNavigation() {
+  const p = await open("mr-detail");
+  const tree = {count:1,files:[{parent:null,key:"a",label:"cart.ts",file:{path:"src/cart.ts",status:"modified"}}]};
+  const target = {path:"src/cart.ts",side:"right",line:2};
+  const openFile = async target => {
+    await p.evaluate(({tree,target}) => {
+      sessionStorage.destination = JSON.stringify({destination:"files",target,tree});
+      sessionStorage.remount = JSON.stringify({page:"overview"});
+    }, {tree,target});
+    await p.reload();
+  };
+  await openFile({path:"missing.ts"});
+  await p.waitForSelector("#notice:has-text('File not found')");
+  assert(await p.isVisible("#overview"));
+  assert(await p.evaluate(() => ["drafts","commits"].every(action => sent.some(r => r.action === action))));
+  await openFile({...target,line:999});
+  await p.waitForSelector("#notice:has-text('Line outside file')");
+  assert(await p.isVisible("#compose-line"));
+  assert(await p.evaluate(() => ["drafts","commits"].every(action => sent.some(r => r.action === action))));
+  await p.evaluate(() => compare("base","one"));
+  await p.waitForFunction(() => !busy && current.right === "one");
+  await p.evaluate(target => {
+    window.updates = {latest:true,base:true,left:"base",right:"two"};
+    $("operation").showModal();
+    onTabEvent({event:"navigate",page:"commits"});
+    onTabEvent({event:"navigate",page:"files",target});
+  },target);
+  assert.equal(await p.evaluate(() => current.right),"one");
+  await p.evaluate(() => $("operation").close());
+  await p.waitForFunction(() => !busy && sent.some(r => r.action === "jumpLine" && r.line === 2));
+  assert.equal(await p.evaluate(() => current.right),"two");
+  assert.equal(await p.evaluate(() => sent.filter(r => r.action === "jumpLine").length),2);
+  await p.evaluate(() => { window.rejectTree = true; return onTabEvent({event:"navigate",page:"files",target:{path:"src/cart.ts"}}); });
+  await p.waitForSelector("#file-error:has-text('413')");
+  assert(!await p.isVisible("#notice"));
+  await p.close();
+}
+
 async function confirmedWriteRefresh() {
   const p = await open("mr-detail");
   await p.waitForSelector("#title:has-text('Review receipt')");
@@ -884,6 +937,27 @@ async function confirmedWriteRefresh() {
   await p.waitForSelector("#title:has-text('Published elsewhere')");
   assert.equal(await loads(), 4);
   assert.equal(await p.evaluate(() => sent.some(r => r.action === "probe")), false);
+  await p.evaluate(() => {
+    window.failLoad = true;
+    window.myDrafts = [{author:"Alex",mine:true,key:"new",content:"Retry this read"}];
+  });
+  await changed();
+  await p.waitForSelector("#notice:has-text('503') button");
+  await p.waitForTimeout(320);
+  assert.equal(await loads(),5);
+  await p.evaluate(() => { tabChanged({visible:false}); tabChanged({visible:true}); });
+  await p.waitForSelector("#draft-list:has-text('Retry this read')");
+  assert.equal(await loads(),6);
+  await p.evaluate(() => { window.holdLoad = true; });
+  await changed();
+  await p.waitForFunction(() => !!window.finishLoad);
+  await p.evaluate(() => {
+    window.updates = {title:"Second concurrent change"};
+    receive(JSON.stringify({event:"mrChanged"}));
+    window.finishLoad();
+  });
+  await p.waitForSelector("#title:has-text('Second concurrent change')");
+  assert.equal(await loads(),8);
   await p.close();
 }
 
@@ -3218,6 +3292,7 @@ try {
   await memberProfiles();
   await returningToReviews();
   await confirmedWriteRefresh();
+  await externalFileNavigation();
   await cloneSource();
   await inboxRepositories();
   await inbox();

@@ -77,6 +77,7 @@ impl PaneId {
         {
             // Keep the visible pages, but retire any ticket issued before the write.
             inbox.invalidate_related_lists();
+            inbox.list.invalidate_other_counts();
             inbox.refreshing = Some(RequestList::empty(inbox.list.query.clone()));
         }
     }
@@ -170,11 +171,12 @@ impl Inbox {
     }
 
     fn activate(&mut self, list: RequestList, error: Option<String>) {
+        let needs_refresh = self.refreshing.is_some();
         self.refreshing = list.revalidation();
         self.saved.push(SavedList {
             list: self.list.replace(&self.api, list),
             error: std::mem::replace(&mut self.error, error),
-            needs_refresh: false,
+            needs_refresh,
         });
         self.picker = None;
     }

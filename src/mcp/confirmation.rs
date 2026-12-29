@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::VecDeque, time::Instant};
 struct Request {
     id: String,
     scope: String,
-    checkout: Option<String>,
+    api: Api,
     number: Option<u64>,
     started: Instant,
     state: State,
@@ -37,14 +37,21 @@ fn prune(rows: &mut VecDeque<Request>) {
     });
 }
 
-pub(crate) fn status(ctx: &Invocation, api: &Api, id: &str) -> ResultOf<Value> {
-    let scope = scope(ctx, api)?;
+pub(crate) fn status(ctx: &Invocation, project: Project, id: &str) -> ResultOf<Value> {
+    let Project::Connected { repo, checkout } = project;
     REQUESTS.with_borrow_mut(|rows| {
         prune(rows);
         let row = rows
             .iter()
-            .find(|r| r.scope == scope && r.id == id)
+            .find(|r| r.id == id && r.api.remote == repo && r.api.checkout == checkout)
             .ok_or("Unknown or expired request. Verify Codeup before retrying.")?;
+        let api = &row.api;
+        if row.scope != scope(ctx, api)? {
+            return Err(stale());
+        }
+        // Receipts belong to the original repository. Recheck the account on
+        // every poll without looking up the same repository path again.
+        immediate(api.verify_account(&Read::Inline))?;
         Ok(match &row.state {
             State::Pending(_) => {
                 json!({"status":"pending_confirmation","repositoryId":api.repo,"requestId":id})
@@ -81,7 +88,7 @@ pub(crate) fn request(ctx: &Invocation, project: Project, write: Write) -> Resul
         rows.push_back(Request {
             id: id.clone(),
             scope,
-            checkout: api.checkout_id().map(str::to_owned),
+            api: api.clone(),
             number,
             started: Instant::now(),
             state: State::Pending(Box::new(write)),
@@ -113,7 +120,7 @@ pub(crate) fn confirm(ctx: &Invocation, pane: &PaneId, id: &str) -> ResultOf<Val
     };
     let result = (|| {
         let mut ws = Workspace::discover(ctx)?;
-        if let Some(checkout) = &request.checkout {
+        if let Some(checkout) = request.api.checkout_id() {
             ws.select(checkout)?
         }
         let project = ws.project(ctx)?.ok_or_else(stale)?;
@@ -122,7 +129,7 @@ pub(crate) fn confirm(ctx: &Invocation, pane: &PaneId, id: &str) -> ResultOf<Val
             return Err(stale());
         }
         let epoch = Api::review_epoch();
-        let result = write.execute(ctx, &api, request.started);
+        let result = write.execute(ctx, &api, request.started, request.number);
         // A timeout after sending can still mean Codeup applied the change.
         if Api::review_epoch() != epoch {
             pane.refresh_after_write(&api);

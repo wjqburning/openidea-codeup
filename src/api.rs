@@ -799,9 +799,8 @@ impl Api {
         })
     }
 
-    // A WebView may hold a background refresh ticket while hidden. Recheck
-    // the account before sending the saved query, even for the same PAT slot.
-    pub(crate) async fn verify_list_account(&self, io: &Read) -> ResultOf<()> {
+    // A refresh ticket or receipt can outlive a credential change, even in the same PAT slot.
+    pub(crate) async fn verify_account(&self, io: &Read) -> ResultOf<()> {
         if self.demo() {
             return Ok(());
         }

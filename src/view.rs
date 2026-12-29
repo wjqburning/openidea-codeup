@@ -244,15 +244,27 @@ impl ReviewState {
     }
 
     async fn read(api: &Api, io: &crate::reads::Read, m: &Mr, reuse: bool) -> ResultOf<Self> {
-        let (mr, patches) = if reuse && let Some(cached) = api.cached_review(m) {
-            let patches = match cached.patches {
-                Some(patches) => return Self::from_snapshot(cached.mr, patches),
-                None => api.read_patches(io, &cached.mr).await?,
-            };
-            (cached.mr, patches)
+        let mut cached = if reuse && let Some(cached) = api.cached_review(m) {
+            if let Some(patches) = cached.patches {
+                return Self::from_snapshot(cached.mr, patches);
+            }
+            Some(cached.mr)
         } else {
-            crate::reads::join(api.read_detail(io, m), api.read_patches(io, m)).await?
+            None
         };
+        let (mr, patches) = api
+            .current_read(|| {
+                let snapshot = cached.take();
+                async move {
+                    if let Some(mr) = snapshot {
+                        let patches = api.read_patches(io, &mr).await?;
+                        Ok((mr, patches))
+                    } else {
+                        crate::reads::join(api.read_detail(io, m), api.read_patches(io, m)).await
+                    }
+                }
+            })
+            .await?;
         let review = Self::complete_snapshot(m, mr, patches)?;
         api.remember_review(&review.mr, Some(&review.patches));
         Ok(review)

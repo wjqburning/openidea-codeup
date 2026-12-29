@@ -2,7 +2,8 @@
 //! Mutable MR data is only for reopening a tab, never for write preconditions.
 use super::{Api, Connection, Mr, Patch, has_blob_identity};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -57,6 +58,7 @@ struct Snapshot {
 
 thread_local! {
     static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static READS: RefCell<Vec<(Scope, Weak<Cell<bool>>)>> = const { RefCell::new(Vec::new()) };
     static BLOBS: RefCell<Vec<FileContent>> = const { RefCell::new(Vec::new()) };
     static REVIEWS: RefCell<Vec<Snapshot>> = const { RefCell::new(Vec::new()) };
 }
@@ -145,8 +147,44 @@ impl Api {
         EPOCH.get()
     }
 
+    // Unlike speculative reads, foreground operations in unrelated repositories
+    // must not be interrupted. Only live requests hold a strong reference.
+    pub(crate) fn watch_reviews(&self) -> Rc<Cell<bool>> {
+        let invalidated = Rc::new(Cell::new(false));
+        READS.with_borrow_mut(|rows| {
+            rows.retain(|(_, flag)| flag.strong_count() != 0);
+            rows.push((Scope::new(self, self.repo), Rc::downgrade(&invalidated)));
+        });
+        invalidated
+    }
+
+    // Foreground reads must finish on one side of a write. Repeat a superseded
+    // read once, within the original job's deadline. Never replay a mutation.
+    pub(crate) async fn current_read<T, E: From<String>, F: Future<Output = Result<T, E>>>(
+        &self,
+        mut read: impl FnMut() -> F,
+    ) -> Result<T, E> {
+        let invalidated = self.watch_reviews();
+        for _ in 0..2 {
+            let result = read().await;
+            if !invalidated.replace(false) {
+                return result;
+            }
+        }
+        Err(crate::actions::stale().into())
+    }
+
     pub(crate) fn invalidate_reviews(&self) {
         EPOCH.set(EPOCH.get().wrapping_add(1));
+        READS.with_borrow(|rows| {
+            for (scope, flag) in rows {
+                if scope.matches(self, self.repo)
+                    && let Some(flag) = flag.upgrade()
+                {
+                    flag.set(true);
+                }
+            }
+        });
         REVIEWS.with_borrow_mut(|items| items.retain(|item| !item.scope.matches(self, self.repo)));
     }
 }
@@ -260,6 +298,25 @@ mod tests {
         api.remember_blob(7, &key(105), &"x".repeat(MAX_BLOB_BYTES + 1));
         assert!(api.cached_blob(7, &key(105)).is_none());
         assert!(api.cached_blob(7, &key(101)).is_some());
+    }
+
+    #[test]
+    fn foreground_reads_ignore_other_repositories_and_retry_only_once() {
+        let (_host, api) = wire();
+        let mut other = api.clone();
+        other.repo += 1;
+        let active = api.watch_reviews();
+        other.invalidate_reviews();
+        assert!(!active.get());
+        let mut calls = 0;
+        let result = crate::reads::immediate(api.current_read(|| {
+            calls += 1;
+            api.invalidate_reviews();
+            std::future::ready(Ok(()))
+        }));
+        assert_eq!(result.unwrap_err(), crate::actions::stale());
+        assert_eq!(calls, 2);
+        assert!(active.get());
     }
 
     #[test]

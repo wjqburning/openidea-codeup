@@ -63,11 +63,18 @@ function notice(message, error = false) {
 }
 
 // The Rust session advances one revision at a time. Only queue navigation, never writes.
-function navigate(name, args) {
-  if (busy) {
-    pendingNavigation = { name, args };
-    return;
-  }
+function navigate(name, args, external = false) {
+  pendingNavigation = { name, args, external };
+  return drainNavigation();
+}
+
+function drainNavigation() {
+  if (!pendingNavigation || busy || !current || savedNeedsRefresh || $("operation").open) return;
+  const { name, args, external } = pendingNavigation;
+  pendingNavigation = undefined;
+  // A deep link has no comparison identity. Never interpret its line against
+  // a historical pair or a previously loaded head in a reused editor.
+  if (external && name === "files") return run(() => reloadPage({ page: name, target: args }));
   return run(() => show(name, args));
 }
 
@@ -84,7 +91,7 @@ async function run(task, comparison) {
   } catch (error) {
     if (pendingComparison !== comparison) return;
     notice(error.message, true);
-    if (!current || savedNeedsRefresh) $("notice").append(button(t("retry"), load));
+    if (!current || savedNeedsRefresh || writePending?.failed) $("notice").append(button(t("retry"), load));
   } finally {
     if (pendingComparison !== comparison) return;
     pendingComparison = undefined;
@@ -93,10 +100,7 @@ async function run(task, comparison) {
     $("publish").querySelector(".primary").disabled = $("save-draft").disabled = false;
     $("left").disabled = $("right").disabled = false;
     if (current) setVersions();
-    const next = pendingNavigation;
-    pendingNavigation = undefined;
-    if (next && !savedNeedsRefresh) void navigate(next.name, next.args);
-    else refreshAfterWrite();
+    if (!drainNavigation()) refreshAfterWrite();
   }
 }
 
@@ -400,14 +404,14 @@ function canRefreshReview() {
     !document.querySelector("dialog[open], .inline-edit, .field-popup:not([hidden])");
 }
 
-// A write can arrive during a load or an edit. Keep it pending until a new
-// load starts, without polling or interrupting comparisons and composers.
-let writePending = false, writeTimer;
+// Only a successful read can acknowledge the writes that preceded it.
+// After a failure, wait for an explicit retry, a new write or a tab return.
+let writePending, writeTimer;
 function refreshAfterWrite() {
-  if (!writePending || writeTimer) return;
+  if (!writePending || writePending.failed || writeTimer) return;
   writeTimer = setTimeout(() => {
     writeTimer = undefined;
-    if (writePending && canRefreshReview()) void load();
+    if (writePending && !writePending.failed && canRefreshReview()) void load();
   }, 100);
 }
 
@@ -422,14 +426,20 @@ const detailReturn = onReviewReturn(canRevisit, async () => {
   if (changed && snapshot === current && canRevisit()) await load();
 });
 
+function revisitReview() {
+  if (!writePending) return detailReturn.revisit();
+  writePending.failed = false;
+  refreshAfterWrite();
+}
+
 function onTabEvent(message) {
   if (message.event === "mrChanged") {
-    writePending = true;
+    writePending = { failed: false };
     return refreshAfterWrite();
   }
-  if (message.event === "revisit") return detailReturn.revisit();
-  if (message.event === "navigate" && current && !$("operation").open &&
-      ["files", "unresolved", "overview", "checks", "commits"].includes(message.page)) return navigate(message.page, message.target);
+  if (message.event === "revisit") return revisitReview();
+  if (message.event === "navigate" &&
+      ["files", "unresolved", "overview", "checks", "commits"].includes(message.page)) return navigate(message.page, message.target, true);
   if (message.event === "composeLine" && message.revision === revision && page === "files" && !$("embedded").hidden) {
     composeReview({key:message.key, path:message.preview.path, preview:message.preview,
       send: command => request("review", {revision:message.revision, command})});
@@ -560,9 +570,12 @@ async function show(name, args) {
   }
   if (name === "files") {
     await current.pendingTree;
-    if (args?.path) {
-      const matches = current.tree?.files.filter(entry => entry.file?.path === args.path);
-      if (matches?.length !== 1) throw new Error(t("fileNotFound"));
+    if (args?.path && current.tree) {
+      const matches = current.tree.files.filter(entry => entry.file?.path === args.path);
+      if (matches.length !== 1) {
+        await show("overview");
+        throw new Error(t("fileNotFound"));
+      }
       args = { ...args, rowKey: matches[0].key };
     }
   }
@@ -616,9 +629,6 @@ async function show(name, args) {
     } else {
       const mount = rowKey => openidea.tab.review(native, revision, rowKey && comparisonPrefix + rowKey);
       await mount(args?.rowKey ?? (name === "files" ? selectedFile : undefined));
-      if (name === "files" && args?.line) {
-        await ask("jumpLine", { key: args.rowKey, side: args.side ?? "right", line: args.line });
-      }
       if (name === "files" && current.active && current.base && current.latest && !sample) {
         const line = button(reviewLabel("line"), async () => {
           if (busy || !selectedFile) return;
@@ -653,6 +663,9 @@ async function show(name, args) {
           }
         }), "text-action");
         comparison.append(toggle, line);
+      }
+      if (name === "files" && args?.line) {
+        await ask("jumpLine", { key: args.rowKey, side: args.side ?? "right", line: args.line });
       }
     }
   }
@@ -693,9 +706,16 @@ function loadVisibleFacts() {
   if (!sample) void displayItems();
 }
 
-async function reloadPage() {
-  writePending = false;
-  const data = await ask("load", { visible: tabVisible });
+async function reloadPage(requested) {
+  const pending = writePending;
+  let data;
+  try {
+    data = await ask("load", { visible: tabVisible });
+  } catch (error) {
+    if (pending) pending.failed = true;
+    throw error;
+  }
+  if (writePending === pending) writePending = undefined;
   detailReturn.fresh();
   savedNeedsRefresh = false;
   commitRequest = undefined;
@@ -716,10 +736,13 @@ async function reloadPage() {
     if (current.right === remount.patch) $("content").value = remount.draft;
     else commentDrafts.set(remount.patch, remount.draft);
   }
-  const destination = remount?.page || data.destination || (page === "commit" ? "commits" : page || "overview");
+  const destination = requested?.page || data.destination || remount?.page || (page === "commit" ? "commits" : page || "overview");
   historyPending = destination !== "commits";
-  await show(destination, remount ? undefined : data.target);
-  if (destination !== "overview") loadVisibleSections();
+  try {
+    await show(destination, requested ? requested.target : data.target);
+  } finally {
+    if (page !== "overview") loadVisibleSections();
+  }
   if (remount?.interrupted) throw new Error(t("restored"));
 }
 
@@ -834,6 +857,7 @@ async function start() {
   $("web").hidden = sample;
   $("back").onclick = () => openidea.tab.close();
   $("refresh").onclick = load;
+  $("operation").addEventListener("close", drainNavigation);
   for (const event of ["visibilitychange", "input", "click", "keyup", "close"]) {
     document.addEventListener(event, refreshAfterWrite, true);
   }
@@ -841,10 +865,7 @@ async function start() {
   openidea.tab.onChange(({ visible }) => {
     const returned = visible && !tabVisible;
     tabVisible = visible;
-    if (returned) {
-      refreshAfterWrite();
-      detailReturn.revisit();
-    }
+    if (returned) revisitReview();
     scheduleChecks();
     if (visible && page === "overview" && current?.activityUntil <= Date.now()) activityPending = true;
     if (!visible) return;

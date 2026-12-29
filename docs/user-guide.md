@@ -173,7 +173,9 @@ not be saved. With no valid checkpoint for this MR and commit, use
 When there is more than one checkout, first run `repo_list`. Include
 the chosen `checkout` ID in every subsequent call. Queries leave the inbox
 selection unchanged. `mr_open` selects that
-checkout and opens or focuses the MR tab. Confirmation requests reveal the inbox
+checkout and opens or focuses the MR tab. External file links use the latest
+base and source even if the tab was comparing older versions. Navigation
+within the tab keeps the selected comparison. Confirmation requests reveal the inbox
 without changing its checkout. It does not change the Git branch
 or write to Codeup. MR numbers are local to that repository. For paginated
 results, pass `nextPage` as `page` until it is null. Diff pages contain up to 200 lines. Other local result pages contain up to 20 entries.
@@ -224,6 +226,8 @@ stay in plugin memory for up to ten minutes and can expire earlier on
 eviction or reload. Never automatically retry a write. Codeup applies its own
 permissions and merge rules. Open MR tabs refresh after agent writes, including
 private drafts. Refresh waits while editing or viewing a different comparison.
+If a refresh fails, retry from the notice or return to the tab to reload.
+This repeats only the read.
 Version checks are performed before submission
 and cannot lock the server against concurrent updates.
 

@@ -569,6 +569,38 @@ fn writes_reject_agent_confirmation_stale_targets_and_unscoped_ids() {
 }
 
 #[test]
+fn receipt_poll_rechecks_identity_without_resolving_the_repository_again() {
+    let h = host();
+    let rev = call(&h, "mr_get", json!({"number":42})).unwrap()["revision"].clone();
+    let queued = call(&h, "mr_close", json!({"number":42,"revision":rev})).unwrap();
+    let check = || {
+        call(
+            &h,
+            "mr_write_status",
+            json!({"requestId":queued["requestId"]}),
+        )
+    };
+    let start = h.requests().len();
+    assert_eq!(check().unwrap()["status"], "pending_confirmation");
+    assert_eq!(h.requests().len(), start + 1);
+    assert!(h.requests()[start].url.ends_with("/platform/user"));
+    h.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/other.git")]);
+    assert!(check().is_err());
+    assert_eq!(h.requests().len(), start + 1);
+    h.set_vcs_remotes(&[("origin", "git@codeup.aliyun.com:sample/cart.git")]);
+    h.on_fetch(|req| {
+        assert!(req.url.ends_with("/platform/user"));
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&json!({"id":"another-user","lastOrganization":"sample"}))
+                .unwrap(),
+        })
+    });
+    assert!(check().is_err());
+}
+
+#[test]
 fn confirmed_writes_bind_project_cancel_once_and_reject_parallel_requests() {
     let h = host();
     let rev = &call(&h, "mr_get", json!({"number":42})).unwrap()["revision"];

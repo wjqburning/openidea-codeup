@@ -9,6 +9,8 @@
 - Extended `mr_create` with reviewers, subscribers, work items, labels, WIP and optional Codeup AI review. A partial receipt keeps the new MR number when follow-up changes fail.
 - Preserve subscribers when a new request advances from review to merge-ready.
 - Refresh the affected review after MCP writes, including private drafts, without interrupting edits.
+- Discard stale review and inbox responses after writes and allow retrying failed refreshes.
+- Open external file links against the latest comparison and keep the review usable when a file or line is missing.
 - Check the actual subscriber list after a clear request and report when Codeup leaves subscribers in place.
 
 ### MCP review actions

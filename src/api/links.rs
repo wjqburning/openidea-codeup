@@ -82,9 +82,8 @@ impl Api {
             if !valid_id(value) {
                 return Err(invalid_reference());
             }
-            let mr: Mr = self
-                .read_get(io, &format!("changeRequests/{}", enc(value)))
-                .await?;
+            let path = format!("changeRequests/{}", enc(value));
+            let mr: Mr = self.current_read(|| self.read_get(io, &path)).await?;
             if mr.local_id == 0 || mr.target_project_id != self.repo {
                 return Err(invalid_reference());
             }
@@ -108,7 +107,9 @@ impl Api {
         } else {
             return Ok(None);
         };
-        let mr = self.read_mr_number(io, number).await?;
+        let mr = self
+            .current_read(|| self.read_mr_number(io, number))
+            .await?;
         self.remember_review(&mr, None);
         Ok(Some((mr, destination)))
     }

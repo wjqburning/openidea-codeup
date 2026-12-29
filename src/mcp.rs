@@ -172,8 +172,7 @@ impl McpProvider for Codeup {
                     .map_err(Error::Failed);
             }
             Tool::Query(Query::MrWriteStatus { request_id }) => {
-                let api = immediate(connect(project)).map_err(Error::Failed)?;
-                return confirmation::status(ctx, &api, &request_id)
+                return confirmation::status(ctx, project, &request_id)
                     .map(|v| v.to_string())
                     .map_err(Error::Failed);
             }
@@ -570,10 +569,15 @@ fn valid_path(p: &str) -> bool {
         && !p.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
-fn choices(ids: Vec<String>) -> ResultOf<Vec<Choice>> {
+fn validate_ids(ids: &[String]) -> ResultOf<()> {
     if ids.len() > 20 || ids.iter().any(|id| !crate::api::valid_id(id)) {
-        return Err("Invalid reviewer or label IDs".into());
+        return Err("Invalid IDs".into());
     }
+    Ok(())
+}
+
+fn choices(ids: Vec<String>) -> ResultOf<Vec<Choice>> {
+    validate_ids(&ids)?;
     Ok(ids
         .into_iter()
         .map(|id| Choice {

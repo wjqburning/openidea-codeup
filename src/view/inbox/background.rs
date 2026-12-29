@@ -52,7 +52,7 @@ pub(super) async fn load(key: &PaneId, io: &Read, action: Action) -> ResultOf<Va
             Ok(json!({"review":snapshot(&state)}))
         };
         if page == 1 {
-            let identity = api.verify_list_account(io).await;
+            let identity = api.verify_account(io).await;
             if !current()? {
                 return Ok(Value::Null);
             }

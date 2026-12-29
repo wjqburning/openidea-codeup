@@ -929,6 +929,32 @@ fn check_scope_pages(preload: bool) {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);
     inbox(json!({"id":1, "action":"load"}));
+    install_paged_list(&host);
+    let first = inbox(json!({"id":2,"action":"scope","key":"all"}));
+    let before = host.requests().len();
+    if preload {
+        inbox(json!({"id":23,"action":"preload","key":{"list":first["review"]["listId"]}}));
+        assert_eq!(host.requests().len(), before + 1);
+    }
+    let more = inbox(json!({"id":3,"action":"button","key":"openidea.loadMore"}));
+    assert_eq!(host.requests().len(), before + 1);
+    assert_eq!(
+        more["review"]["rows"].as_array().unwrap().last().unwrap()["key"],
+        "mr:7:99"
+    );
+    let before = host.requests().len();
+    inbox(json!({"id":4,"action":"scope","key":"mine"}));
+    let back = inbox(json!({"id":5,"action":"scope","key":"all"}));
+    assert_eq!(host.requests().len(), before);
+    assert!(first["review"]["listId"].is_number());
+    assert_eq!(back["review"]["listId"], first["review"]["listId"]);
+    assert_eq!(back["review"]["rows"], more["review"]["rows"]);
+    let refreshed = inbox(json!({"id":6,"action":"button","key":"refresh"}));
+    assert_ne!(refreshed["review"]["listId"], first["review"]["listId"]);
+    assert_eq!(refreshed["review"]["rows"], first["review"]["rows"]);
+}
+
+fn install_paged_list(host: &MockHost) {
     host.on_fetch(|req| {
         let path = req
             .url
@@ -953,28 +979,55 @@ fn check_scope_pages(preload: bool) {
             body: serde_json::to_vec(&data).unwrap(),
         })
     });
-    let first = inbox(json!({"id":2,"action":"scope","key":"all"}));
-    let before = host.requests().len();
-    if preload {
-        inbox(json!({"id":23,"action":"preload","key":{"list":first["review"]["listId"]}}));
-        assert_eq!(host.requests().len(), before + 1);
-    }
-    let more = inbox(json!({"id":3,"action":"button","key":"openidea.loadMore"}));
-    assert_eq!(host.requests().len(), before + 1);
-    assert_eq!(
-        more["review"]["rows"].as_array().unwrap().last().unwrap()["key"],
-        "mr:7:99"
+}
+
+#[test]
+fn late_pagination_and_filter_reads_cannot_replace_a_write_refresh() {
+    let host = web_inbox_host();
+    let api = Api::connect("sample/cart").unwrap();
+    let pane = crate::view::inbox::PaneId::new(&host.invocation(), [1, 2, 3, 4]).unwrap();
+    inbox_command(&host, json!({"id":1,"action":"load"}));
+    install_paged_list(&host);
+    inbox_command(&host, json!({"id":2,"action":"scope","key":"all"}));
+    let write = || {
+        api.invalidate_reviews();
+        pane.refresh_after_write(&api);
+    };
+    begin_inbox(
+        &host,
+        json!({"id":3,"action":"button","key":"openidea.loadMore"}),
     );
-    let before = host.requests().len();
-    inbox(json!({"id":4,"action":"scope","key":"mine"}));
-    let back = inbox(json!({"id":5,"action":"scope","key":"all"}));
-    assert_eq!(host.requests().len(), before);
-    assert!(first["review"]["listId"].is_number());
-    assert_eq!(back["review"]["listId"], first["review"]["listId"]);
-    assert_eq!(back["review"]["rows"], more["review"]["rows"]);
-    let refreshed = inbox(json!({"id":6,"action":"button","key":"refresh"}));
-    assert_ne!(refreshed["review"]["listId"], first["review"]["listId"]);
-    assert_eq!(refreshed["review"]["rows"], first["review"]["rows"]);
+    let old = host.finish_fetches();
+    assert_eq!(old.len(), 1);
+    write();
+    Codeup.handle_events(&old, &host.invocation());
+    let last = || serde_json::from_str::<Value>(&host.view_messages().last().unwrap().1).unwrap();
+    let review = &last()["data"]["review"];
+    assert!(review["refreshTicket"].is_number());
+    assert!(
+        !review["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == "mr:7:99")
+    );
+    begin_inbox(
+        &host,
+        json!({"id":4,"action":"button","key":"openidea.choice.off.merged"}),
+    );
+    let old = host.finish_fetches();
+    assert_eq!(old.len(), 1);
+    write();
+    let start = host.requests().len();
+    Codeup.handle_events(&old, &host.invocation());
+    finish_reads(&host);
+    assert_eq!(host.requests().len(), start + 1);
+    assert_eq!(last()["data"]["review"]["states"][1]["selected"], true);
+    inbox_command(
+        &host,
+        json!({"id":5,"action":"button","key":"openidea.choice.off.opened"}),
+    );
+    assert_eq!(host.requests().len(), start + 2);
 }
 
 #[test]
@@ -1777,6 +1830,42 @@ fn reopening_uses_the_complete_review_but_refresh_forces_both_reads() {
     open();
     assert_eq!(load(), first);
     assert_eq!(host.requests().len(), before + 2);
+}
+
+#[test]
+fn direct_link_and_detail_do_not_cache_a_pre_write_response() {
+    let host = web_inbox_host();
+    let api = Api::connect("sample/cart").unwrap();
+    load_all_requests(&host);
+    let mr = api.request_reference("!41").unwrap().unwrap();
+    begin_inbox(&host, json!({"id":3,"action":"search","key":"!41"}));
+    let old = host.finish_fetches();
+    assert_eq!(old.len(), 1);
+    api.invalidate_reviews();
+    Codeup.handle_events(&old, &host.invocation());
+    assert!(host.web_tabs().is_empty());
+    assert!(api.cached_review(&mr).is_none());
+    finish_reads(&host);
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    Codeup
+        .handle(
+            &tab,
+            ViewEvent::from_tab_message(
+                &key,
+                json!({"id":4,"action":"load","revision":0}).to_string(),
+            ),
+            &host.invocation(),
+        )
+        .unwrap();
+    let patches = host.finish_fetches();
+    assert_eq!(patches.len(), 1);
+    api.invalidate_reviews();
+    let start = host.requests().len();
+    Codeup.handle_events(&patches, &host.invocation());
+    assert!(api.cached_review(&mr).is_none());
+    finish_reads(&host);
+    assert_eq!(host.requests().len(), start + 2);
+    assert!(api.cached_review(&mr).unwrap().patches.is_some());
 }
 
 #[test]
