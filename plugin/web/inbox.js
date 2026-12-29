@@ -79,7 +79,7 @@ listenForReplies(message => {
   if (message.event === "command" && message.action === "confirmMcp") {
     // Rust retains the intent and asks for confirmation in a native dialog.
     void send("confirmMcp", message.key, 120_000).then(result => {
-      if (result.status === "applied") scheduleRefresh(0, true);
+      if (["applied", "partial"].includes(result.status)) scheduleRefresh(0, true);
     }).catch(error => { $("error").textContent = error.message; });
     return;
   }

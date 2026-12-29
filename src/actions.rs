@@ -28,6 +28,11 @@ pub(crate) enum Strategy {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Change {
+    #[cfg(not(feature = "preview"))]
+    #[serde(skip_deserializing)]
+    PublishDrafts {
+        drafts: Vec<String>,
+    },
     Review {
         opinion: Opinion,
         comment: String,
@@ -80,13 +85,16 @@ pub(crate) fn stale() -> String {
     )
     .into()
 }
+pub(crate) fn same_branches(live: &Mr, shown: &Mr) -> bool {
+    live.source_project_id == shown.source_project_id
+        && live.source_branch == shown.source_branch
+        && live.target_project_id == shown.target_project_id
+        && live.target_branch == shown.target_branch
+}
+
 pub(crate) fn current_request(api: &Api, shown: &Mr) -> ResultOf<Mr> {
     let live = api.detail(shown)?;
-    if live.state() != shown.state()
-        || live.source_project_id != shown.source_project_id
-        || live.source_branch != shown.source_branch
-        || live.target_branch != shown.target_branch
-    {
+    if live.state() != shown.state() || !same_branches(&live, shown) {
         return Err(stale());
     }
     Ok(live)
@@ -207,6 +215,8 @@ impl Change {
             require_latest(api, &live, pair)?;
         }
         let allowed = match self {
+            #[cfg(not(feature = "preview"))]
+            Self::PublishDrafts { drafts } => live.active() && !drafts.is_empty(),
             Self::Review {
                 opinion, comment, ..
             } => {

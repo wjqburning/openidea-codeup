@@ -4,6 +4,10 @@ mod comparison;
 mod detail;
 pub(crate) use detail::diff_action;
 pub(crate) use detail::inline;
+#[cfg(not(feature = "preview"))]
+pub(crate) use detail::mr_changed;
+#[cfg(not(feature = "preview"))]
+pub(crate) use detail::reading::{review_baseline, save_checkpoint};
 
 fn login() -> ResultOf<()> {
     crate::auth::login()?;

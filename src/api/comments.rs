@@ -231,7 +231,7 @@ impl Api {
         Ok(result)
     }
 
-    pub(crate) fn draft_ids(&self, m: &Mr, keys: &[String]) -> ResultOf<Vec<String>> {
+    pub(crate) fn selected_drafts(&self, m: &Mr, keys: &[String]) -> ResultOf<Vec<Comment>> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
@@ -239,16 +239,23 @@ impl Api {
         if remaining.len() != keys.len() {
             return Err(stale());
         }
-        let mut ids = Vec::new();
+        let mut selected = Vec::new();
         for c in self.drafts(m)? {
             if remaining.remove(&c.key().ok_or_else(stale)?) {
-                ids.push(c.comment_biz_id.ok_or_else(stale)?);
+                selected.push(c);
             }
         }
         if !remaining.is_empty() {
             return Err(stale());
         }
-        Ok(ids)
+        Ok(selected)
+    }
+
+    pub(crate) fn draft_ids(&self, m: &Mr, keys: &[String]) -> ResultOf<Vec<String>> {
+        self.selected_drafts(m, keys)?
+            .into_iter()
+            .map(|c| c.comment_biz_id.ok_or_else(stale))
+            .collect()
     }
 
     pub(crate) fn edit_comment(

@@ -9,6 +9,11 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
+mod choices;
+mod create;
+use choices::{item, labels, people};
+use create::NewRequest;
+
 #[derive(Deserialize)]
 #[serde(rename_all_fields = "camelCase", deny_unknown_fields)]
 pub(super) enum Write {
@@ -33,12 +38,44 @@ pub(super) enum Write {
     #[serde(rename = "mr_thread_reopen")]
     ThreadReopen { number: u64, key: String },
     #[serde(rename = "mr_create")]
-    Create {
-        source_branch: String,
-        target_branch: String,
-        title: String,
+    Create(Box<NewRequest>),
+    #[serde(rename = "repo_label_create")]
+    LabelCreate {
+        name: String,
+        color: String,
         #[serde(default)]
         description: String,
+    },
+    #[serde(rename = "mr_draft_publish")]
+    DraftPublish {
+        number: u64,
+        revision: String,
+        draft_keys: Vec<String>,
+    },
+    #[serde(rename = "mr_wip_set")]
+    WipSet {
+        number: u64,
+        revision: String,
+        wip: bool,
+    },
+    #[serde(rename = "mr_subscriber_set")]
+    SubscriberSet {
+        number: u64,
+        revision: String,
+        subscriber_ids: Vec<String>,
+    },
+    #[serde(rename = "mr_work_item_link")]
+    WorkItemLink {
+        number: u64,
+        revision: String,
+        work_item_id: String,
+    },
+    #[serde(rename = "mr_work_item_unlink")]
+    WorkItemUnlink {
+        number: u64,
+        revision: String,
+        work_item_id: String,
+        relation_id: String,
     },
     #[serde(rename = "mr_update")]
     Update {
@@ -66,6 +103,8 @@ pub(super) enum Write {
         number: u64,
         revision: String,
         opinion: Opinion,
+        #[serde(default)]
+        draft_keys: Vec<String>,
         #[serde(default)]
         comment: String,
     },
@@ -100,6 +139,9 @@ pub(super) fn revision(api: &Api, m: &Mr, p: &Pair) -> String {
             .flatten()
             .map(|r| (&r.user_id, &r.review_opinion_status, r.has_reviewed))
             .collect::<Vec<_>>(),
+        m.subscribers
+            .as_ref()
+            .map(|rows| rows.iter().map(|p| &p.user_id).collect::<Vec<_>>()),
         p.left.patch_set_biz_id,
         p.left.commit_id,
         p.right.patch_set_biz_id,
@@ -112,7 +154,7 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn ids(values: &[String]) -> ResultOf<()> {
+pub(super) fn ids(values: &[String]) -> ResultOf<()> {
     if values.len() > 20
         || values.iter().any(|v| !api::valid_id(v))
         || values
@@ -130,22 +172,21 @@ impl Write {
     pub(super) fn target(&self) -> ResultOf<Option<u64>> {
         use Write::*;
         let number = match self {
-            Create {
-                source_branch,
-                target_branch,
-                title,
+            Create(draft) => {
+                draft.validate()?;
+                return Ok(None);
+            }
+            LabelCreate {
+                name,
+                color,
                 description,
             } => {
-                if source_branch == target_branch
-                    || [source_branch, target_branch].iter().any(|s| {
-                        s.len() > 1024
-                            || !valid_path(s)
-                            || s.chars().any(|c| c.is_control() || c.is_whitespace())
-                    })
+                if name.trim().is_empty()
+                    || name.chars().any(char::is_control)
+                    || !api::LABEL_COLORS.contains(&color.as_str())
                 {
-                    return Err("Choose distinct Codeup branches".into());
+                    return Err("Choose a label name and a repository label color".into());
                 }
-                api::validate_title(title)?;
                 api::validate_description(description)?;
                 return Ok(None);
             }
@@ -167,6 +208,21 @@ impl Write {
                 *number
             }
             Update {
+                number, revision, ..
+            }
+            | SubscriberSet {
+                number, revision, ..
+            }
+            | WorkItemLink {
+                number, revision, ..
+            }
+            | WorkItemUnlink {
+                number, revision, ..
+            }
+            | DraftPublish {
+                number, revision, ..
+            }
+            | WipSet {
                 number, revision, ..
             }
             | ReviewerSet {
@@ -200,6 +256,14 @@ impl Write {
                             api::validate_description(d)?
                         }
                     }
+                    SubscriberSet { subscriber_ids, .. } => ids(subscriber_ids)?,
+                    WorkItemLink { work_item_id, .. } | WorkItemUnlink { work_item_id, .. } => {
+                        if !api::valid_id(work_item_id)
+                            || matches!(self,WorkItemUnlink{relation_id,..} if !api::valid_id(relation_id))
+                        {
+                            return Err("Invalid work item or relation ID".into());
+                        }
+                    }
                     ReviewerSet { reviewer_ids, .. } => ids(reviewer_ids)?,
                     LabelAttach {
                         label_ids, page, ..
@@ -209,8 +273,18 @@ impl Write {
                             return Err("Choose repository labels from one page".into());
                         }
                     }
-                    Review { comment, .. }
-                    | Merge {
+                    Review { draft_keys, .. } | DraftPublish { draft_keys, .. } => {
+                        if let Review { comment, .. } = self {
+                            api::validate_description(comment)?;
+                        } else if draft_keys.is_empty() {
+                            return Err("Select private drafts to publish".into());
+                        }
+                        ids(draft_keys)?;
+                        if !draft_keys.iter().all(|k| valid_key(k)) {
+                            return Err("Use keys from mr_draft_list".into());
+                        }
+                    }
+                    Merge {
                         message: comment, ..
                     } => api::validate_description(comment)?,
                     _ => (),
@@ -233,7 +307,17 @@ impl Write {
             CommentReply { .. } => tr("Publish reply", "发布回复"),
             ThreadResolve { .. } => tr("Resolve discussion", "解决讨论"),
             ThreadReopen { .. } => tr("Reopen discussion", "重新打开讨论"),
-            Create { .. } => tr("Create merge request", "新建合并请求"),
+            LabelCreate { .. } => tr("Create repository label", "创建仓库类标"),
+            DraftPublish { .. } => tr(
+                "Publish selected drafts without voting",
+                "仅公开所选草稿，不提交评审结论",
+            ),
+            WipSet { wip: true, .. } => tr("Mark as WIP", "标记为开发中"),
+            WipSet { .. } => tr("Remove WIP", "取消开发中"),
+            SubscriberSet { .. } => tr("Replace all subscribers", "替换全部订阅人"),
+            WorkItemLink { .. } => tr("Link work item", "关联工作项"),
+            WorkItemUnlink { .. } => tr("Unlink work item", "取消关联工作项"),
+            Create(..) => tr("Create merge request", "新建合并请求"),
             Update { .. } => tr("Edit merge request", "修改合并请求"),
             ReviewerSet { .. } => tr("Replace all reviewers", "替换全部评审人"),
             LabelAttach { .. } => tr("Attach labels", "关联类标"),
@@ -262,12 +346,11 @@ impl Write {
         }
         use Write::*;
         let args = match self {
-            Create {
-                source_branch,
-                target_branch,
-                title,
+            LabelCreate {
+                name,
+                color,
                 description,
-            } => format!("{source_branch:?} → {target_branch:?}\n{title:?}\n{description:?}"),
+            } => format!("{name:?} {color}\n{description:?}"),
             CommentCreate(m) => m.preview(),
             CommentReply { content, .. } | DraftUpdate { content, .. } => format!("→ {content:?}"),
             Update {
@@ -282,6 +365,14 @@ impl Write {
                 }
                 lines.join("\n")
             }
+            SubscriberSet { subscriber_ids, .. } if subscriber_ids.is_empty() => {
+                tr("Remove all subscribers", "移除全部订阅人").to_owned()
+            }
+            SubscriberSet { subscriber_ids, .. } => format!(
+                "{} {}",
+                tr("Final subscriber count", "最终订阅人数"),
+                subscriber_ids.len()
+            ),
             ReviewerSet { reviewer_ids, .. } if reviewer_ids.is_empty() => {
                 tr("Remove all reviewers", "移除全部评审人").to_owned()
             }
@@ -328,54 +419,20 @@ impl Write {
         use Write::*;
         let cancelled = json!({"status":"cancelled"});
         let Some(number) = self.target()? else {
-            let Create {
-                source_branch,
-                target_branch,
-                title,
-                description,
-            } = &self
-            else {
-                unreachable!()
-            };
-            let draft = creation::Draft {
-                source: source_branch.clone(),
-                target: target_branch.clone(),
-                title: title.clone(),
-                description: description.clone(),
-                ..Default::default()
-            };
-            let tips = || -> ResultOf<_> {
-                let tip = |name: &str| {
-                    api.remote_branch(name)?
-                        .commit
-                        .map(|c| c.id)
-                        .filter(|s| api::is_full_sha(s))
-                        .ok_or_else(stale)
-                };
-                Ok((tip(source_branch)?, tip(target_branch)?))
-            };
-            let before = tips()?;
-            if !self.approve(ctx, api, &format!("{} → {}", before.0, before.1), started)? {
-                return Ok(cancelled);
-            }
-            let matches = immediate(crate::inbox::RequestList::branch_matches(
-                api,
-                &Read::Inline,
-                source_branch,
-                Some(target_branch),
-            ))?;
-            if !matches.rows.is_empty() || matches.more {
-                return Err("Cannot rule out an existing open MR for these branches".into());
-            }
-            if tips()? != before {
-                return Err(stale());
-            }
-            return match api.create(&draft.payload(api.repo)) {
-                Ok(created) => Ok(json!({"status":"applied","number":created.local_id})),
-                Err(CreateError::Rejected(e)) => Err(e),
-                Err(CreateError::Unconfirmed) => {
-                    Err("Creation unconfirmed. Check mr_list before retrying.".into())
+            return match &self {
+                Create(draft) => draft.submit(&self, api, ctx, started),
+                LabelCreate {
+                    name,
+                    color,
+                    description,
+                } => {
+                    if !self.approve(ctx, api, "", started)? {
+                        return Ok(cancelled);
+                    }
+                    let label = api.save_label(None, name, description, color)?;
+                    Ok(json!({"status":"applied","label":label}))
                 }
+                _ => unreachable!(),
             };
         };
         let mr = immediate(api.read_mr_number(&Read::Inline, number))?;
@@ -413,14 +470,7 @@ impl Write {
                     .iter()
                     .find(|c| c.key().as_ref() == Some(key))
                     .ok_or_else(stale)?;
-                summary.push_str(&format!("\n{:?}", row.author.name));
-                if let Some(path) = &row.path {
-                    summary.push_str(&format!(" · {path:?}"));
-                    if let Some(line) = row.line_number {
-                        summary.push_str(&format!(":{line}"));
-                    }
-                }
-                summary.push_str(&format!("\n{:?}", row.content));
+                describe_comment(&mut summary, row);
                 if !self.approve(ctx, api, &summary, started)? {
                     return Ok(cancelled);
                 }
@@ -456,6 +506,11 @@ impl Write {
         let pair = Pair::latest(&api.patches(&mr)?)?;
         let expected = match &self {
             Update { revision, .. }
+            | SubscriberSet { revision, .. }
+            | WorkItemLink { revision, .. }
+            | WorkItemUnlink { revision, .. }
+            | DraftPublish { revision, .. }
+            | WipSet { revision, .. }
             | ReviewerSet { revision, .. }
             | LabelAttach { revision, .. }
             | Review { revision, .. }
@@ -473,58 +528,59 @@ impl Write {
         ));
         let mut choices = Session::new(api.clone());
         match &self {
-            ReviewerSet { reviewer_ids, .. } => {
+            ReviewerSet {
+                reviewer_ids: selected,
+                ..
+            }
+            | SubscriberSet {
+                subscriber_ids: selected,
+                ..
+            } => {
+                let previous = if matches!(self, ReviewerSet { .. }) {
+                    &mr.reviewers
+                } else {
+                    &mr.subscribers
+                };
                 let members = immediate(api.read_repository_members(&Read::Inline))?;
-                for m in mr.reviewers.iter().flatten().filter(|m| {
-                    m.user_id
-                        .as_ref()
-                        .is_some_and(|id| !reviewer_ids.contains(id))
-                }) {
-                    summary.push_str(&format!(
-                        "\n− {:?} ({})",
-                        m.name,
-                        m.user_id.as_deref().unwrap_or_default()
-                    ));
-                }
-                for m in mr.reviewers.iter().flatten().filter(|m| {
-                    m.user_id.as_ref().is_some_and(|id| {
-                        reviewer_ids.contains(id) && !members.iter().any(|r| &r.user_id == id)
-                    })
-                }) {
-                    summary.push_str(&format!(
-                        "\n{:?} ({})",
-                        m.name,
-                        m.user_id.as_deref().unwrap_or_default()
-                    ));
-                }
-                for m in members.iter().filter(|m| reviewer_ids.contains(&m.user_id)) {
-                    summary.push_str(&format!("\n{:?} ({:?})", m.name, m.user_id));
-                    choices.reviewers.insert(m.user_id.clone());
-                }
-                if reviewer_ids.iter().any(|id| {
-                    !choices.reviewers.contains(id)
-                        && !mr
-                            .reviewers
-                            .iter()
-                            .flatten()
-                            .any(|m| m.user_id.as_ref() == Some(id))
-                }) {
-                    return Err(stale());
-                }
+                people(
+                    &mut summary,
+                    &mut choices,
+                    &members,
+                    previous.as_deref().ok_or_else(stale)?,
+                    selected,
+                )?;
             }
             LabelAttach {
                 label_ids, page, ..
-            } => {
-                for label in
-                    immediate(api.read_repository_labels(&Read::Inline, page.unwrap_or(1), ""))?
-                {
-                    if label_ids.contains(&label.id) {
-                        summary.push_str(&format!("\n{:?} ({:?})", label.name, label.id));
-                        choices.labels.insert(label.id);
-                    }
-                }
-                if choices.labels.len() != label_ids.len() {
+            } => labels(&mut summary, &mut choices, api, label_ids, *page)?,
+            WorkItemLink { work_item_id, .. } | WorkItemUnlink { work_item_id, .. } => {
+                item(&mut summary, &mut choices, api, work_item_id)?;
+                let expected = if let WorkItemUnlink { relation_id, .. } = &self {
+                    Some(relation_id.as_str())
+                } else {
+                    None
+                };
+                if api.relation(&mr, work_item_id)?.as_deref() != expected {
                     return Err(stale());
+                }
+            }
+            WipSet { wip, .. } => {
+                let title = wip_title(&mr, *wip)?;
+                summary.push_str(&format!("\n→ {title:?}"));
+            }
+            Review { draft_keys, .. } | DraftPublish { draft_keys, .. }
+                if !draft_keys.is_empty() =>
+            {
+                if !mr.active() {
+                    return Err(stale());
+                }
+                summary.push_str(&format!(
+                    "\n{} {}",
+                    tr("Private drafts to publish", "将公开的私有草稿数量"),
+                    draft_keys.len()
+                ));
+                for row in api.selected_drafts(&mr, draft_keys)? {
+                    describe_comment(&mut summary, &row);
                 }
             }
             _ => (),
@@ -548,14 +604,33 @@ impl Write {
                 description: Some(description),
                 ..
             } => Change::Metadata { title, description },
+            SubscriberSet { subscriber_ids, .. } => Change::Subscribers {
+                ids: subscriber_ids,
+            },
+            WorkItemLink { work_item_id, .. } => Change::WorkItem { id: work_item_id },
+            WorkItemUnlink {
+                work_item_id,
+                relation_id,
+                ..
+            } => Change::UnlinkWorkItem {
+                id: work_item_id,
+                relation: relation_id,
+            },
+            DraftPublish { draft_keys, .. } => Change::PublishDrafts { drafts: draft_keys },
+            WipSet { wip, .. } => Change::Title {
+                title: wip_title(&mr, wip)?,
+            },
             ReviewerSet { reviewer_ids, .. } => Change::Reviewers { ids: reviewer_ids },
             LabelAttach { label_ids, .. } => Change::Labels { ids: label_ids },
             Review {
-                opinion, comment, ..
+                opinion,
+                comment,
+                draft_keys,
+                ..
             } => Change::Review {
                 opinion,
                 comment,
-                drafts: vec![],
+                drafts: draft_keys,
             },
             Close { .. } => Change::Close,
             Reopen { .. } => Change::Reopen,
@@ -577,6 +652,48 @@ impl Write {
             }
             Ok(())
         })?;
+        if matches!(change, Change::Review { .. })
+            && let Err(e) = crate::view::save_checkpoint(api, &mr, &pair.right)
+        {
+            out["checkpointError"] = json!(e);
+        }
         Ok(out)
     }
+}
+
+fn describe_comment(summary: &mut String, row: &Comment) {
+    summary.push_str(&format!("\n{:?}", row.author.name));
+    if let Some(path) = &row.path {
+        summary.push_str(&format!(" · {path:?}"));
+        if let Some(line) = row.line_number {
+            summary.push_str(&format!(":{line}"));
+        }
+        if let Some(p) = &row.patch {
+            summary.push_str(&format!(" · v{} ({:?})", p.version_no, p.patch_set_biz_id));
+        }
+    }
+    summary.push_str(&format!("\n{:?}", row.content));
+}
+
+fn wip_title(mr: &Mr, enabled: bool) -> ResultOf<String> {
+    if !mr.active() || mr.wip() == enabled {
+        return Err(stale());
+    }
+    let mut title = mr.title.trim();
+    while title
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("[wip]"))
+    {
+        title = title[5..].trim_start();
+    }
+    let title = if enabled {
+        format!("[WIP] {title}")
+    } else {
+        title.to_owned()
+    };
+    api::validate_title(&title)?;
+    if title == mr.title {
+        return Err(stale());
+    }
+    Ok(title)
 }

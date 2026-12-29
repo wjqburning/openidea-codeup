@@ -846,6 +846,47 @@ async function versionMenus() {
   await p.close();
 }
 
+async function confirmedWriteRefresh() {
+  const p = await open("mr-detail");
+  await p.waitForSelector("#title:has-text('Review receipt')");
+  const changed = () => p.evaluate(() => receive(JSON.stringify({event:"mrChanged"})));
+  const loads = () => p.evaluate(() => sent.filter(r => r.action === "load").length);
+  await p.click("#draft-panel summary");
+  await p.waitForSelector("#draft-list:has-text('No draft comments')");
+  await p.evaluate(() => {
+    window.myDrafts = [{author:"Alex",mine:true,key:"draft",content:"Private draft"}];
+    receive(JSON.stringify({event:"mrChanged"}));
+    receive(JSON.stringify({event:"mrChanged"}));
+  });
+  await p.waitForSelector("#draft-list .comment");
+  assert.equal(await loads(), 2);
+  await p.click("#edit-title");
+  await p.fill(".inline-edit input", "Do not replace");
+  await p.evaluate(() => { window.myDrafts = []; });
+  await changed();
+  await p.waitForTimeout(220);
+  assert.equal(await p.inputValue(".inline-edit input"), "Do not replace");
+  assert.equal(await loads(), 2);
+  await p.press(".inline-edit input", "Escape");
+  await p.waitForSelector("#draft-shortcut:has-text('0')");
+  assert.equal(await loads(), 3);
+  await p.fill("#content", "Unsent text");
+  await changed();
+  await p.waitForTimeout(220);
+  assert.equal(await loads(), 3);
+  await p.evaluate(() => tabChanged({visible:false}));
+  await p.fill("#content", "");
+  await p.evaluate(() => { window.updates = {title:"Published elsewhere"}; });
+  await changed();
+  await p.waitForTimeout(220);
+  assert.equal(await loads(), 3);
+  await p.evaluate(() => tabChanged({visible:true}));
+  await p.waitForSelector("#title:has-text('Published elsewhere')");
+  assert.equal(await loads(), 4);
+  assert.equal(await p.evaluate(() => sent.some(r => r.action === "probe")), false);
+  await p.close();
+}
+
 async function returningToReviews() {
   const p = await open("mr-detail");
   await p.waitForSelector("#title:has-text('Review receipt')");
@@ -2598,6 +2639,7 @@ async function inboxStatusCache() {
         };
         return;
       }
+      if (action === "confirmMcp") return reply({status: key});
       if (action === "context") window.contextReads++;
       if (action === "revisit") window.revisits++;
       if (action === "tick" || action === "revisit" || (state === "opened" && action === "button")) {
@@ -2645,6 +2687,12 @@ async function inboxStatusCache() {
   });
   await p.waitForFunction(() => window.contextReads > 0);
   assert.equal(await p.evaluate(() => window.contextReads),1);
+  // A partial receipt still represents a new MR. Refresh without losing scroll position.
+  for (const [key, expected] of [["partial", 2], ["applied", 3]]) {
+    await p.evaluate(key => receive(JSON.stringify({event:"command",action:"confirmMcp",key})), key);
+    await p.waitForFunction(n => window.contextReads === n, expected);
+    assert.equal(await top(),320);
+  }
   assert.equal(await top(),320);
   await p.evaluate(() => {
     window.revisits = 0;
@@ -3169,6 +3217,7 @@ async function inbox() {
 try {
   await memberProfiles();
   await returningToReviews();
+  await confirmedWriteRefresh();
   await cloneSource();
   await inboxRepositories();
   await inbox();

@@ -3311,6 +3311,67 @@ fn delete_source_requires_exact_unprotected_tip_and_confirmed_response() {
 }
 
 #[test]
+fn clearing_subscribers_checks_the_actual_list_without_repeating_the_post() {
+    use crate::actions::Change;
+    use serde_json::json;
+    for (status, remaining, expected) in [
+        (200, json!([]), None),
+        (
+            200,
+            json!([{"userId":"me","name":"Alex"}]),
+            Some("HTTP 200"),
+        ),
+        (
+            500,
+            json!([{"userId":"me","name":"Alex"}]),
+            Some("HTTP 500"),
+        ),
+        (500, json!([]), Some("HTTP 500")),
+        (200, json!(null), Some("HTTP 200")),
+    ] {
+        let (host, api) = wire();
+        let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+        let before = host.requests().len();
+        with_current_user(&host, move |req| {
+            let (status, body) = if req.method == "POST" {
+                assert!(req.url.ends_with("/42/person/SUBSCRIBER"));
+                let body: serde_json::Value =
+                    serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+                assert_eq!(body, json!({"userIds":[]}));
+                let response = if status == 500 {
+                    json!({"errorCode":"SYSTEM_UNKNOWN_ERROR"})
+                } else {
+                    json!({"result":true})
+                };
+                (status, response)
+            } else {
+                assert!(req.url.ends_with("/changeRequests/42"));
+                let mut data = sample::response("/changeRequests/42", None).unwrap();
+                data["subscribers"] = remaining.clone();
+                (200, data)
+            };
+            Ok(HttpResponse {
+                status,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+            })
+        });
+        let result = api.change_request(&mr, &Change::Subscribers { ids: vec![] });
+        if let Some(code) = expected {
+            assert!(result.unwrap_err().contains(code));
+        } else {
+            result.unwrap();
+        }
+        let requests = host.requests();
+        let methods: Vec<_> = requests[before..]
+            .iter()
+            .map(|req| req.method.as_str())
+            .collect();
+        assert_eq!(methods, ["GET", "POST", "GET"]);
+    }
+}
+
+#[test]
 fn subscriber_updates_preserve_unseen_changes_and_allow_self_subscription() {
     use crate::actions::Change;
     use crate::creation::Session;

@@ -1794,6 +1794,12 @@ impl Api {
         use serde_json::json;
         let base = format!("{}/{}", self.root(), Self::mr(m));
         let (method, url, body) = match change {
+            #[cfg(not(feature = "preview"))]
+            PublishDrafts { drafts } => (
+                "POST",
+                format!("{base}/review"),
+                json!({"submitDraftCommentIds": self.draft_ids(m,drafts)?}),
+            ),
             Review {
                 opinion,
                 comment,
@@ -1869,6 +1875,36 @@ impl Api {
         let response = self
             .send_write(&url, method, &body.to_string())
             .map_err(|e| e.write_error(uncertain))?;
+        // Codeup can return HTTP 500 for an empty subscriber list. Verify the
+        // actual collection once, without replaying this replacement write.
+        if matches!(change, Subscribers { ids } if ids.is_empty())
+            && matches!(response.status, 200..=299 | 500..=599)
+        {
+            let status = response.status;
+            let subscribers = self
+                .detail(m)
+                .map_err(|e| format!("{} (HTTP {status}) {e}", uncertain()))?
+                .subscribers
+                .ok_or_else(|| format!("{} (HTTP {status})", uncertain()))?;
+            if !subscribers.is_empty() {
+                return Err(format!(
+                    "{} (HTTP {status})",
+                    tr(
+                        "Codeup still lists subscribers on this MR. Do not retry automatically.",
+                        "重新查询后，该合并请求仍有订阅人。请勿自动重试。"
+                    )
+                ));
+            }
+            if status >= 500 {
+                return Err(format!(
+                    "{} (HTTP {status})",
+                    tr(
+                        "Codeup returned an error but the subscriber list is now empty. Do not retry.",
+                        "云效返回错误，但回读确认订阅人已清空，请勿重试。"
+                    )
+                ));
+            }
+        }
         match response.status {
             200 | 201 => {
                 let result: serde_json::Value =

@@ -25,6 +25,61 @@
     "description": {
       "type": "string",
       "maxLength": 10000
+    },
+    "reviewerIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20
+    },
+    "subscriberIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20,
+      "description": "Add these members after creation, preserving existing subscribers."
+    },
+    "labelIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20
+    },
+    "labelPage": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 1
+    },
+    "workItemIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20
+    },
+    "wip": {
+      "type": "boolean",
+      "description": "Prepend a WIP prefix if missing."
+    },
+    "triggerAiReview": {
+      "type": "boolean",
+      "description": "Explicitly request Codeup AI review, subject to repository limits."
     }
   },
   "required": [

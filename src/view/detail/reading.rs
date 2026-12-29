@@ -64,29 +64,42 @@ fn fingerprint(c: &Change, pair: &Pair) -> String {
     }
 }
 
-impl ReviewState {
-    fn progress_key(&self, api: &Api) -> String {
-        format!("reading.{}", api.request_key(&self.mr))
-    }
+fn progress_key(api: &Api, mr: &Mr) -> String {
+    format!("reading.{}", api.request_key(mr))
+}
 
+pub(crate) fn review_baseline<'a>(
+    api: &Api,
+    mr: &Mr,
+    patches: &'a [Patch],
+) -> ResultOf<Option<&'a Patch>> {
+    let progress: Progress = load(&progress_key(api, mr))?.unwrap_or_default();
+    Ok(progress.baseline.and_then(|(id, sha)| {
+        patches.iter().find(|p| {
+            p.related_merge_item_type == Side::MergeSource
+                && !sha.is_empty()
+                && p.patch_set_biz_id == id
+                && p.commit_id == sha
+        })
+    }))
+}
+
+pub(crate) fn save_checkpoint(api: &Api, mr: &Mr, patch: &Patch) -> ResultOf<()> {
+    let key = progress_key(api, mr);
+    let mut progress = load::<Progress>(&key)?.unwrap_or_default();
+    progress.baseline = Some((patch.patch_set_biz_id.clone(), patch.commit_id.clone()));
+    save(&key, &progress)
+}
+
+impl ReviewState {
     pub(super) fn reading(&self, api: &Api) -> ResultOf<Value> {
-        let progress: Progress = load(&self.progress_key(api))?.unwrap_or_default();
         let layout: Option<Layout> = load(&layout_key(api))?;
-        let baseline = progress.baseline.and_then(|(id, sha)| {
-            self.patches
-                .iter()
-                .find(|p| {
-                    p.related_merge_item_type == Side::MergeSource
-                        && p.patch_set_biz_id == id
-                        && p.commit_id == sha
-                })
-                .map(|p| &p.patch_set_biz_id)
-        });
+        let baseline = review_baseline(api, &self.mr, &self.patches)?.map(|p| &p.patch_set_biz_id);
         Ok(json!({"baseline":baseline,"layout":layout}))
     }
 
     pub(super) fn reading_tree(&mut self, api: &Api, tree: &mut Value) -> ResultOf<()> {
-        let Some(progress) = load::<Progress>(&self.progress_key(api))? else {
+        let Some(progress) = load::<Progress>(&progress_key(api, &self.mr))? else {
             return Ok(());
         };
         let Some(files) = self.files.as_mut() else {
@@ -122,7 +135,7 @@ impl ReviewState {
         else {
             return Ok(());
         };
-        let key = self.progress_key(api);
+        let key = progress_key(api, &self.mr);
         let mut progress = load::<Progress>(&key)?.unwrap_or_default();
         let path = path_key(&files.changes[index]);
         if progress.selected.as_ref() != Some(&path) {
@@ -133,19 +146,20 @@ impl ReviewState {
     }
 
     pub(super) fn update_reading(&self, api: &Api, update: Update) -> ResultOf<()> {
-        if let Update::Layout { layout } = update {
-            if !(215..=540).contains(&layout.width)
-                || layout.filter.len() > 32
-                || layout.activity.len() > 32
-            {
-                return Err(crate::actions::stale());
-            }
-            return save(&layout_key(api), &layout);
-        }
-        let storage = self.progress_key(api);
-        let mut progress = load::<Progress>(&storage)?.unwrap_or_default();
         match update {
+            Update::Layout { layout } => {
+                if !(215..=540).contains(&layout.width)
+                    || layout.filter.len() > 32
+                    || layout.activity.len() > 32
+                {
+                    return Err(crate::actions::stale());
+                }
+                save(&layout_key(api), &layout)
+            }
+            Update::Checkpoint => save_checkpoint(api, &self.mr, &self.pair.right),
             Update::Mark { key, read } => {
+                let storage = progress_key(api, &self.mr);
+                let mut progress = load::<Progress>(&storage)?.unwrap_or_default();
                 let files = self.files.as_ref().ok_or_else(crate::actions::stale)?;
                 let i = files
                     .keys
@@ -159,14 +173,9 @@ impl ReviewState {
                 } else {
                     progress.read.remove(&path);
                 }
+                save(&storage, &progress)
             }
-            Update::Checkpoint => {
-                let p = &self.pair.right;
-                progress.baseline = Some((p.patch_set_biz_id.clone(), p.commit_id.clone()));
-            }
-            Update::Layout { .. } => unreachable!(),
         }
-        save(&storage, &progress)
     }
 }
 

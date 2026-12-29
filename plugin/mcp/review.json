@@ -28,6 +28,17 @@
     "comment": {
       "type": "string",
       "maxLength": 10000
+    },
+    "draftKeys": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20,
+      "description": "Explicit private draft keys from mr_draft_list to publish publicly."
     }
   },
   "required": [

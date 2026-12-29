@@ -42,7 +42,7 @@
 | [合并与分支清理](docs/user-guide.md#review-and-merge) | 核对合并条件、选择合并方式。默认保留远端源分支，符合条件时可确认删除。 |
 | [独立工作树](docs/user-guide.md#review-in-a-separate-git-worktree) | 允许 `process:git` 后，可在新窗口检出同仓库 MR 的指定源版本，当前工作目录和分支保持不变。 |
 | [本地冲突处理](docs/user-guide.md#resolve-conflicts-locally) | 按需授权后检测冲突，经确认后打开 OpenIDEA 原生冲突解决窗口。提交和推送由你手动完成。 |
-| [AI 智能体与 MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | 14 个查询工具覆盖仓库、成员、类标、MR、版本、提交、文件、差异、检查、讨论、草稿和写入结果。可直接定位 MR、保存私有草稿。修改或删除草稿、公开评论和回复、处理讨论、新建和编辑 MR、管理评审人、关联类标、评审、关闭、重开及合并前均需在 IDE 中确认。 |
+| [AI 智能体与 MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | 39 个工具。17 项查询涵盖 MR、版本、文件、检查、讨论、草稿、增量评审、动态和工作项等。可直接打开 MR、创建私有草稿。其余 20 项操作需在 IDE 确认，包括发布选中草稿、评审、新建和编辑 MR、切换 WIP、管理评审人和订阅人、创建和关联类标、关联和解绑工作项及合并。 |
 
 **草稿保存在哪里？** 新建 MR 的表单保存在本机。评论草稿会保存到云效，仅自己可见。提交评审时只发布勾选的评论，未勾选的仍为私有草稿。
 

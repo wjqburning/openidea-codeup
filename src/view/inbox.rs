@@ -78,7 +78,6 @@ impl PaneId {
             // Keep the visible pages, but retire any ticket issued before the write.
             inbox.invalidate_related_lists();
             inbox.refreshing = Some(RequestList::empty(inbox.list.query.clone()));
-            detail::revisit(&state);
         }
     }
 

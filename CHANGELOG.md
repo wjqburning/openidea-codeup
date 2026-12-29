@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+### Incremental review and MR management
+
+- Added nine MCP tools for review checkpoints, activity snapshots, verified work item relations, draft publication, WIP, subscribers and repository label creation. The connected plugin now provides 39 tools.
+- Extended `mr_review` with explicit draft selection. The IDE previews the content and rechecks every selected draft. Reviews without a selection keep all drafts private.
+- Extended `mr_create` with reviewers, subscribers, work items, labels, WIP and optional Codeup AI review. A partial receipt keeps the new MR number when follow-up changes fail.
+- Preserve subscribers when a new request advances from review to merge-ready.
+- Refresh the affected review after MCP writes, including private drafts, without interrupting edits.
+- Check the actual subscriber list after a clear request and report when Codeup leaves subscribers in place.
+
 ### MCP review actions
 
 - Added repository member and label queries and fourteen actions for draft editing and deletion, public discussions, MR creation and updates, reviewers, labels, review decisions, closing, reopening and merging.
-- Confirm each new action in the IDE. Check the outcome with `mr_write_status`. The plugin rechecks the account and target, preserves the source branch and keeps existing drafts private.
+- Confirm each new action in the IDE. Check the outcome with `mr_write_status`. The plugin rechecks the account and target, preserves the source branch and keeps unselected drafts private.
 - Added `revision` to `mr_get` and revision-specific keys to draft and discussion queries. See the [agent workflow](docs/user-guide.md#request-changes-from-an-ai-agent).
 
 ### MCP tool names

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 mod confirmation;
 mod diff;
+mod history;
 mod review;
 mod write;
 pub(crate) use confirmation::confirm;
@@ -70,6 +71,20 @@ enum Query {
     },
     MrListForCurrentBranch {},
     MrFileDiff(diff::DiffQuery),
+    MrChangesSinceReview {
+        number: u64,
+        page: Option<usize>,
+    },
+    MrActivityList {
+        number: u64,
+        page: Option<usize>,
+    },
+    MrWorkItemList {
+        number: u64,
+        page: Option<usize>,
+        #[serde(default)]
+        work_item_ids: Vec<String>,
+    },
     MrVersionList {
         number: u64,
         page: Option<usize>,
@@ -255,6 +270,7 @@ impl Query {
                     data["page"] = json!(page);
                     data["nextPage"] =
                         json!((rows.len() >= PAGE && page < 1000).then_some(page + 1));
+                    data["allowedColors"] = json!(crate::api::LABEL_COLORS);
                     data["items"] = json!(rows)
                 }
                 return Ok(data);
@@ -272,7 +288,17 @@ impl Query {
                 d.validate()?;
                 (Some(d.number), None)
             }
-            Self::MrVersionList { number, page }
+            Self::MrWorkItemList {
+                number,
+                page,
+                work_item_ids,
+            } => {
+                write::ids(work_item_ids)?;
+                (Some(*number), *page)
+            }
+            Self::MrChangesSinceReview { number, page }
+            | Self::MrActivityList { number, page }
+            | Self::MrVersionList { number, page }
             | Self::MrCommitList { number, page }
             | Self::MrDraftList { number, page }
             | Self::MrFileList { number, page, .. }
@@ -422,11 +448,25 @@ impl Query {
                 data["private"] = json!(true);
             }
             Self::MrDraftCreate(draft) => {
-                draft
+                let epoch = Api::review_epoch();
+                let result = draft
                     .post(&mut data, &api, &mr, io, crate::api::Publication::Draft)
-                    .await?
+                    .await;
+                if Api::review_epoch() != epoch {
+                    crate::view::mr_changed(&api, number);
+                }
+                result?
             }
             Self::MrFileDiff(q) => q.render(&mut data, &api, &mr, io, page).await?,
+            Self::MrActivityList { .. } => {
+                history::activity(&mut data, &api, &mr, io, page).await?
+            }
+            Self::MrChangesSinceReview { .. } => {
+                history::since_review(&mut data, &api, &mr, io, page).await?
+            }
+            Self::MrWorkItemList { work_item_ids, .. } => {
+                history::work_items(&mut data, &api, &mr, io, page, work_item_ids).await?
+            }
             Self::MrVersionList { .. } => {
                 let patches = api.read_patches(io, &mr).await?;
                 review::describe(&mut data, &Pair::latest(&patches)?);

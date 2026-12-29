@@ -96,6 +96,7 @@ async function run(task, comparison) {
     const next = pendingNavigation;
     pendingNavigation = undefined;
     if (next && !savedNeedsRefresh) void navigate(next.name, next.args);
+    else refreshAfterWrite();
   }
 }
 
@@ -392,11 +393,26 @@ function rememberFile(key) {
   filterTree();
 }
 
-function canRevisit() {
+function canRefreshReview() {
   return !sample && tabVisible && !document.hidden && current?.latest && current.base &&
     !busy && !recovering && !savedNeedsRefresh && !resolvingLocally &&
     ["overview", "commits", "checks"].includes(page) && !$("content").value &&
-    !$("draft-panel").open && !document.querySelector("dialog[open], .inline-edit, .field-popup:not([hidden])");
+    !document.querySelector("dialog[open], .inline-edit, .field-popup:not([hidden])");
+}
+
+// A write can arrive during a load or an edit. Keep it pending until a new
+// load starts, without polling or interrupting comparisons and composers.
+let writePending = false, writeTimer;
+function refreshAfterWrite() {
+  if (!writePending || writeTimer) return;
+  writeTimer = setTimeout(() => {
+    writeTimer = undefined;
+    if (writePending && canRefreshReview()) void load();
+  }, 100);
+}
+
+function canRevisit() {
+  return !writePending && !$("draft-panel").open && canRefreshReview();
 }
 
 const detailReturn = onReviewReturn(canRevisit, async () => {
@@ -407,6 +423,10 @@ const detailReturn = onReviewReturn(canRevisit, async () => {
 });
 
 function onTabEvent(message) {
+  if (message.event === "mrChanged") {
+    writePending = true;
+    return refreshAfterWrite();
+  }
   if (message.event === "revisit") return detailReturn.revisit();
   if (message.event === "navigate" && current && !$("operation").open &&
       ["files", "unresolved", "overview", "checks", "commits"].includes(message.page)) return navigate(message.page, message.target);
@@ -674,6 +694,7 @@ function loadVisibleFacts() {
 }
 
 async function reloadPage() {
+  writePending = false;
   const data = await ask("load", { visible: tabVisible });
   detailReturn.fresh();
   savedNeedsRefresh = false;
@@ -813,11 +834,17 @@ async function start() {
   $("web").hidden = sample;
   $("back").onclick = () => openidea.tab.close();
   $("refresh").onclick = load;
+  for (const event of ["visibilitychange", "input", "click", "keyup", "close"]) {
+    document.addEventListener(event, refreshAfterWrite, true);
+  }
   $("web").onclick = () => run(() => ask("web"));
   openidea.tab.onChange(({ visible }) => {
     const returned = visible && !tabVisible;
     tabVisible = visible;
-    if (returned) detailReturn.revisit();
+    if (returned) {
+      refreshAfterWrite();
+      detailReturn.revisit();
+    }
     scheduleChecks();
     if (visible && page === "overview" && current?.activityUntil <= Date.now()) activityPending = true;
     if (!visible) return;

@@ -149,14 +149,26 @@ fn login_wakes_only_still_mounted_waiting_tabs() {
 // whose original window nonce may differ from the current mount.
 pub(super) fn revisit(state: &InboxState) {
     let inbox = Rc::downgrade(state);
+    notify_editors(r#"{"event":"revisit"}"#, |editor| {
+        editor.visible && editor.list.ptr_eq(&inbox)
+    });
+}
+
+// Private drafts need not change the server's MR summary. Notify the exact
+// review even when hidden so it can refresh as soon as editing permits.
+#[cfg(not(feature = "preview"))]
+pub(crate) fn mr_changed(api: &Api, number: u64) {
+    notify_editors(r#"{"event":"mrChanged"}"#, |editor| {
+        editor.request.local_id == number && editor.api.same_scope(api)
+    });
+}
+
+fn notify_editors(event: &str, matches: impl Fn(&Editor) -> bool) {
     EDITORS.with_borrow(|tabs| {
         for (key, session) in tabs {
             if let Some(session) = session
-                && {
-                    let editor = session.borrow();
-                    editor.visible && editor.list.ptr_eq(&inbox)
-                }
-                && let Err(error) = host::post_tab_message(TAB, key, r#"{"event":"revisit"}"#)
+                && matches(&session.borrow())
+                && let Err(error) = host::post_tab_message(TAB, key, event)
             {
                 host::log(openidea_plugin::LogLevel::Warn, &error.to_string());
             }
@@ -358,6 +370,27 @@ enum Action {
         patch: String,
         publication: crate::api::Publication,
     },
+}
+
+#[cfg(all(test, not(feature = "preview")))]
+#[test]
+fn write_refresh_targets_the_same_mr_and_account_even_when_hidden() {
+    let (host, api) = crate::tests::wire();
+    let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
+    let mut other = api.clone();
+    other.uid.push_str("-another");
+    for (key, account) in [("correct", api.clone()), ("other", other)] {
+        let session = Editor::new(account, mr.clone(), key.into(), [0; 4], 1);
+        session.borrow_mut().visible = false;
+        EDITORS.with_borrow_mut(|tabs| tabs.insert(key.into(), Some(session)));
+    }
+    mr_changed(&api, mr.local_id + 1);
+    assert!(host.tab_messages().is_empty());
+    mr_changed(&api, mr.local_id);
+    let events = host.tab_messages();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1, "correct");
+    assert_eq!(events[0].2, r#"{"event":"mrChanged"}"#);
 }
 
 #[test]

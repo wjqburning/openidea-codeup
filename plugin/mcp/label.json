@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "color": {
+      "type": "string",
+      "description": "One of allowedColors returned by repo_label_list."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 10000
+    }
+  },
+  "required": [
+    "name",
+    "color"
+  ]
+}

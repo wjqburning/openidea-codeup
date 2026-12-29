@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Local MR number without ! or #."
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 1,
+      "description": "Page of five candidate IDs. Follow nextPage even if the result is empty."
+    },
+    "workItemIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 20,
+      "description": "Additional Projex work item IDs in this organization to verify."
+    }
+  },
+  "required": [
+    "number"
+  ]
+}

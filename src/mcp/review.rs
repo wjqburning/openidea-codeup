@@ -102,7 +102,7 @@ fn side(id: Option<&str>, left: Option<&str>, right: Option<&str>) -> Option<Rev
     }
 }
 
-fn comment(c: &Comment, parent: Option<&str>, pair: Option<&Pair>) -> Value {
+pub(super) fn comment(c: &Comment, parent: Option<&str>, pair: Option<&Pair>) -> Value {
     let patch = c.patch.as_ref().map(|p| p.patch_set_biz_id.as_str());
     let location = pair.and_then(|p| {
         let a = c.display_anchor(p)?;

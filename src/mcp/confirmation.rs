@@ -9,6 +9,7 @@ struct Request {
     id: String,
     scope: String,
     checkout: Option<String>,
+    number: Option<u64>,
     started: Instant,
     state: State,
 }
@@ -81,6 +82,7 @@ pub(crate) fn request(ctx: &Invocation, project: Project, write: Write) -> Resul
             id: id.clone(),
             scope,
             checkout: api.checkout_id().map(str::to_owned),
+            number,
             started: Instant::now(),
             state: State::Pending(Box::new(write)),
         });
@@ -124,6 +126,9 @@ pub(crate) fn confirm(ctx: &Invocation, pane: &PaneId, id: &str) -> ResultOf<Val
         // A timeout after sending can still mean Codeup applied the change.
         if Api::review_epoch() != epoch {
             pane.refresh_after_write(&api);
+            if let Some(number) = request.number {
+                crate::view::mr_changed(&api, number);
+            }
         }
         let mut out = result?;
         out["repositoryId"] = json!(api.repo);
