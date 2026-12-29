@@ -1,5 +1,5 @@
 mod collaboration;
-mod web_views;
+pub(crate) mod web_views;
 use super::{
     api::{Api, Publication, remote_path},
     model::*,

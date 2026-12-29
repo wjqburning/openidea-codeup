@@ -484,3 +484,289 @@ fn drafts_are_private_owned_and_version_bound() {
     assert_eq!(result["total"], 1);
     assert_eq!(result["items"][0]["content"], "mine");
 }
+
+fn dispatch(h: &MockHost, name: &str, args: Value, yes: bool) -> Value {
+    use openidea_plugin::views::{ViewEvent, Views};
+    let queued = call(h, name, args).unwrap();
+    assert_eq!(queued["status"], "pending_confirmation");
+    let id = &queued["requestId"];
+    let message: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(
+        message,
+        json!({"action":"confirmMcp","event":"command","key":id})
+    );
+    let check = || call(h, "mr_write_status", json!({"requestId":id})).unwrap();
+    assert_eq!(check()["status"], "pending_confirmation");
+    h.answer_next_prompt(yes.then_some(&[][..]));
+    Codeup
+        .handle(
+            "codeup",
+            ViewEvent::Message(
+                json!({"id":2,"window":[1,2,3,4],"action":"confirmMcp","key":id}).to_string(),
+            ),
+            &h.invocation(),
+        )
+        .unwrap();
+    let pane = crate::view::inbox::PaneId::new(&h.invocation(), [1, 2, 3, 4]).unwrap();
+    assert!(confirm(&h.invocation(), &pane, id.as_str().unwrap()).is_err());
+    check()
+}
+
+#[test]
+fn writes_reject_agent_confirmation_stale_targets_and_unscoped_ids() {
+    let h = host();
+    let before = h.requests().len();
+    let key = "a".repeat(64);
+    for (tool, args) in [
+        (
+            "mr_create",
+            json!({"sourceBranch":"main","targetBranch":"main","title":"x"}),
+        ),
+        (
+            "mr_merge",
+            json!({"number":41,"revision":key,"strategy":"squash","confirmed":true}),
+        ),
+        (
+            "mr_merge",
+            json!({"number":41,"revision":key,"strategy":"squash","removeSourceBranch":true}),
+        ),
+        ("mr_update", json!({"number":41,"revision":key})),
+        (
+            "mr_review",
+            json!({"number":41,"revision":key,"opinion":"PASS","drafts":["hidden"]}),
+        ),
+        (
+            "mr_reviewer_set",
+            json!({"number":41,"revision":key,"reviewerIds":["me","me"]}),
+        ),
+        (
+            "mr_label_attach",
+            json!({"number":41,"revision":key,"labelIds":[]}),
+        ),
+        ("mr_draft_delete", json!({"number":41,"key":"plain-id"})),
+        (
+            "mr_draft_update",
+            json!({"number":41,"key":key,"content":" "}),
+        ),
+        (
+            "mr_comment_create",
+            json!({"number":41,"content":"public","fromPatchSetId":"t1","toPatchSetId":"s3","path":"../secret"}),
+        ),
+        ("mr_close", json!({"number":0,"revision":key})),
+    ] {
+        assert!(call(&h, tool, args).is_err(), "{tool}")
+    }
+    assert_eq!(h.requests().len(), before);
+    assert!(h.view_messages().is_empty());
+    let stale = dispatch(
+        &h,
+        "mr_merge",
+        json!({"number":41,"revision":key,"strategy":"squash"}),
+        true,
+    );
+    assert_eq!(stale["status"], "error");
+    assert!(h.requests().iter().all(|r| r.method == "GET"));
+}
+
+#[test]
+fn confirmed_writes_bind_project_cancel_once_and_reject_parallel_requests() {
+    let h = host();
+    let rev = &call(&h, "mr_get", json!({"number":42})).unwrap()["revision"];
+    let args = json!({"number":42,"revision":rev,"strategy":"no-fast-forward"});
+    assert_eq!(
+        dispatch(&h, "mr_merge", args.clone(), false)["status"],
+        "cancelled"
+    );
+    let queued = call(&h, "mr_merge", args.clone()).unwrap();
+    assert!(call(&h, "mr_merge", args).is_err());
+    h.set_project_root(Some("/second"));
+    let id = &queued["requestId"];
+    assert!(call(&h, "mr_write_status", json!({"requestId":id})).is_err());
+    let pane = crate::view::inbox::PaneId::new(&h.invocation(), [1, 2, 3, 4]).unwrap();
+    assert!(confirm(&h.invocation(), &pane, id.as_str().unwrap()).is_err());
+    assert!(h.requests().iter().all(|r| r.method == "GET"));
+}
+
+fn writing_host() -> MockHost {
+    let h = host();
+    h.on_fetch(|req|{
+        let path=req.url.strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1").unwrap();
+        let body=req.body.as_deref().map(|b|std::str::from_utf8(b).unwrap());
+        let obj=if path.ends_with("/comments/list") && body.unwrap().contains("DRAFT"){
+            json!([{"state":"DRAFT","comment_biz_id":"own","content":"mine","author":{"name":"A","userId":"me"}}])
+        }else if req.method=="GET" || path.ends_with("/comments/list") || path.ends_with("/changeRequests"){
+            crate::sample::response(path,body).unwrap()
+        }else if path.ends_with("/merge"){
+            json!({"localId":42,"targetProjectId":7,"status":"MERGED"})
+        }else{json!({"result":true})};
+        Ok(HttpResponse{status:200,headers:vec![],body:serde_json::to_vec(&obj).unwrap()})
+    });
+    h
+}
+
+#[test]
+fn mcp_write_refreshes_fresh_inbox_and_supersedes_pre_write_reads() {
+    use crate::tests::web_views::inbox_command;
+
+    let h = writing_host();
+    let list = inbox_command(&h, json!({"id":1,"action":"load"}));
+    let rev = &call(&h, "mr_get", json!({"number":42})).unwrap()["revision"];
+    let update = |title, yes| {
+        dispatch(
+            &h,
+            "mr_update",
+            json!({"number":42,"revision":rev,"title":title}),
+            yes,
+        )
+    };
+    let ticket = |id| {
+        let data = inbox_command(&h, json!({"id":id,"action":"context"}));
+        assert_eq!(data["review"]["listId"], list["review"]["listId"]);
+        data["review"]["refreshTicket"].clone()
+    };
+    assert_eq!(update("cancel", false)["status"], "cancelled");
+    assert!(ticket(3).is_null());
+    assert_eq!(update("first", true)["status"], "applied");
+    let first = ticket(4);
+    assert!(first.is_number());
+    assert_eq!(update("second", true)["status"], "applied");
+    let second = ticket(5);
+    assert!(second.is_number());
+    assert_ne!(first, second);
+    assert!(inbox_command(&h, json!({"id":6,"action":"revalidate","key":first})).is_null());
+    let fresh = inbox_command(&h, json!({"id":7,"action":"revalidate","key":second}));
+    assert_eq!(fresh["review"]["listId"], list["review"]["listId"]);
+    assert!(ticket(8).is_null());
+}
+
+#[test]
+fn confirmed_review_and_metadata_actions_send_only_selected_fields() {
+    let h = writing_host();
+    let rev = &call(&h, "mr_get", json!({"number":42})).unwrap()["revision"];
+    assert_eq!(call(&h, "repo_member_list", json!({})).unwrap()["total"], 3);
+    assert_eq!(
+        call(&h, "repo_label_list", json!({})).unwrap()["items"][0]["id"],
+        "bug"
+    );
+    for (name, args, body) in [
+        (
+            "mr_update",
+            json!({"title":"t","description":"d"}),
+            json!({"title":"t","description":"d"}),
+        ),
+        (
+            "mr_reviewer_set",
+            json!({"reviewerIds":["sam"]}),
+            json!({"userIds":["sam"]}),
+        ),
+        (
+            "mr_label_attach",
+            json!({"labelIds":["improvement"]}),
+            json!({"label_id_list":["improvement"]}),
+        ),
+        (
+            "mr_review",
+            json!({"opinion":"NOT_PASS","comment":"change"}),
+            json!({"reviewOpinion":"NOT_PASS","reviewComment":"change"}),
+        ),
+        (
+            "mr_review",
+            json!({"opinion":"PASS"}),
+            json!({"reviewOpinion":"PASS"}),
+        ),
+        ("mr_close", json!({}), json!({})),
+        (
+            "mr_merge",
+            json!({"strategy":"squash"}),
+            json!({"mergeType":"squash","removeSourceBranch":false}),
+        ),
+    ] {
+        let mut input = args;
+        input["revision"] = rev.clone();
+        input["number"] = json!(42);
+        let result = dispatch(&h, name, input, true);
+        assert_eq!(result["status"], "applied", "{name}: {result}");
+        let reqs = h.requests();
+        let last = reqs.iter().rev().find(|r| r.method != "GET").unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(last.body.as_ref().unwrap()).unwrap(),
+            body
+        );
+    }
+    let invalid = dispatch(&h, "mr_reopen", json!({"number":42,"revision":rev}), true);
+    assert_eq!(invalid["status"], "error");
+}
+
+#[test]
+fn confirmed_discussions_use_owned_keys_and_original_reply_coordinates() {
+    let h = writing_host();
+    let key = &call(&h, "mr_draft_list", json!({"number":41})).unwrap()["items"][0]["key"];
+    let root = &call(&h, "mr_comment_list", json!({"number":41})).unwrap()["items"][0]["key"];
+    assert_eq!(
+        dispatch(&h, "mr_draft_delete", json!({"number":41,"key":root}), true)["status"],
+        "error"
+    );
+    for (name, args) in [
+        (
+            "mr_draft_update",
+            json!({"number":41,"key":key,"content":"edited"}),
+        ),
+        ("mr_draft_delete", json!({"number":41,"key":key})),
+        (
+            "mr_comment_create",
+            json!({"number":41,"fromPatchSetId":"t1","toPatchSetId":"s3","content":"public"}),
+        ),
+        (
+            "mr_comment_reply",
+            json!({"number":41,"key":root,"content":"reply"}),
+        ),
+        ("mr_thread_resolve", json!({"number":41,"key":root})),
+    ] {
+        let result = dispatch(&h, name, args, true);
+        assert_eq!(result["status"], "applied", "{name}: {result}");
+    }
+    let reqs = h.requests();
+    let posts: Vec<Value> = reqs
+        .iter()
+        .filter(|r| r.url.ends_with("/comments"))
+        .map(|r| serde_json::from_slice(r.body.as_ref().unwrap()).unwrap())
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|v| v["draft"] == false));
+    assert_eq!(posts[1]["parent_comment_biz_id"], "price-question");
+    assert_eq!(posts[1]["line_number"], 2);
+    assert_eq!(
+        dispatch(
+            &h,
+            "mr_thread_reopen",
+            json!({"number":41,"key":root}),
+            true
+        )["status"],
+        "error"
+    );
+}
+
+#[test]
+fn creation_uses_only_verified_branches_and_prevents_duplicate_open_requests() {
+    let h = host();
+    for (source, want) in [
+        ("fix/price-format", "error"),
+        ("release", "applied"),
+        ("release", "error"),
+    ] {
+        let result = dispatch(
+            &h,
+            "mr_create",
+            json!({"sourceBranch":source,"targetBranch":"main","title":"Test creation"}),
+            true,
+        );
+        assert_eq!(result["status"], want, "{result}");
+    }
+    assert_eq!(
+        h.requests()
+            .iter()
+            .filter(|r| r.method == "POST" && r.url.ends_with("/changeRequests"))
+            .count(),
+        1
+    );
+}

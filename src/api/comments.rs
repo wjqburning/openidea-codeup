@@ -80,7 +80,7 @@ impl Comment {
     }
 }
 
-fn text(value: &str) -> ResultOf<&str> {
+pub(crate) fn text(value: &str) -> ResultOf<&str> {
     let content = value.trim();
     if content.is_empty() || content.chars().count() > super::MAX_COMMENT_CHARS {
         return Err(tr("Enter 1 to 65,535 characters", "请输入 1 到 65,535 个字符").into());

@@ -111,7 +111,7 @@ fn comment(c: &Comment, parent: Option<&str>, pair: Option<&Pair>) -> Value {
             "side":side(a.patch,Some(&p.left.patch_set_biz_id),Some(&p.right.patch_set_biz_id))}),
         )
     });
-    json!({"id":c.comment_biz_id,"parentId":parent,"author":c.author.name,
+    json!({"key":c.key(),"id":c.comment_biz_id,"parentId":parent,"author":c.author.name,
         "content":c.content,"createdAt":c.comment_time,"resolved":c.resolved,
         "path":c.path,"line":c.line_number,"outdated":c.out_dated,
         "version":c.patch.as_ref().map(|p|p.version_no),"patchSetId":patch,
@@ -178,7 +178,7 @@ pub(super) fn discussion(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Draft {
+pub(super) struct Message {
     pub number: u64,
     content: String,
     from_patch_set_id: String,
@@ -188,25 +188,36 @@ pub(super) struct Draft {
     side: Option<ReviewSide>,
 }
 
-impl Draft {
+impl Message {
+    pub(super) fn preview(&self) -> String {
+        let mut text = format!("{} → {}", self.from_patch_set_id, self.to_patch_set_id);
+        if let (Some(path), Some(line), Some(side)) = (&self.path, self.line, self.side) {
+            text.push_str(&format!("\n{path:?} · {} · {line}", json!(side)));
+        }
+        format!("{text}\n{:?}", self.content)
+    }
+
     pub fn validate(&self) -> ResultOf<()> {
         validate_ids(Some(&self.from_patch_set_id), Some(&self.to_patch_set_id))?;
         match (&self.path, self.line, self.side) {
             (None, None, None) => (),
             (Some(path), Some(1..), Some(_)) if valid_path(path) => (),
-            _ => return Err("Inline drafts require path, side and a one-based line".into()),
+            _ => return Err("Inline comments require path, side and a one-based line".into()),
         }
-        if self.content.trim().is_empty()
-            || self.content.chars().count() > crate::api::MAX_COMMENT_CHARS
-        {
-            return Err("Invalid draft content".into());
-        }
+        crate::api::comment_text(&self.content)?;
         Ok(())
     }
 
-    pub async fn save(&self, data: &mut Value, api: &Api, mr: &Mr, io: &Read) -> ResultOf<()> {
+    pub async fn post(
+        &self,
+        data: &mut Value,
+        api: &Api,
+        mr: &Mr,
+        io: &Read,
+        publication: Publication,
+    ) -> ResultOf<()> {
         if api.demo() || !mr.active() {
-            return Err("Drafts require an open MR".into());
+            return Err("Comments require an open MR".into());
         }
         let pair = Pair::latest(&api.read_patches(io, mr).await?)?;
         if pair.left.patch_set_biz_id != self.from_patch_set_id
@@ -233,9 +244,11 @@ impl Draft {
         };
         let live = actions::current_request(api, mr)?;
         actions::require_latest(api, &live, &pair)?;
-        api.post_comment(&live, anchor, &self.content, Publication::Draft)?;
-        data["status"] = json!("saved");
-        data["private"] = json!(true);
+        api.post_comment(&live, anchor, &self.content, publication)?;
+        if publication == Publication::Draft {
+            data["status"] = json!("saved");
+            data["private"] = json!(true);
+        }
         Ok(())
     }
 }

@@ -42,7 +42,7 @@ If no repository appears, check that the project has a Git remote on `codeup.ali
 | [Merge and cleanup](docs/user-guide.md#review-and-merge) | Check merge requirements and choose a merge method. Keep the remote source branch by default or confirm deletion of an eligible branch. |
 | [Separate worktree](docs/user-guide.md#review-in-a-separate-git-worktree) | With `process:git`, check out a source revision from a same-repository MR in a new window without changing the active checkout. |
 | [Local conflicts](docs/user-guide.md#resolve-conflicts-locally) | Grant the relevant permissions to check conflicts and confirm before starting local resolution in OpenIDEA. Commit and push manually. |
-| [AI agents and MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | Eleven read-only tools cover project repositories, branch MRs, review details, versions, commits, diffs, discussions, checks and your private drafts. Use `mr_open` to navigate in the IDE or `mr_draft_create` to save a private draft. Publishing stays manual. |
+| [AI agents and MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | 14 queries cover repositories, members, labels, MRs, histories, files, diffs, checks, discussions, drafts and write status. Open an MR or save a private draft directly. The IDE asks for confirmation before editing or deleting drafts, publishing comments, changing discussions, creating or editing requests, assigning reviewers or labels, reviewing, closing, reopening or merging. |
 
 **Where drafts are saved.** A new MR form is saved locally. Saving a draft comment sends it to Codeup, where it stays private until you select it for publication. Unselected drafts remain private.
 

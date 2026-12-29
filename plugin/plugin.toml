@@ -156,6 +156,125 @@ inputSchema = "mcp/draft.json"
 readOnly = false
 destructive = false
 
+[[contributes.mcpTools]]
+name = "repo_member_list"
+description = "List active repository users for reviewer selection. Returns viewerId and paged IDs and names."
+inputSchema = "mcp/options.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "repo_label_list"
+description = "List repository labels for assignment. Use IDs from one page at a time."
+inputSchema = "mcp/options.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_write_status"
+description = "Look up a recent confirmation request in this checkout. Only applied means success. Verify unknown outcomes in Codeup."
+inputSchema = "mcp/status.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_draft_update"
+description = "Edit your private draft using its mr_draft_list key. Does not publish. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/text.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_draft_delete"
+description = "Delete your private draft using its mr_draft_list key. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/key.json"
+readOnly = false
+destructive = true
+
+[[contributes.mcpTools]]
+name = "mr_comment_create"
+description = "Publish a new public general or inline comment on the latest MR version. Use mr_draft_create instead to save privately. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/draft.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_comment_reply"
+description = "Post a public reply using the root key from mr_comment_list. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/text.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_thread_resolve"
+description = "Resolve a discussion using the root key from mr_comment_list. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/key.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_thread_reopen"
+description = "Reopen a discussion using the root key from mr_comment_list. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/key.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_create"
+description = "Create an MR between existing branches of this repository. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/create.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_update"
+description = "Edit title, description or both. Omitted fields stay unchanged. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/update.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_reviewer_set"
+description = "Replace the complete reviewer list. Use repo_member_list and mr_get. An empty list removes everyone. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/reviewers.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_label_attach"
+description = "Attach existing repository labels, preserving previous labels. Pass the page from repo_label_list. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/attach.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_review"
+description = "Approve (PASS) or request changes (NOT_PASS) on the reviewed revision. Never publishes drafts. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/review.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_close"
+description = "Close a Codeup merge request. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/revision.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_reopen"
+description = "Reopen a Codeup merge request. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/revision.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "mr_merge"
+description = "Merge the reviewed revision if checks and policy permit. Keeps the source branch. Requires confirmation in the IDE. Poll mr_write_status with requestId. Never retry automatically."
+inputSchema = "mcp/merge.json"
+readOnly = false
+destructive = true
+
 [[contributes.cloneSources]]
 id = "codeup"
 label = "Codeup"

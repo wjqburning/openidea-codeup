@@ -9,6 +9,8 @@ use crate::reads::{Read, immediate};
 mod templates;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(not(feature = "preview"))]
+pub(crate) use comments::text as comment_text;
 pub(crate) use comments::{CommentEdit, Publication};
 #[cfg(not(feature = "preview"))]
 pub(crate) use links::MrView;
@@ -1108,6 +1110,10 @@ impl Api {
         {
             return Err(mismatch());
         }
+        self.remote_branch(name)
+    }
+
+    pub(crate) fn remote_branch(&self, name: &str) -> ResultOf<Branch> {
         let url = format!(
             "{}/repositories/{}/branches/{}",
             self.root(),
@@ -1821,6 +1827,12 @@ impl Api {
             }
             Close => ("POST", format!("{base}/close"), json!({})),
             Reopen => ("POST", format!("{base}/reopen"), json!({})),
+            #[cfg(not(feature = "preview"))]
+            Metadata { title, description } => (
+                "PUT",
+                base,
+                json!({"title":title.trim(),"description":description}),
+            ),
             Title { title } => ("PUT", base, json!({"title":title.trim()})),
             Description { description } => ("PUT", base, json!({"description":description})),
             Subscribers { ids } => (

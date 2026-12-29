@@ -43,6 +43,12 @@ pub(crate) enum Change {
     DeleteSource,
     Close,
     Reopen,
+    #[cfg(not(feature = "preview"))]
+    #[serde(skip_deserializing)]
+    Metadata {
+        title: String,
+        description: String,
+    },
     Title {
         title: String,
     },
@@ -176,12 +182,24 @@ impl Change {
         pair: &Pair,
         choices: &Session,
     ) -> ResultOf<()> {
+        self.apply_checked(api, shown, pair, choices, |_| Ok(()))
+    }
+
+    pub(crate) fn apply_checked(
+        &self,
+        api: &Api,
+        shown: &Mr,
+        pair: &Pair,
+        choices: &Session,
+        verify: impl FnOnce(&Mr) -> ResultOf<()>,
+    ) -> ResultOf<()> {
         if api.repo != shown.target_project_id {
             return Err(api::repository_required());
         }
         let _task =
             openidea_plugin::host::begin_task(tr("Update merge request", "更新合并请求"), false);
         let live = current_request(api, shown)?;
+        verify(&live)?;
         if matches!(
             self,
             Self::Review { .. } | Self::Merge { .. } | Self::DeleteSource
@@ -209,6 +227,17 @@ impl Change {
             }
             Self::Close => live.active(),
             Self::Reopen => live.state() == Some("CLOSED"),
+            #[cfg(not(feature = "preview"))]
+            Self::Metadata { title, description } => {
+                api::validate_title(title)?;
+                api::validate_description(description)?;
+                if live.title != shown.title || live.description != shown.description {
+                    return Err(stale());
+                }
+                live.can_edit_metadata()
+                    && (live.title != title.trim()
+                        || live.description.as_deref().unwrap_or("") != description)
+            }
             Self::Title { title } => {
                 api::validate_title(title)?;
                 if live.title != shown.title {

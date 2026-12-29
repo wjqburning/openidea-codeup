@@ -70,6 +70,18 @@ impl PaneId {
         })
     }
 
+    #[cfg(not(feature = "preview"))]
+    pub(crate) fn refresh_after_write(&self, api: &Api) {
+        if let Some(state) = self.state_for(api)
+            && let Ok(Some(inbox)) = &mut *state.borrow_mut()
+        {
+            // Keep the visible pages, but retire any ticket issued before the write.
+            inbox.invalidate_related_lists();
+            inbox.refreshing = Some(RequestList::empty(inbox.list.query.clone()));
+            detail::revisit(&state);
+        }
+    }
+
     pub fn state(&self) -> Option<InboxState> {
         PANES.with(|panes| panes.borrow().get(self).map(|pane| pane.state.clone()))
     }
@@ -654,6 +666,8 @@ enum Action {
     Repository(String),
     Context,
     Arm,
+    #[cfg(not(feature = "preview"))]
+    ConfirmMcp(String),
     Attach([u32; 4]),
     Check(Option<monitor::Snapshot>),
     Association,
@@ -992,6 +1006,10 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     let mut scope_key = String::new();
 
     let owner = Owner::Inbox(key.clone());
+    #[cfg(not(feature = "preview"))]
+    if let Action::ConfirmMcp(token) = command {
+        return owner.send_reply(id, crate::mcp::confirm(ctx, &key, &token));
+    }
     if let Action::Arm = command {
         return owner.send_reply(
             id,

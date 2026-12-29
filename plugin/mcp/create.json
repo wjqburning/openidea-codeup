@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
+    },
+    "sourceBranch": {
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1
+    },
+    "targetBranch": {
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 10000
+    }
+  },
+  "required": [
+    "sourceBranch",
+    "targetBranch",
+    "title"
+  ]
+}

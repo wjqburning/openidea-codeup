@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+### MCP review actions
+
+- Added repository member and label queries and fourteen actions for draft editing and deletion, public discussions, MR creation and updates, reviewers, labels, review decisions, closing, reopening and merging.
+- Confirm each new action in the IDE. Check the outcome with `mr_write_status`. The plugin rechecks the account and target, preserves the source branch and keeps existing drafts private.
+- Added `revision` to `mr_get` and revision-specific keys to draft and discussion queries. See the [agent workflow](docs/user-guide.md#request-changes-from-an-ai-agent).
+
 ### MCP tool names
 
-**Breaking change.** All 13 MCP tools now start with `repo_` or `mr_`.
+**Breaking change.** The original 13 MCP tools now start with `repo_` or `mr_`.
 The prefix `wjqburning_codeup__` stays the same. Old names are no longer
 accepted. Refresh tool discovery and update saved prompts, scripts and
 allowlists. For example, replace `wjqburning_codeup__get_mr` with

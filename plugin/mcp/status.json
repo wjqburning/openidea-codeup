@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    }
+  },
+  "required": [
+    "requestId"
+  ]
+}

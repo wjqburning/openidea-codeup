@@ -118,8 +118,9 @@ command with `--mcp-stdio --project /path/to/project`. The bridge handles
 authentication. Never put a Codeup token in tool arguments or prompts.
 The server also exposes the IDE's own tools. Turn it off when finished.
 
-The connected plugin provides eleven read-only queries, one navigation tool
-and one private draft tool. Prefix each name with `wjqburning_codeup__`,
+The connected plugin provides 30 tools. Fourteen are queries. You can navigate
+to an MR or save a private draft directly. The other fourteen tools request
+confirmation in the IDE. Prefix each name with `wjqburning_codeup__`,
 for example `wjqburning_codeup__mr_file_diff`.
 
 **Upgrading from 0.5.0 or a development build?** Refresh the client's tool
@@ -154,16 +155,53 @@ and choose `side` (`left` or `right`, default `right`). Line numbers start at 1.
 
 Drafts require an open MR, write access and the **latest** pair from `mr_get`.
 For an inline draft include `path`, `side` and `line` together. Check
-`mr_draft_list` before retrying an interrupted write. To publish or remove
-a draft, review it in the IDE. The connected client can read your drafts.
+`mr_draft_list` before retrying an interrupted write. Publish selected drafts from the IDE review form.
+MCP review decisions never publish drafts. The connected client can read your drafts.
 
 When there is more than one checkout, first run `repo_list`. Include
 the chosen `checkout` ID in every subsequent call. Queries leave the inbox
-selection unchanged. Only `mr_open` brings the inbox forward, selects that
-checkout and opens or focuses the MR tab. It does not change the Git branch
+selection unchanged. `mr_open` selects that
+checkout and opens or focuses the MR tab. Confirmation requests reveal the inbox
+without changing its checkout. It does not change the Git branch
 or write to Codeup. MR numbers are local to that repository. For paginated
 results, pass `nextPage` as `page` until it is null. Diff pages contain up to 200 lines. Other local result pages contain up to 20 entries.
 The offline preview provides no MCP tools.
+
+### Request changes from an AI agent
+
+Use the same checkout throughout. Query `repo_member_list` for active users
+and your `viewerId`, or `repo_label_list` for repository labels. Both accept
+`page`. Use the latest `revision` from `mr_get` for each MR change. For
+discussion actions use the root `key` from `mr_comment_list`. Draft actions
+use the private `key` from `mr_draft_list`. These keys change on edits.
+
+| Tool | Required inputs in addition to `checkout` when applicable |
+| --- | --- |
+| `mr_draft_update`, `mr_draft_delete` | `number`, `key`. Supply `content` for edits. Only your own drafts on an open MR. |
+| `mr_comment_create` | Same inputs as `mr_draft_create`. Publishes a **new public** general or inline comment on an open MR. |
+| `mr_comment_reply` | `number`, `key`, `content`. Publishes a reply using the thread's original coordinates. |
+| `mr_thread_resolve`, `mr_thread_reopen` | `number`, `key` of the current root discussion. |
+| `mr_create` | `sourceBranch`, `targetBranch`, `title`, optional `description`. Both branches must exist in this repository. |
+| `mr_update` | `number`, `revision` and at least one of `title` or `description`. Empty description clears it. |
+| `mr_reviewer_set` | `number`, `revision`, complete `reviewerIds` array. Include reviewers to retain. An empty list clears all. |
+| `mr_label_attach` | `number`, `revision`, `labelIds` and their `page` (default 1). Attach only. Remove labels on the Codeup website. |
+| `mr_review` | `number`, `revision`, `opinion` (`PASS` or `NOT_PASS`) and optional `comment`. |
+| `mr_close`, `mr_reopen` | `number`, `revision`. |
+| `mr_merge` | `number`, `revision`, `strategy` (`ff-only`, `no-fast-forward`, `squash` or `rebase`) and optional `message`. Preserves the source branch. |
+
+These tools return `pending_confirmation` and a `requestId`. Review the
+repository, target and proposed changes in the native Codeup MCP dialog.
+The host may also prompt for destructive tools. A client cannot approve by
+passing a flag. Only one request per project and checkout can wait at a time.
+Confirm within two minutes. Oversized prompts are refused rather than clipped.
+
+Call `mr_write_status` with the same `requestId`. Only `applied` confirms
+success. A cancelled request sends no change. On error, interruption or
+a missing receipt, check the MR before submitting anything else. Receipts
+stay in plugin memory for up to ten minutes and can expire earlier on
+eviction or reload. Never automatically retry a write. Codeup applies its own
+permissions and merge rules. Version checks are performed before submission
+and cannot lock the server against concurrent updates.
 
 ## IDE shortcuts
 

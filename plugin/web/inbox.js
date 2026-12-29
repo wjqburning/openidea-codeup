@@ -76,6 +76,13 @@ listenForReplies(message => {
   }
   if (message.event === "revisit" && message.window.every((n, i) => n === inboxWindow[i])) inboxReturn.revisit();
   if (message.event === "contextChanged") scheduleRefresh(600, true);
+  if (message.event === "command" && message.action === "confirmMcp") {
+    // Rust retains the intent and asks for confirmation in a native dialog.
+    void send("confirmMcp", message.key, 120_000).then(result => {
+      if (result.status === "applied") scheduleRefresh(0, true);
+    }).catch(error => { $("error").textContent = error.message; });
+    return;
+  }
   if (message.event === "command") {
     commands.push(message);
     drainCommands();

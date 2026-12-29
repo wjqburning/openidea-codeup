@@ -12,8 +12,18 @@ use openidea_plugin::{Error, Invocation, McpProvider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod confirmation;
 mod diff;
 mod review;
+mod write;
+pub(crate) use confirmation::confirm;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Tool {
+    Query(Query),
+    Write(write::Write),
+}
 use openidea_plugin::ReviewSide;
 
 #[cfg(test)]
@@ -27,6 +37,15 @@ mod tests;
 )]
 enum Query {
     RepoList {},
+    RepoMemberList {
+        page: Option<usize>,
+    },
+    RepoLabelList {
+        page: Option<usize>,
+    },
+    MrWriteStatus {
+        request_id: String,
+    },
     MrList {
         state: Option<String>,
         scope: Option<String>,
@@ -63,7 +82,7 @@ enum Query {
         number: u64,
         page: Option<usize>,
     },
-    MrDraftCreate(review::Draft),
+    MrDraftCreate(review::Message),
     MrFileList {
         from_patch_set_id: Option<String>,
         to_patch_set_id: Option<String>,
@@ -95,12 +114,12 @@ impl McpProvider for Codeup {
         let mut input: serde_json::Map<String, Value> =
             serde_json::from_str(arguments).map_err(|_| invalid())?;
         let checkout = input.remove("checkout");
-        let query: Query = serde_json::from_value(json!({(tool):input})).map_err(|_| invalid())?;
+        let tool: Tool = serde_json::from_value(json!({(tool):input})).map_err(|_| invalid())?;
         if ctx.project().is_none() {
             return Err(Error::Failed("Open a local project first".into()));
         }
         let mut workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
-        if matches!(query, Query::RepoList {}) {
+        if matches!(tool, Tool::Query(Query::RepoList {})) {
             if checkout.is_some() {
                 return Err(invalid());
             }
@@ -131,6 +150,20 @@ impl McpProvider for Codeup {
             .project(ctx)
             .map_err(Error::Failed)?
             .ok_or_else(|| Error::Failed("No Codeup remote found in this project".into()))?;
+        let query = match tool {
+            Tool::Write(write) => {
+                return confirmation::request(ctx, project, write)
+                    .map(|v| v.to_string())
+                    .map_err(Error::Failed);
+            }
+            Tool::Query(Query::MrWriteStatus { request_id }) => {
+                let api = immediate(connect(project)).map_err(Error::Failed)?;
+                return confirmation::status(ctx, &api, &request_id)
+                    .map(|v| v.to_string())
+                    .map_err(Error::Failed);
+            }
+            Tool::Query(q) => q,
+        };
         if let Query::MrOpen {
             number,
             view,
@@ -200,7 +233,32 @@ impl Query {
     async fn run(self, project: Project) -> ResultOf<Value> {
         let io = &Read::Inline;
         let (number, page) = match &self {
-            Self::RepoList {} | Self::MrOpen { .. } => unreachable!(),
+            Self::RepoList {} | Self::MrOpen { .. } | Self::MrWriteStatus { .. } => unreachable!(),
+            Self::RepoMemberList { page } | Self::RepoLabelList { page } => {
+                let page = page.unwrap_or(1);
+                if !(1..=1000).contains(&page) {
+                    return Err("Invalid page".into());
+                }
+                let api = connect(project).await?;
+                let mut data = json!({"repositoryId":api.repo});
+                if matches!(self, Self::RepoMemberList { .. }) {
+                    let rows = api.read_repository_members(io).await?;
+                    data["viewerId"] = json!(api.uid);
+                    paginate(
+                        &mut data,
+                        page,
+                        &rows,
+                        |m| json!({"id":m.user_id,"name":m.name}),
+                    );
+                } else {
+                    let rows = api.read_repository_labels(io, page, "").await?;
+                    data["page"] = json!(page);
+                    data["nextPage"] =
+                        json!((rows.len() >= PAGE && page < 1000).then_some(page + 1));
+                    data["items"] = json!(rows)
+                }
+                return Ok(data);
+            }
             Self::MrList { page, .. } => (None, *page),
             Self::MrGet { number } => (Some(*number), None),
             Self::MrListForCurrentBranch {} => {
@@ -334,7 +392,10 @@ impl Query {
                     .await
                     .and_then(|p| Pair::latest(&p))
                 {
-                    Ok(pair) => review::describe(&mut data, &pair),
+                    Ok(pair) => {
+                        data["revision"] = json!(write::revision(&api, &mr, &pair));
+                        review::describe(&mut data, &pair)
+                    }
                     Err(e) => data["metadataErrors"]["version"] = json!(e),
                 }
             }
@@ -360,7 +421,11 @@ impl Query {
                 review::discussion(&mut data, &api, &mr, &drafts, page, None, false);
                 data["private"] = json!(true);
             }
-            Self::MrDraftCreate(draft) => draft.save(&mut data, &api, &mr, io).await?,
+            Self::MrDraftCreate(draft) => {
+                draft
+                    .post(&mut data, &api, &mr, io, crate::api::Publication::Draft)
+                    .await?
+            }
             Self::MrFileDiff(q) => q.render(&mut data, &api, &mr, io, page).await?,
             Self::MrVersionList { .. } => {
                 let patches = api.read_patches(io, &mr).await?;

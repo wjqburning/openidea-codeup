@@ -62,7 +62,7 @@ fn finish_reads(host: &MockHost) {
     panic!("reads did not finish");
 }
 
-fn inbox_command(host: &MockHost, message: Value) -> Value {
+pub(crate) fn inbox_command(host: &MockHost, message: Value) -> Value {
     let before = host.view_messages().len();
     let id = message["id"].clone();
     begin_inbox(host, message);
