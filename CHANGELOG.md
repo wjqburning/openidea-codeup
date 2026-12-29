@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 Beta
+
+Requires OpenIDEA 0.1.63 or later with compatible plugin API 1.26. The publisher key, plugin permissions and Yunxiao OpenAPI host are unchanged.
+
+**MCP migration required.** The six tools shipped in 0.5.0 have all been renamed without aliases. Refresh tool discovery and update saved prompts, scripts and allowlists using the [migration table](#mcp-tool-names). The plugin now exposes 17 queries, two direct actions and 20 actions that require approval in the IDE.
+
+**Known limitation.** Codeup may return HTTP 500 when removing the last subscriber. Check the current list with `mr_get` before making another change. Use the Codeup website if the subscriber remains.
 
 ### Incremental review and MR management
 
@@ -21,7 +27,7 @@
 
 ### MCP tool names
 
-**Breaking change.** The original 13 MCP tools now start with `repo_` or `mr_`.
+The table covers six published tools and seven tools previously available only in development builds. Names now start with `repo_` or `mr_`.
 The prefix `wjqburning_codeup__` stays the same. Old names are no longer
 accepted. Refresh tool discovery and update saved prompts, scripts and
 allowlists. For example, replace `wjqburning_codeup__get_mr` with

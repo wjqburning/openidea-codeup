@@ -6,6 +6,10 @@
 
 Headless Chrome with simulated Codeup responses.
 
+The MCP example uses OpenIDEA 0.1.63's confirmation dialog and sample MR data.
+
+![Confirming an agent's proposed MR title change before sending it to Codeup](mcp-confirmation.png)
+
 ![Two-line requests with branches and review indicators](codeup-request-rows.png)
 
 ![Choosing individual draft comments for a review](codeup-draft-review.png)

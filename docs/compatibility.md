@@ -1,8 +1,31 @@
 # Host compatibility and release status
 
-**0.5.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
+**0.6.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
 Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
+
+## Codeup 0.6.0 Beta
+
+The official OpenIDEA 0.1.63 macOS build installed the signed package from a
+local catalog in two isolated profiles. Both installed WebAssembly files
+matched the release build. Live checks used a sandbox repository.
+
+- **Upgrade from 0.5.0.** The existing sign-in initially returned HTTP 401.
+  Restoring the OAuth client ID and renewal time to the isolated profile let
+  the plugin renew the session without a browser login. The in-place update
+  preserved the five required permissions, the single optional permission
+  `events`, the All filter with 15 requests and the open request's details.
+- **Clean install.** With all six optional permissions off, the native MCP
+  stdio client discovered 39 Codeup tools, listed 15 requests and read a
+  closed request. Opening a changed file displayed the native Diff. Cancelling
+  a title change in the IDE returned `cancelled` from `mr_write_status`.
+  A separate read confirmed that the title was unchanged.
+
+These release checks made no changes to the remote repository. They did not
+exercise live writes, restricted accounts or Projex mutations. Codeup can
+return HTTP 500 when removing the last subscriber. Verify the subscriber
+list before retrying. See the [MCP migration table](../CHANGELOG.md#mcp-tool-names)
+for the six renamed tools from 0.5.0.
 
 ## Codeup 0.5.0 Beta
 

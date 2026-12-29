@@ -16,8 +16,8 @@ The [plugin manifest](../plugin/plugin.toml) requests the capabilities below.
 token. Review the Yunxiao grant before accepting it. For a read-only trial,
 use a personal token limited to the reads you need. The plugin sends review
 comments, descriptions and other edits when you submit them. **Save draft**
-also sends the comment to Codeup, where it stays unpublished until you
-select it for a review. Unlinking a work item removes its association with
+also sends the comment to Codeup, where it stays private until you publish
+it separately or include it in a review. Unlinking a work item removes its association with
 the current MR in Projex. Saving a shared
 label updates the repository even if you later cancel MR creation.
 
@@ -26,6 +26,24 @@ branch affects everyone using the repository. The plugin asks for confirmation
 and uses the same Codeup API grant for this operation. The optional local Git
 permission is not required. Opening an HTTPS check link after confirmation
 uses the system browser without forwarding plugin credentials.
+
+## MCP clients
+
+Enabling the IDE's MCP server makes review data available to connected
+clients, including source changes, discussions and your private drafts.
+Use a trusted client, keep authentication enabled and listen on loopback.
+The plugin uses the same Yunxiao account and repository access as the IDE.
+
+Of the 39 tools, 17 query data. Two can act directly. `mr_open` navigates
+in the IDE and `mr_draft_create` saves a private comment on Codeup.
+The other 20 require confirmation in the IDE. Check the repository, MR,
+branches and proposed changes before approving. Cancel to send no change.
+Publishing selected drafts can make them visible without a review vote.
+Unselected drafts remain private. A merge keeps the source branch.
+
+After approving a request, check `mr_write_status` and verify the result
+before retrying a failed or interrupted operation. See the
+[agent workflow](user-guide.md#request-changes-from-an-ai-agent).
 
 ## Optional capabilities
 
