@@ -1,9 +1,9 @@
-//! Read-only MCP queries scoped to the invoking project's Codeup checkouts.
+//! MCP tools scoped to the invoking project's Codeup checkouts.
 //! Never accept a project path, remote URL, organization or arbitrary API path.
 use crate::{
     Codeup, ResultOf,
-    api::{Api, PAGE, Project},
-    model::{Comment, Filter, ListQuery, ListState, Mr, Pair},
+    api::{Api, MrView, PAGE, Project, RequestLink},
+    model::{Choice, Comment, Filter, ListQuery, ListState, Mr, Pair},
     reads::{Read, immediate},
     report,
     workspace::Workspace,
@@ -12,37 +12,79 @@ use openidea_plugin::{Error, Invocation, McpProvider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod diff;
+mod review;
+use openidea_plugin::ReviewSide;
+
 #[cfg(test)]
 mod tests;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum Query {
-    ListRepositories {},
-    ListMrs {
+    RepoList {},
+    MrList {
         state: Option<String>,
         scope: Option<String>,
         search: Option<String>,
+        source_branch: Option<String>,
+        target_branch: Option<String>,
+        #[serde(default)]
+        reviewer_ids: Vec<String>,
+        #[serde(default)]
+        label_ids: Vec<String>,
         page: Option<usize>,
     },
-    GetMr {
+    MrOpen {
+        number: u64,
+        view: Option<String>,
+        path: Option<String>,
+        line: Option<u32>,
+        side: Option<ReviewSide>,
+    },
+    MrGet {
         number: u64,
     },
-    ListMrFiles {
+    MrListForCurrentBranch {},
+    MrFileDiff(diff::DiffQuery),
+    MrVersionList {
         number: u64,
         page: Option<usize>,
     },
-    ListMrComments {
+    MrCommitList {
         number: u64,
         page: Option<usize>,
-        #[serde(rename = "unresolvedOnly")]
+    },
+    MrDraftList {
+        number: u64,
+        page: Option<usize>,
+    },
+    MrDraftCreate(review::Draft),
+    MrFileList {
+        from_patch_set_id: Option<String>,
+        to_patch_set_id: Option<String>,
+        number: u64,
+        page: Option<usize>,
+    },
+    MrCommentList {
+        number: u64,
+        page: Option<usize>,
+        path: Option<String>,
+        #[serde(default)]
+        group_by_thread: bool,
         unresolved_only: Option<bool>,
     },
-    GetMrChecks {
+    MrChecksGet {
         number: u64,
         page: Option<usize>,
     },
 }
+
+const MR_NUMBERS: std::ops::RangeInclusive<u64> = 1..=9_007_199_254_740_991;
 
 fn invalid() -> Error {
     Error::Invalid("Invalid Codeup tool or arguments".into())
@@ -58,7 +100,7 @@ impl McpProvider for Codeup {
             return Err(Error::Failed("Open a local project first".into()));
         }
         let mut workspace = Workspace::discover(ctx).map_err(Error::Failed)?;
-        if matches!(query, Query::ListRepositories {}) {
+        if matches!(query, Query::RepoList {}) {
             if checkout.is_some() {
                 return Err(invalid());
             }
@@ -82,13 +124,66 @@ impl McpProvider for Codeup {
                 .map_err(Error::Invalid)?;
         } else if workspace.entries.len() > 1 {
             return Err(Error::Invalid(
-                "Choose a checkout returned by list_repositories".into(),
+                "Choose a checkout returned by repo_list".into(),
             ));
         }
         let project = workspace
             .project(ctx)
             .map_err(Error::Failed)?
             .ok_or_else(|| Error::Failed("No Codeup remote found in this project".into()))?;
+        if let Query::MrOpen {
+            number,
+            view,
+            path,
+            line,
+            side,
+        } = query
+        {
+            use crate::view::inbox::{Destination, FileTarget};
+            let view = view
+                .as_deref()
+                .unwrap_or(if path.is_some() { "files" } else { "overview" });
+            if !MR_NUMBERS.contains(&number)
+                || !matches!(
+                    view,
+                    "overview" | "files" | "checks" | "commits" | "unresolved"
+                )
+                || path
+                    .as_deref()
+                    .is_some_and(|p| view != "files" || !valid_path(p))
+                || line == Some(0)
+                || (line.is_some() && path.is_none())
+                || (side.is_some() && line.is_none())
+            {
+                return Err(invalid());
+            }
+            let Project::Connected { repo, .. } = project;
+            crate::api::catalog::repository_url(&repo).map_err(Error::Failed)?;
+            let link = RequestLink {
+                repo: &repo,
+                number,
+                view: if view == "files" {
+                    MrView::Files
+                } else {
+                    MrView::Overview
+                },
+            };
+            // The inbox rechecks the repository and fetches the MR asynchronously.
+            let (action, key) = if path.is_none() && matches!(view, "overview" | "files") {
+                ("search", json!(link.url()))
+            } else {
+                let destination = Destination {
+                    page: view.into(),
+                    target: path.map(|path| FileTarget { path, line, side }),
+                };
+                (
+                    "openReview",
+                    json!({"url":link.url(),"destination":destination}),
+                )
+            };
+            crate::view::inbox::send_to(action, key, workspace.selected.as_deref())?;
+            return Ok(json!({"status":"requested", "number":number, "view":view}).to_string());
+        }
         // MCP has a single synchronous result. Use the same budgeted inline reads as review commands.
         let result = immediate(query.run(project)).map_err(Error::Failed)?;
         let text = result.to_string();
@@ -105,23 +200,39 @@ impl Query {
     async fn run(self, project: Project) -> ResultOf<Value> {
         let io = &Read::Inline;
         let (number, page) = match &self {
-            Self::ListRepositories {} => unreachable!(),
-            Self::ListMrs { page, .. } => (None, *page),
-            Self::GetMr { number } => (Some(*number), None),
-            Self::ListMrFiles { number, page }
-            | Self::ListMrComments { number, page, .. }
-            | Self::GetMrChecks { number, page } => (Some(*number), *page),
+            Self::RepoList {} | Self::MrOpen { .. } => unreachable!(),
+            Self::MrList { page, .. } => (None, *page),
+            Self::MrGet { number } => (Some(*number), None),
+            Self::MrListForCurrentBranch {} => {
+                return review::branch(&connect(project).await?, io).await;
+            }
+            Self::MrFileDiff(q) => {
+                q.validate()?;
+                (Some(q.number), q.page)
+            }
+            Self::MrDraftCreate(d) => {
+                d.validate()?;
+                (Some(d.number), None)
+            }
+            Self::MrVersionList { number, page }
+            | Self::MrCommitList { number, page }
+            | Self::MrDraftList { number, page }
+            | Self::MrFileList { number, page, .. }
+            | Self::MrCommentList { number, page, .. }
+            | Self::MrChecksGet { number, page } => (Some(*number), *page),
         };
         let page = page.unwrap_or(1);
-        if !(1..=10000).contains(&page)
-            || number.is_some_and(|n| !(1..=9_007_199_254_740_991).contains(&n))
-        {
+        if !(1..=10000).contains(&page) || number.is_some_and(|n| !MR_NUMBERS.contains(&n)) {
             return Err("Invalid page or MR number".into());
         }
-        if let Self::ListMrs {
+        if let Self::MrList {
             state,
             scope,
             search,
+            source_branch,
+            target_branch,
+            reviewer_ids,
+            label_ids,
             ..
         } = self
         {
@@ -142,7 +253,19 @@ impl Query {
             if search.chars().count() > 200 {
                 return Err("Search exceeds 200 characters".into());
             }
+            if [source_branch.as_deref(), target_branch.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|b| b.trim().is_empty() || b.len() > 1024 || b.contains(['\n', '\r', '\0']))
+                || (scope == Filter::Pending && !reviewer_ids.is_empty())
+            {
+                return Err("Invalid branch or reviewer filter".into());
+            }
             let query = ListQuery {
+                source: source_branch,
+                target: target_branch,
+                reviewers: choices(reviewer_ids)?,
+                labels: choices(label_ids)?,
                 scope,
                 state,
                 search: search.trim().into(),
@@ -159,67 +282,134 @@ impl Query {
             }
             let items: Vec<_> = list.rows.iter().map(summary).collect();
             return Ok(
-                json!({"repositoryId":api.repo,"items":items,"page":page,"nextPage":list.more.then_some(page+1)}),
+                json!({"repositoryId":api.repo,"items":items,"complete":!list.more,"page":page,"nextPage":list.more.then_some(page+1)}),
             );
         }
+        if let Self::MrFileList {
+            from_patch_set_id,
+            to_patch_set_id,
+            ..
+        } = &self
+        {
+            review::validate_ids(from_patch_set_id.as_deref(), to_patch_set_id.as_deref())?;
+        }
+        if let Self::MrCommentList { path: Some(p), .. } = &self
+            && !valid_path(p)
+        {
+            return Err("Invalid file path".into());
+        }
         let number = number.ok_or("Missing MR number")?;
+        let Project::Connected { repo, .. } = &project;
+        crate::api::catalog::repository_url(repo)?;
+        let url = RequestLink {
+            repo,
+            number,
+            view: MrView::Overview,
+        }
+        .url();
         let api = connect(project).await?;
         let mr = api.read_mr_number(io, number).await?;
         let mut data = json!({"repositoryId":api.repo,"number":number});
         match self {
-            Self::GetMr { .. } => {
+            Self::MrGet { .. } => {
                 data["mr"] = summary(&mr);
                 data["description"] = json!(mr.description);
                 data["reviewers"] = json!(mr.reviewers.as_ref().map(|rows|rows.iter().map(|p|{
-                    json!({"name":p.name,"opinion":p.review_opinion_status,"reviewed":p.has_reviewed})
+                    json!({"id":p.user_id,"name":p.name,"opinion":p.review_opinion_status,"reviewed":p.has_reviewed})
                 }).collect::<Vec<_>>()));
                 data["requirementsPassed"] = json!(mr.all_requirements_pass);
                 data["conflictStatus"] = json!(mr.conflict_check_status);
+                data["url"] = json!(url);
+                data["subscribers"] = json!(mr.subscribers.as_ref().map(|rows| {
+                    rows.iter()
+                        .map(|p| json!({"name":p.name,"id":p.user_id}))
+                        .collect::<Vec<_>>()
+                }));
+                match api.read_attached_labels(io, &mr).await {
+                    Ok(labels) => data["labels"] = json!(labels),
+                    Err(e) => data["metadataErrors"]["labels"] = json!(e),
+                }
+                match api
+                    .read_patches(io, &mr)
+                    .await
+                    .and_then(|p| Pair::latest(&p))
+                {
+                    Ok(pair) => review::describe(&mut data, &pair),
+                    Err(e) => data["metadataErrors"]["version"] = json!(e),
+                }
             }
-            Self::ListMrComments {
-                unresolved_only, ..
+            Self::MrCommentList {
+                unresolved_only,
+                path,
+                group_by_thread,
+                ..
             } => {
                 let comments = api.comments(&mr, unresolved_only.unwrap_or(false))?;
-                let rows = comment_rows(&comments);
-                paginate(&mut data, page, &rows, |(c, parent)| {
+                review::discussion(
+                    &mut data,
+                    &api,
+                    &mr,
+                    &comments,
+                    page,
+                    path.as_deref(),
+                    group_by_thread,
+                );
+            }
+            Self::MrDraftList { .. } => {
+                let drafts = api.read_drafts(io, &mr).await?;
+                review::discussion(&mut data, &api, &mr, &drafts, page, None, false);
+                data["private"] = json!(true);
+            }
+            Self::MrDraftCreate(draft) => draft.save(&mut data, &api, &mr, io).await?,
+            Self::MrFileDiff(q) => q.render(&mut data, &api, &mr, io, page).await?,
+            Self::MrVersionList { .. } => {
+                let patches = api.read_patches(io, &mr).await?;
+                review::describe(&mut data, &Pair::latest(&patches)?);
+                paginate(&mut data, page, &patches, review::version);
+            }
+            Self::MrCommitList { .. } => {
+                let pair = Pair::latest(&api.read_patches(io, &mr).await?)?;
+                review::describe(&mut data, &pair);
+                let rows = api.read_commits(io, &mr, &pair).await?;
+                paginate(
+                    &mut data,
+                    page,
+                    &rows,
+                    |c| json!({"id":c.id,"title":c.title,"message":c.message,"author":c.author_name,"committedAt":c.committed_date,"parentIds":c.parent_ids}),
+                );
+            }
+            Self::MrFileList {
+                from_patch_set_id,
+                to_patch_set_id,
+                ..
+            } => {
+                let pair = review::comparison(
+                    &api.read_patches(io, &mr).await?,
+                    from_patch_set_id.as_deref(),
+                    to_patch_set_id.as_deref(),
+                )?;
+                review::describe(&mut data, &pair);
+                let files = api.read_tree(io, &mr, &pair).await?;
+                paginate(&mut data, page, &files, review::file);
+            }
+            Self::MrChecksGet { .. } => {
+                let pair = Pair::latest(&api.read_patches(io, &mr).await?)?;
+                review::describe(&mut data, &pair);
+                let ci = api.read_checks(io, &mr, &pair).await?;
+                data["status"] = if ci.has_no_runs() {
+                    Value::Null
+                } else {
+                    json!(ci.status)
+                };
+                data["latest"] = json!(ci.latest);
+                let report = report::check_report(&mr, &pair, || Ok(ci));
+                let tasks = report["tasks"].as_array().ok_or("Missing check results")?;
+                // Build links may carry signed query parameters. Return only selected fields.
+                paginate(&mut data, page, tasks, |t| {
                     json!({
-                        "id":c.comment_biz_id,"parentId":parent,"author":c.author.name,
-                        "content":c.content,"createdAt":c.comment_time,"resolved":c.resolved,
-                        "path":c.path,"line":c.line_number,"outdated":c.out_dated,
-                        "version":c.patch.as_ref().map(|p|p.version_no)
+                        "name":t["name"],"state":t["state"],"group":t["tag"],"invalid":t["invalid"]
                     })
                 });
-            }
-            Self::ListMrFiles { .. } | Self::GetMrChecks { .. } => {
-                let pair = Pair::latest(&api.read_patches(io, &mr).await?)?;
-                data["version"] = json!(pair.right.version_no);
-                data["commit"] = json!(pair.right.commit_id);
-                if matches!(self, Self::ListMrFiles { .. }) {
-                    data["targetCommit"] = json!(pair.left.commit_id);
-                    let files = api.read_tree(io, &mr, &pair).await?;
-                    paginate(&mut data, page, &files, |f| {
-                        json!({
-                            "path":f.name(),"oldPath":f.old_path,"status":f.status(),
-                            "binary":f.is_binary,"added":f.add_lines,"deleted":f.del_lines
-                        })
-                    });
-                } else {
-                    let ci = api.read_checks(io, &mr, &pair).await?;
-                    data["status"] = if ci.has_no_runs() {
-                        Value::Null
-                    } else {
-                        json!(ci.status)
-                    };
-                    data["latest"] = json!(ci.latest);
-                    let report = report::check_report(&mr, &pair, || Ok(ci));
-                    let tasks = report["tasks"].as_array().ok_or("Missing check results")?;
-                    // Build links may carry signed query parameters. Return only selected fields.
-                    paginate(&mut data, page, tasks, |t| {
-                        json!({
-                            "name":t["name"],"state":t["state"],"group":t["tag"],"invalid":t["invalid"]
-                        })
-                    });
-                }
             }
             _ => unreachable!(),
         }
@@ -267,4 +457,23 @@ fn comment_rows(items: &[Comment]) -> Vec<(&Comment, Option<&str>)> {
         }
     }
     rows
+}
+
+fn valid_path(p: &str) -> bool {
+    p.len() <= 1024
+        && !p.contains(['\r', '\n', '\0'])
+        && !p.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+fn choices(ids: Vec<String>) -> ResultOf<Vec<Choice>> {
+    if ids.len() > 20 || ids.iter().any(|id| !crate::api::valid_id(id)) {
+        return Err("Invalid reviewer or label IDs".into());
+    }
+    Ok(ids
+        .into_iter()
+        .map(|id| Choice {
+            name: id.clone(),
+            id,
+        })
+        .collect())
 }

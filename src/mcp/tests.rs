@@ -25,10 +25,10 @@ fn call(host: &MockHost, name: &str, args: Value) -> Result<Value, Error> {
 fn reads_use_the_project_account_and_never_mutate_reviews() {
     let h = host();
     assert_eq!(
-        call(&h, "list_repositories", json!({})).unwrap(),
+        call(&h, "repo_list", json!({})).unwrap(),
         json!({"repositories":[{"repository":"sample/cart"}]})
     );
-    let list = call(&h, "list_mrs", json!({"state":"all"})).unwrap();
+    let list = call(&h, "mr_list", json!({"state":"all"})).unwrap();
     assert!(
         list["items"]
             .as_array()
@@ -37,15 +37,15 @@ fn reads_use_the_project_account_and_never_mutate_reviews() {
             .any(|m| m["number"] == 41)
     );
     let args = json!({"number":41});
-    let detail = call(&h, "get_mr", args.clone()).unwrap();
+    let detail = call(&h, "mr_get", args.clone()).unwrap();
     assert_eq!(detail["mr"]["number"], 41);
     assert_eq!(detail["repositoryId"], 7);
-    let files = call(&h, "list_mr_files", args.clone()).unwrap();
+    let files = call(&h, "mr_file_list", args.clone()).unwrap();
     assert_eq!(files["commit"], "source3");
     assert!(files["items"][0]["path"].is_string());
-    let comments = call(&h, "list_mr_comments", args.clone()).unwrap();
+    let comments = call(&h, "mr_comment_list", args.clone()).unwrap();
     assert_eq!(comments["total"], 2);
-    let checks = call(&h, "get_mr_checks", args).unwrap();
+    let checks = call(&h, "mr_checks_get", args).unwrap();
     assert_eq!(checks["commit"], files["commit"]);
     assert_eq!(checks["status"], "FAIL");
     assert!(checks["items"][0]["name"].is_string());
@@ -53,6 +53,32 @@ fn reads_use_the_project_account_and_never_mutate_reviews() {
     for r in h.requests() {
         assert!(r.method == "GET" || (r.method == "POST" && r.url.ends_with("/comments/list")));
     }
+}
+
+#[test]
+fn mr_open_dispatches_without_fetching_or_accepting_an_external_target() {
+    let h = host();
+    let before = h.requests().len();
+    for (args, view, suffix) in [
+        (json!({"number":41}), "overview", ""),
+        (json!({"number":41,"view":"files"}), "files", "/diffs"),
+    ] {
+        assert_eq!(
+            call(&h, "mr_open", args).unwrap(),
+            json!({"status":"requested","number":41,"view":view})
+        );
+        let msg: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(
+            msg,
+            json!({"event":"command","action":"search","key":format!("https://codeup.aliyun.com/sample/cart/change/41{suffix}")})
+        );
+    }
+    assert_eq!(h.revealed_views(), ["codeup"; 2]);
+    assert!(h.opened_urls().is_empty());
+    h.set_vcs_remotes(&[]);
+    assert!(call(&h, "mr_open", json!({"number":41})).is_err());
+    assert_eq!(h.view_messages().len(), 2);
+    assert_eq!(h.requests().len(), before);
 }
 
 #[test]
@@ -64,17 +90,17 @@ fn repository_listing_does_not_echo_raw_urls() {
         "https://user:test-only@codeup.aliyun.com/org/repo",
     )]);
     assert_eq!(
-        call(&h, "list_repositories", json!({})).unwrap(),
+        call(&h, "repo_list", json!({})).unwrap(),
         json!({"repositories":[]})
     );
     h.set_vcs_remotes(&[(
         "origin",
         "https://codeup.aliyun.com/org/user:test-only@repo",
     )]);
-    let error = call(&h, "list_repositories", json!({})).unwrap_err();
+    let error = call(&h, "repo_list", json!({})).unwrap_err();
     assert!(!error.to_string().contains("test-only"));
     h.set_vcs_remotes(&[("origin", "https://codeup.aliyun.com/org/repo")]);
-    let rows = call(&h, "list_repositories", json!({})).unwrap();
+    let rows = call(&h, "repo_list", json!({})).unwrap();
     assert_eq!(rows["repositories"][0]["repository"], "org/repo");
     assert!(h.requests().is_empty());
 }
@@ -96,11 +122,11 @@ fn arguments_cannot_redirect_the_connection_or_select_ambiguous_repositories() {
             .to_vec(),
     );
     let before = h.requests().len();
-    let repos = call(&h, "list_repositories", json!({})).unwrap();
+    let repos = call(&h, "repo_list", json!({})).unwrap();
     let rows = repos["repositories"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(call(&h, "get_mr", json!({"number":41})).is_err());
-    assert!(call(&h, "list_mrs", json!({"checkout":"other"})).is_err());
+    assert!(call(&h, "mr_get", json!({"number":41})).is_err());
+    assert!(call(&h, "mr_list", json!({"checkout":"other"})).is_err());
     assert_eq!(h.requests().len(), before);
     h.on_fetch(|req| {
         let body = if req.url.ends_with("/repositories/sample%2Forders") {
@@ -126,10 +152,56 @@ fn arguments_cannot_redirect_the_connection_or_select_ambiguous_repositories() {
         .iter()
         .find(|r| r["repository"] == "sample/orders")
         .unwrap()["checkout"];
-    let list = call(&h, "list_mrs", json!({"checkout":id})).unwrap();
+    assert!(call(&h, "mr_open", json!({"number":41})).is_err());
+    assert!(call(&h, "mr_open", json!({"number":41,"checkout":"other"})).is_err());
+    assert!(h.view_messages().is_empty());
+    call(
+        &h,
+        "mr_open",
+        json!({"number":41,"checkout":id,"view":"files"}),
+    )
+    .unwrap();
+    let msg: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(msg["checkout"], *id);
+    assert_eq!(
+        msg["key"],
+        "https://codeup.aliyun.com/sample/orders/change/41/diffs"
+    );
+    assert_eq!(h.requests().len(), before);
+    let list = call(&h, "mr_list", json!({"checkout":id})).unwrap();
     assert_eq!(list["repositoryId"], 8);
     assert_eq!(list["items"], json!([]));
-    assert!(call(&h, "get_mr", json!({"checkout":id,"number":41})).is_err());
+    assert!(call(&h, "mr_get", json!({"checkout":id,"number":41})).is_err());
+}
+
+#[test]
+fn retired_tool_names_are_rejected_before_dispatch() {
+    let mr = json!({"number":41});
+    let file = json!({"number":41,"path":"src/cart/price.ts"});
+    let draft = json!({"number":41,"fromPatchSetId":"t1","toPatchSetId":"s3","content":"draft"});
+    for (old, new, args) in [
+        ("list_repositories", "repo_list", &json!({})),
+        ("list_mrs", "mr_list", &json!({})),
+        (
+            "list_mrs_for_current_branch",
+            "mr_list_for_current_branch",
+            &json!({}),
+        ),
+        ("get_mr", "mr_get", &mr),
+        ("open_mr", "mr_open", &mr),
+        ("list_mr_versions", "mr_version_list", &mr),
+        ("list_mr_commits", "mr_commit_list", &mr),
+        ("list_mr_files", "mr_file_list", &mr),
+        ("get_mr_file_diff", "mr_file_diff", &file),
+        ("get_mr_checks", "mr_checks_get", &mr),
+        ("list_mr_comments", "mr_comment_list", &mr),
+        ("list_mr_draft_comments", "mr_draft_list", &mr),
+        ("create_mr_draft_comment", "mr_draft_create", &draft),
+    ] {
+        let parse = |tool: &str| serde_json::from_value::<Query>(json!({(tool):args}));
+        assert!(parse(new).is_ok(), "{new}");
+        assert!(parse(old).is_err(), "{old}");
+    }
 }
 
 #[test]
@@ -138,22 +210,29 @@ fn rejects_invalid_tools_and_arguments_before_network_access() {
     let before = h.requests().len();
     for (name, args) in [
         ("merge_mr", json!({"number":41})),
-        ("get_mr", json!({"number":0})),
+        ("mr_open", json!({})),
+        ("mr_open", json!({"number":0})),
+        ("mr_open", json!({"number":9007199254740992u64})),
+        ("mr_open", json!({"number":41,"view":"merge"})),
+        ("mr_open", json!({"number":41,"url":"https://example.org"})),
+        ("mr_get", json!({"number":0})),
         (
-            "get_mr",
+            "mr_get",
             json!({"number":41,"repository":"https://invalid.example"}),
         ),
-        ("list_repositories", json!({"checkout":"unknown"})),
-        ("list_mrs", json!({"scope":"pending","state":"closed"})),
-        ("list_mrs", json!({"state":"other"})),
-        ("list_mrs", json!({"search":"a".repeat(201)})),
-        ("list_mr_comments", json!({"number":41,"page":0})),
-        ("list_mr_files", json!({"number":41,"page":10001})),
+        ("repo_list", json!({"checkout":"unknown"})),
+        ("mr_list", json!({"scope":"pending","state":"closed"})),
+        ("mr_list", json!({"state":"other"})),
+        ("mr_list", json!({"search":"a".repeat(201)})),
+        ("mr_comment_list", json!({"number":41,"page":0})),
+        ("mr_file_list", json!({"number":41,"page":10001})),
     ] {
         assert!(call(&h, name, args).is_err(), "{name}");
     }
     h.set_project_root(None);
-    assert!(call(&h, "list_repositories", json!({})).is_err());
+    assert!(call(&h, "mr_open", json!({"number":41})).is_err());
+    assert!(h.revealed_views().is_empty());
+    assert!(call(&h, "repo_list", json!({})).is_err());
     assert_eq!(h.requests().len(), before);
 }
 
@@ -188,7 +267,7 @@ fn published_replies_keep_parent_ids_across_pages_and_hide_deleted_or_draft_text
     for page in 1..=2 {
         let result = call(
             &h,
-            "list_mr_comments",
+            "mr_comment_list",
             json!({"number":41,"unresolvedOnly":true,"page":page}),
         )
         .unwrap();
@@ -231,7 +310,7 @@ fn missing_ci_is_not_success_and_errors_do_not_become_empty_results() {
                 body: serde_json::to_vec(&body).unwrap(),
             })
         });
-        let checks = call(&h, "get_mr_checks", json!({"number":41}));
+        let checks = call(&h, "mr_checks_get", json!({"number":41}));
         if status == 200 {
             let checks = checks.unwrap();
             assert_eq!(checks["items"], json!([]));
@@ -249,6 +328,159 @@ fn agent_reads_preserve_cached_review_patches() {
     let mr = api.request_reference("!41").unwrap().unwrap();
     let patches = api.patches(&mr).unwrap();
     api.remember_review(&mr, Some(&patches));
-    call(&h, "get_mr", json!({"number":41})).unwrap();
+    call(&h, "mr_get", json!({"number":41})).unwrap();
     assert!(api.cached_review(&mr).unwrap().patches.is_some());
+}
+
+#[test]
+fn comparison_history_context_and_ranges_are_scoped_to_changed_files() {
+    let h = host();
+    let mr = call(&h, "mr_get", json!({"number":41})).unwrap();
+    assert_eq!(mr["url"], "https://codeup.aliyun.com/sample/cart/change/41");
+    assert_eq!(mr["reviewers"][0]["id"], "me");
+    let versions = call(&h, "mr_version_list", json!({"number":41})).unwrap();
+    assert_eq!(versions["total"], 4);
+    assert_eq!(versions["fromPatchSetId"], "t1");
+    assert_eq!(versions["toPatchSetId"], "s3");
+    let commits = call(&h, "mr_commit_list", json!({"number":41})).unwrap();
+    assert_eq!(commits["items"][0]["id"], mr["commit"]);
+    let mut args = json!({"number":41,"fromPatchSetId":"s2","toPatchSetId":"s3"});
+    let files = call(&h, "mr_file_list", args.clone()).unwrap();
+    assert_eq!(files["total"], 1);
+    args["path"] = files["items"][0]["path"].clone();
+    let diff = call(&h, "mr_file_diff", args.clone()).unwrap();
+    assert_eq!(diff["total"], 5);
+    assert_eq!(diff["items"][2]["leftLine"], 3);
+    assert_eq!(diff["items"][3]["rightLine"], 3);
+    assert_eq!(diff["items"][2]["kind"], "delete");
+    assert_eq!(diff["items"][3]["kind"], "add");
+    args["side"] = json!("left");
+    args["startLine"] = json!(3);
+    args["endLine"] = json!(3);
+    assert_eq!(call(&h, "mr_file_diff", args.clone()).unwrap()["total"], 1);
+    args["path"] = json!("other");
+    assert!(call(&h, "mr_file_diff", args).is_err());
+    let published = call(
+        &h,
+        "mr_comment_list",
+        json!({"number":41,"groupByThread":true,"path":"src/cart/price.ts"}),
+    )
+    .unwrap();
+    assert_eq!(published["total"], 1);
+    assert_eq!(published["items"][0]["location"]["side"], "right");
+    assert_eq!(published["items"][0]["replies"], json!([]));
+}
+
+#[test]
+fn branch_and_filter_queries_never_switch_tabs() {
+    let h = host();
+    h.set_vcs_repositories(vec![RepositoryInfo {
+        root: "/demo".into(),
+        branch: Some("fix/price-format".into()),
+        remotes: vec![(
+            "origin".into(),
+            "git@codeup.aliyun.com:sample/cart.git".into(),
+        )],
+        ..Default::default()
+    }]);
+    let res = call(&h, "mr_list_for_current_branch", json!({})).unwrap();
+    assert_eq!(res["number"], 42);
+    assert_eq!(res["complete"], true);
+    let filtered=call(&h,"mr_list",json!({"sourceBranch":"fix/price-format","targetBranch":"main","labelIds":["bug"],"reviewerIds":["me"]})).unwrap();
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["items"][0]["number"], 42);
+    assert!(
+        h.requests()
+            .iter()
+            .any(|r| r.url.contains("reviewerIds=me") && r.url.contains("labelIds=bug"))
+    );
+    assert!(h.view_messages().is_empty());
+}
+
+#[test]
+fn invalid_navigation_and_writes_fail_before_network() {
+    let h = host();
+    let before = h.requests().len();
+    for (tool, args) in [
+        ("mr_open", json!({"number":41,"line":1})),
+        ("mr_open", json!({"number":41,"view":"checks","path":"foo"})),
+        ("mr_list", json!({"labelIds":["a,b"]})),
+        ("mr_list", json!({"scope":"pending","reviewerIds":["me"]})),
+        ("mr_file_diff", json!({"number":41,"path":"../file"})),
+        (
+            "mr_file_diff",
+            json!({"number":41,"path":"foo","startLine":3,"endLine":2}),
+        ),
+        ("mr_file_list", json!({"number":41,"fromPatchSetId":"t1"})),
+        (
+            "mr_draft_create",
+            json!({"number":41,"content":"text","fromPatchSetId":"t1","toPatchSetId":"s3","draft":false}),
+        ),
+        (
+            "mr_draft_create",
+            json!({"number":41,"content":"text","fromPatchSetId":"t1","toPatchSetId":"s3","path":"foo"}),
+        ),
+        ("mr_draft_create", json!({"number":41,"content":"text"})),
+    ] {
+        assert!(call(&h, tool, args).is_err(), "{tool}");
+    }
+    for view in ["commits", "checks", "unresolved"] {
+        call(&h, "mr_open", json!({"number":41,"view":view})).unwrap();
+        let m: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+        assert_eq!(m["key"]["destination"]["page"], view);
+    }
+    call(&h, "mr_open", json!({"number":41,"path":"a","line":2})).unwrap();
+    let m: Value = serde_json::from_str(&h.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(m["key"]["destination"]["target"]["line"], 2);
+    assert_eq!(h.requests().len(), before);
+}
+
+#[test]
+fn drafts_are_private_owned_and_version_bound() {
+    let h = host();
+    h.on_fetch(|req|{
+ let path=req.url.strip_prefix("https://openapi-rdc.aliyuncs.com/oapi/v1").unwrap();
+ let body=req.body.as_deref().map(|b|std::str::from_utf8(b).unwrap());
+ let obj=if path.ends_with("/comments"){
+ let v:Value=serde_json::from_str(body.unwrap()).unwrap();
+ assert_eq!(v["draft"],true);
+ assert_eq!(req.method,"POST");
+ json!({"comment_biz_id":"own"})
+ }else if path.ends_with("/comments/list"){
+ let v:Value=serde_json::from_str(body.unwrap()).unwrap();
+ assert_eq!(v["state"],"DRAFT");
+ json!([{"state":"DRAFT","comment_biz_id":"own","content":"mine","author":{"name":"A","userId":"me"}},
+ {"state":"DRAFT","comment_biz_id":"other","content":"hidden","author":{"name":"A","userId":"not-me"}},
+ {"state":"OPENED","comment_biz_id":"published","content":"hidden","author":{"name":"A","userId":"me"}}])
+ }else{crate::sample::response(path,body).unwrap()};
+ Ok(HttpResponse{status:200,headers:vec![],body:serde_json::to_vec(&obj).unwrap()})
+ });
+    let save = |args| call(&h, "mr_draft_create", args);
+    let mut args =
+        json!({"number":41,"content":"my comment","fromPatchSetId":"t1","toPatchSetId":"s2"});
+    assert!(save(args.clone()).is_err());
+    args["number"] = json!(39);
+    assert!(save(args.clone()).is_err());
+    args["number"] = json!(41);
+    args["toPatchSetId"] = json!("s3");
+    assert_eq!(save(args.clone()).unwrap()["private"], true);
+    args["path"] = json!("src/cart/price.ts");
+    args["line"] = json!(99);
+    args["side"] = json!("left");
+    assert!(save(args.clone()).is_err());
+    args["line"] = json!(2);
+    save(args).unwrap();
+    let posts: Vec<Value> = h
+        .requests()
+        .iter()
+        .filter(|r| r.url.ends_with("/comments"))
+        .map(|r| serde_json::from_slice(r.body.as_ref().unwrap()).unwrap())
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["comment_type"], "GLOBAL_COMMENT");
+    assert_eq!(posts[1]["line_number"], 2);
+    assert_eq!(posts[1]["patchset_biz_id"], "t1");
+    let result = call(&h, "mr_draft_list", json!({"number":41})).unwrap();
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["content"], "mine");
 }

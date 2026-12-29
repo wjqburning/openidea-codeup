@@ -11,10 +11,45 @@ pub(crate) fn request_number(value: &str) -> Option<u64> {
         .filter(|n| *n > 0 && n.to_string() == value)
 }
 
-pub(crate) fn request_link(input: &str) -> Option<(&str, &str)> {
-    let clean = input.split(['?', '#']).next()?.trim_end_matches('/');
-    let (repo, number) = clean.rsplit_once("/change/")?;
-    Some((codeup_web_repo(repo)?, number))
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MrView {
+    #[default]
+    Overview,
+    Files,
+}
+
+pub(crate) struct RequestLink<'a> {
+    pub repo: &'a str,
+    pub number: u64,
+    pub view: MrView,
+}
+
+impl<'a> RequestLink<'a> {
+    pub fn parse(input: &'a str) -> Option<Self> {
+        let clean = input.split(['?', '#']).next()?.trim_end_matches('/');
+        let (repo, tail) = clean.rsplit_once("/change/")?;
+        let (number, view) = match tail.strip_suffix("/diffs") {
+            Some(number) => (number, MrView::Files),
+            None => (tail, MrView::Overview),
+        };
+        Some(Self {
+            repo: codeup_web_repo(repo)?,
+            number: request_number(number)?,
+            view,
+        })
+    }
+
+    pub fn url(&self) -> String {
+        let suffix = match self.view {
+            MrView::Overview => "",
+            MrView::Files => "/diffs",
+        };
+        format!(
+            "https://codeup.aliyun.com/{}/change/{}{suffix}",
+            self.repo, self.number
+        )
+    }
 }
 
 fn invalid_reference() -> String {
@@ -34,31 +69,16 @@ impl Api {
     #[cfg(test)]
     pub(crate) fn request_reference(&self, input: &str) -> ResultOf<Option<Mr>> {
         crate::reads::immediate(self.read_reference(&crate::reads::Read::Inline, input))
+            .map(|r| r.map(|(mr, _)| mr))
     }
     pub(crate) async fn read_reference(
         &self,
         io: &crate::reads::Read,
         input: &str,
-    ) -> ResultOf<Option<Mr>> {
+    ) -> ResultOf<Option<(Mr, Option<&'static str>)>> {
         let input = input.trim();
-        let mut expected_repo = None;
-        let mut by_id = false;
-        let value = if input.starts_with("https://codeup.aliyun.com/") {
-            let (repo, number) = request_link(input).ok_or_else(invalid_reference)?;
-            expected_repo = Some(repo);
-            number
-        } else if let Some(id) = input.strip_prefix("id:") {
-            by_id = true;
-            id.trim()
-        } else if let Some(number) = input
-            .strip_prefix(['!', '#'])
-            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        {
-            number
-        } else {
-            return Ok(None);
-        };
-        if by_id {
+        if let Some(id) = input.strip_prefix("id:") {
+            let value = id.trim();
             if !valid_id(value) {
                 return Err(invalid_reference());
             }
@@ -68,17 +88,29 @@ impl Api {
             if mr.local_id == 0 || mr.target_project_id != self.repo {
                 return Err(invalid_reference());
             }
-            return Ok(Some(mr));
+            return Ok(Some((mr, None)));
         }
-        let number = request_number(value).ok_or_else(invalid_reference)?;
-        if let Some(path) = expected_repo
-            && path != self.read_repository_path(io).await?
+        let (number, destination) = if input.starts_with("https://codeup.aliyun.com/") {
+            let link = RequestLink::parse(input).ok_or_else(invalid_reference)?;
+            if link.repo != self.read_repository_path(io).await? {
+                return Err(invalid_reference());
+            }
+            let page = match link.view {
+                MrView::Files => "files",
+                MrView::Overview => "overview",
+            };
+            (link.number, Some(page))
+        } else if let Some(number) = input
+            .strip_prefix(['!', '#'])
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err(invalid_reference());
-        }
+            (request_number(number).ok_or_else(invalid_reference)?, None)
+        } else {
+            return Ok(None);
+        };
         let mr = self.read_mr_number(io, number).await?;
         self.remember_review(&mr, None);
-        Ok(Some(mr))
+        Ok(Some((mr, destination)))
     }
 
     pub(crate) async fn read_mr_number(

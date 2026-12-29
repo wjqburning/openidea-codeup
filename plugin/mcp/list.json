@@ -5,7 +5,7 @@
     "checkout": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Required for multiple repositories. Use an opaque checkout ID from list_repositories."
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
     },
     "page": {
       "type": "integer",
@@ -37,6 +37,34 @@
     "search": {
       "type": "string",
       "maxLength": 200
+    },
+    "sourceBranch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "targetBranch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "reviewerIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "maxItems": 20,
+      "description": "Reviewer IDs from mr_get. Not valid with pending."
+    },
+    "labelIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+      },
+      "maxItems": 20,
+      "description": "Match any label ID from mr_get."
     }
   }
 }

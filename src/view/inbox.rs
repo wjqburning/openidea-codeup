@@ -285,7 +285,11 @@ pub(crate) fn run_command(id: &str, ctx: &Invocation) -> Result<(), Error> {
     };
     send_to(action, key, route.map(|entry| entry.id.as_str()))
 }
-fn send_to(action: &str, key: serde_json::Value, checkout: Option<&str>) -> Result<(), Error> {
+pub(crate) fn send_to(
+    action: &str,
+    key: serde_json::Value,
+    checkout: Option<&str>,
+) -> Result<(), Error> {
     // OpenIDEA queues messages for a cold view in the invoking window.
     host::reveal_view(VIEW)?;
     host::post_view_message(VIEW, &{
@@ -354,7 +358,13 @@ impl Inbox {
         visible != was_selected
     }
 
-    fn open_detail(&mut self, mr: Mr, state: &InboxState, placement: TabPlacement) -> ResultOf<()> {
+    fn open_detail(
+        &mut self,
+        mr: Mr,
+        state: &InboxState,
+        placement: TabPlacement,
+        destination: Option<Destination>,
+    ) -> ResultOf<()> {
         let key = mr_key(&mr);
         detail::open(
             &self.api,
@@ -363,7 +373,7 @@ impl Inbox {
             &self.session,
             self.window,
             placement,
-            None,
+            destination,
         )?;
         // Focusing an already visible tab does not emit another visibility event.
         self.track_visibility(key, true);
@@ -553,7 +563,7 @@ impl Inbox {
                 .warm
                 .detail(&self.api, self.list.id, mr)
                 .unwrap_or_else(|| mr.clone());
-            self.open_detail(mr, state, placement)?;
+            self.open_detail(mr, state, placement, None)?;
         }
         Ok(())
     }
@@ -579,7 +589,7 @@ impl Inbox {
             .as_ref()
             .ok_or("No created merge request")?;
         let number = mr.local_id;
-        self.open_detail(mr.clone(), state, TabPlacement::Active)
+        self.open_detail(mr.clone(), state, TabPlacement::Active, None)
             .map_err(|error| {
                 format!(
                     "{} !{} · {error}",
@@ -666,6 +676,10 @@ enum Action {
     },
     Options(crate::model::ListOptions),
     Search(String),
+    OpenReview {
+        url: String,
+        destination: Destination,
+    },
     Recall(String),
     Mark {
         row: String,
@@ -821,7 +835,7 @@ impl InboxPane {
                 }
                 if matches!(origin, creation::Origin::Existing) {
                     return inbox
-                        .open_detail(mr, &state, TabPlacement::Active)
+                        .open_detail(mr, &state, TabPlacement::Active, None)
                         .map_err(Error::Failed);
                 }
                 if !cfg!(feature = "preview") {
@@ -1185,4 +1199,27 @@ pub(super) fn handle(event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
     }
 
     owner.send_reply(id, result.map_err(|e| e.to_string()))
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct Destination {
+    pub page: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<FileTarget>,
+}
+
+impl Destination {
+    fn page(name: &str) -> Self {
+        Self {
+            page: name.into(),
+            target: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct FileTarget {
+    pub path: String,
+    pub line: Option<u32>,
+    pub side: Option<openidea_plugin::ReviewSide>,
 }

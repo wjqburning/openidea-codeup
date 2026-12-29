@@ -27,7 +27,7 @@
 | [多仓库工作区](docs/user-guide.md#multiple-repositories) | 切换工作目录，分别保留筛选、选中项和草稿。授权 `events` 和 `editor.read` 后可跟随当前文件切换仓库。 |
 | [MR 列表](docs/user-guide.md#find-a-merge-request) | 切换「我发起的」「待我评审」「全部合并请求」。查看状态计数、分支、冲突和未解决讨论。 |
 | [搜索与筛选](docs/user-guide.md#recent-searches-and-current-branch) | 按标题、编号或链接查找。按状态、发起人、评审人、类型、目标分支、类标和创建日期筛选，复用最近 10 组搜索和筛选。 |
-| [IDE 快捷操作](docs/user-guide.md#ide-shortcuts) | 连按两次 **Shift** 搜索已加载的 MR。用 **Alt+Enter** 在右侧打开，从 Git 分支菜单查找当前分支的 MR。开启链接接管后在 IDE 内打开匹配的 Codeup 链接。 |
+| [IDE 快捷操作](docs/user-guide.md#ide-shortcuts) | 连按两次 **Shift** 搜索已加载的 MR。用 **Alt+Enter** 在右侧打开，从 Git 分支菜单查找当前分支的 MR。开启链接接管后在 IDE 内打开匹配的 Codeup 链接，`/change/42/diffs` 直达「文件改动」。 |
 | [已读与提醒](docs/user-guide.md#reading-status-and-reminders) | 标记已读或未读，在状态栏查看待评审数量。可分别开启列表可见时的五分钟刷新和评审通知，默认均关闭。 |
 | [新建 MR](docs/user-guide.md#create-a-merge-request) | 从列表或已推送的分支发起，检查重复请求，对比分支和提交。支持本地草稿、WIP、Markdown 预览、描述模板、提交说明和云效 AI 评审（需组织开通）。 |
 | [成员与关联信息](docs/user-guide.md#manage-the-request) | 搜索和批量选择评审人、订阅人，识别本人和同名成员。管理类标，关联或取消关联 Projex 工作项。 |
@@ -42,7 +42,7 @@
 | [合并与分支清理](docs/user-guide.md#review-and-merge) | 核对合并条件、选择合并方式。默认保留远端源分支，符合条件时可确认删除。 |
 | [独立工作树](docs/user-guide.md#review-in-a-separate-git-worktree) | 允许 `process:git` 后，可在新窗口检出同仓库 MR 的指定源版本，当前工作目录和分支保持不变。 |
 | [本地冲突处理](docs/user-guide.md#resolve-conflicts-locally) | 按需授权后检测冲突，经确认后打开 OpenIDEA 原生冲突解决窗口。提交和推送由你手动完成。 |
-| [AI 智能体与 MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | 通过六个只读工具查询项目仓库、MR 列表、MR 详情、变更文件、已发布的讨论和自动化检查。 |
+| [AI 智能体与 MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | 11 个只读工具可查询项目仓库、当前分支的 MR、列表、详情、版本、提交、文件、差异、讨论、检查和本人私有草稿。用 `mr_open` 定位页面或代码行，用 `mr_draft_create` 保存私有草稿。发布仍由你手动确认。 |
 
 **草稿保存在哪里？** 新建 MR 的表单保存在本机。评论草稿会保存到云效，仅自己可见。提交评审时只发布勾选的评论，未勾选的仍为私有草稿。
 

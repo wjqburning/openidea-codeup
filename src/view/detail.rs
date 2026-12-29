@@ -33,7 +33,7 @@ struct Editor {
     list: Weak<RefCell<InboxResult>>,
     visible: bool,
     background: bool,
-    destination: Option<&'static str>,
+    destination: Option<super::inbox::Destination>,
 }
 type Session = Rc<RefCell<Editor>>;
 thread_local! {
@@ -191,7 +191,7 @@ pub(super) fn open(
     session: &str,
     window: [u32; 4],
     placement: openidea_plugin::views::TabPlacement,
-    destination: Option<&'static str>,
+    destination: Option<super::inbox::Destination>,
 ) -> ResultOf<()> {
     // Reuse a restored tab's persisted host key only after the window and
     // authenticated repository have been bound to this particular inbox.
@@ -233,11 +233,11 @@ pub(super) fn open(
         if let Some(page) = destination {
             if editor.review.is_none() {
                 editor.destination = Some(page);
-            } else if let Err(e) = host::post_tab_message(
-                TAB,
-                &key,
-                &json!({"event":"navigate","page":page}).to_string(),
-            ) {
+            } else if let Err(e) = host::post_tab_message(TAB, &key, &{
+                let mut message = json!(page);
+                message["event"] = json!("navigate");
+                message.to_string()
+            }) {
                 host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
             }
         }
@@ -272,6 +272,11 @@ enum Action {
     },
     EditorComment {
         key: String,
+    },
+    JumpLine {
+        key: String,
+        side: openidea_plugin::ReviewSide,
+        line: u32,
     },
     JumpComment {
         key: String,
@@ -717,6 +722,17 @@ impl Editor {
                 r.reading_tree(api, &mut data).unwrap_or_else(reading::warn);
                 return Ok(data);
             }
+            Action::JumpLine { key, side, line } => {
+                if !matches!(r.mode, Mode::Files) {
+                    return Err(crate::actions::stale());
+                }
+                let index = r.index(&key).ok_or_else(crate::actions::stale)?;
+                let line = line.checked_sub(1).ok_or_else(crate::actions::stale)?;
+                r.comparison_at(api, index)?;
+                r.line_anchor(index, side, line)?;
+                r.open_thread_at(api, self.diff_session, self.revision, (index, side, line))?;
+                return Ok(Value::Null);
+            }
             Action::Files { locate } => {
                 if let Some(key) = locate {
                     r.files
@@ -946,7 +962,7 @@ async fn restore(
     if key != tab_key(&pane.session(&api), api.repo, number) {
         return Err(stale());
     }
-    let mr = api
+    let (mr, _) = api
         .read_reference(io, &format!("!{number}"))
         .await?
         .ok_or_else(stale)?;
@@ -1113,7 +1129,10 @@ pub(crate) fn handle(
                 }
                 let mut data = result?;
                 if load && let Some(page) = editor.borrow_mut().destination.take() {
-                    data["destination"] = json!(page);
+                    data["destination"] = json!(page.page);
+                    if let Some(target) = page.target {
+                        data["target"] = json!(target);
+                    }
                 }
                 if mounting
                     && let Some(state) = REMOUNTS.with_borrow_mut(|p| p.remove(&message.key))

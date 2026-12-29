@@ -10,7 +10,9 @@ mod templates;
 use crate::{ResultOf, model::*, tr};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use comments::{CommentEdit, Publication};
-pub(crate) use links::{request_link, request_number, valid_id};
+#[cfg(not(feature = "preview"))]
+pub(crate) use links::MrView;
+pub(crate) use links::{RequestLink, request_number, valid_id};
 use openidea_plugin::{HttpRequest, HttpResponse, host};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};

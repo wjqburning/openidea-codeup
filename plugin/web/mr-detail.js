@@ -28,6 +28,7 @@ const strings = {
   noDescription: ["No description", "暂无描述"], noLabels: ["No labels", "暂无类标"],
   nobody: ["No reviewers", "暂无评审人"], noCommits: ["No commits", "暂无提交"],
   filesFailed: ["Could not load changed files", "文件改动加载失败"],
+  fileNotFound: ["File not found in the selected comparison", "当前比较中未找到该文件"],
   commitsFailed: ["Could not load commits", "提交记录加载失败"],
   noFiles: ["No changed files", "暂无文件改动"], version: ["Version ", "版本"],
   base: ["Target ", "目标版本"], changed: ["Updated target branch", "更新目标分支"],
@@ -408,7 +409,7 @@ const detailReturn = onReviewReturn(canRevisit, async () => {
 function onTabEvent(message) {
   if (message.event === "revisit") return detailReturn.revisit();
   if (message.event === "navigate" && current && !$("operation").open &&
-      ["files", "unresolved", "overview"].includes(message.page)) return navigate(message.page);
+      ["files", "unresolved", "overview", "checks", "commits"].includes(message.page)) return navigate(message.page, message.target);
   if (message.event === "composeLine" && message.revision === revision && page === "files" && !$("embedded").hidden) {
     composeReview({key:message.key, path:message.preview.path, preview:message.preview,
       send: command => request("review", {revision:message.revision, command})});
@@ -537,7 +538,14 @@ async function show(name, args) {
     revision = (await ask(args ? "stepThread" : "comments", { unresolved: name === "unresolved", ...args })).revision;
     threadFilter = name;
   }
-  if (name === "files") await current.pendingTree;
+  if (name === "files") {
+    await current.pendingTree;
+    if (args?.path) {
+      const matches = current.tree?.files.filter(entry => entry.file?.path === args.path);
+      if (matches?.length !== 1) throw new Error(t("fileNotFound"));
+      args = { ...args, rowKey: matches[0].key };
+    }
+  }
   let comparisonPrefix;
   // The overview starts in Files mode. Asking the host to reset it again
   // would queue first paint behind the tree and history requests.
@@ -588,6 +596,9 @@ async function show(name, args) {
     } else {
       const mount = rowKey => openidea.tab.review(native, revision, rowKey && comparisonPrefix + rowKey);
       await mount(args?.rowKey ?? (name === "files" ? selectedFile : undefined));
+      if (name === "files" && args?.line) {
+        await ask("jumpLine", { key: args.rowKey, side: args.side ?? "right", line: args.line });
+      }
       if (name === "files" && current.active && current.base && current.latest && !sample) {
         const line = button(reviewLabel("line"), async () => {
           if (busy || !selectedFile) return;
@@ -686,7 +697,7 @@ async function reloadPage() {
   }
   const destination = remount?.page || data.destination || (page === "commit" ? "commits" : page || "overview");
   historyPending = destination !== "commits";
-  await show(destination);
+  await show(destination, remount ? undefined : data.target);
   if (destination !== "overview") loadVisibleSections();
   if (remount?.interrupted) throw new Error(t("restored"));
 }

@@ -1,6 +1,6 @@
 //! Host entry points. A URL click and a search keystroke never wait on Codeup.
 use super::*;
-use crate::api::{Project, is_full_sha, request_link, request_number};
+use crate::api::{Project, RequestLink, is_full_sha, request_number};
 use openidea_plugin::{FileKind, RepositoryInfo, RevisionComparison, search::*};
 
 fn configured(ctx: &Invocation, requested: Option<&str>) -> Option<(String, Option<String>)> {
@@ -39,18 +39,13 @@ fn link(repo: &str, url: &str) -> Option<String> {
 }
 
 fn request_url(raw: &str) -> Option<(&str, String)> {
-    let (repo, number) = request_link(raw)?;
-    let number = request_number(number)?;
-    Some((
-        repo,
-        format!("https://codeup.aliyun.com/{repo}/change/{number}"),
-    ))
+    let link = RequestLink::parse(raw)?;
+    Some((link.repo, link.url()))
 }
 
 fn mr_link(mr: &Mr) -> Option<(&str, String)> {
-    let (repo, url) = request_url(mr.url().ok()?)?;
-    url.ends_with(&format!("/change/{}", mr.local_id))
-        .then_some((repo, url))
+    let link = RequestLink::parse(mr.url().ok()?)?;
+    (link.number == mr.local_id).then(|| (link.repo, link.url()))
 }
 
 #[derive(Deserialize)]

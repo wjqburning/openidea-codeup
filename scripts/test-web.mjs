@@ -217,6 +217,7 @@ async function open(name, locale = "en", versions, source, visible = true, curre
             }
             return reply(null);
           case "editorComment":
+          case "jumpLine":
           case "jumpComment":
           case "copyReference": return reply(null);
           case "checkSource": return reply(null);
@@ -1562,6 +1563,9 @@ async function branchShortcuts() {
   await p.evaluate(() => { window.updates.isAuthor=true; return load(); });
   assert(await p.isVisible("#merge.primary"));
   await p.evaluate(()=>onTabEvent({event:"navigate",page:"files"}));
+  await p.evaluate(()=>onTabEvent({event:"navigate",page:"files",target:{path:"src/cart.ts",line:2,side:"left"}}));
+  assert(await p.evaluate(()=>sent.some(r=>r.action==="files" && r.locate==="a")));
+  assert(await p.evaluate(()=>sent.some(r=>r.action==="jumpLine" && r.key==="a" && r.side==="left" && r.line===2)));
   await p.evaluate(()=>rememberFile("a"));
   await p.click("#compose-line");
   await p.waitForSelector("#review-compose input[type=number]");
@@ -2214,6 +2218,7 @@ async function inboxRepositories() {
     let checkout = "cart";
     window.attached = [];
     window.stateChanges = [];
+    window.mrSearches = [];
     window.openidea = {onMessage:cb=>window.receive=cb,postMessage:text=>{
       const {id,action,key} = JSON.parse(text);
       if (action === "attach") {
@@ -2221,6 +2226,7 @@ async function inboxRepositories() {
         return receive(JSON.stringify({id,data:null}));
       }
       if (action === "repository") checkout = key || "cart";
+      if (action === "search") window.mrSearches.push([checkout, key]);
       if (action === "button" && key.startsWith("openidea.choice.")) window.stateChanges.push([checkout, key]);
       const states = ["已开启","已合并","已关闭","全部"].map((label,i)=>({
         id:"openidea.choice."+(i===0?"on.":"off.")+i,label,count:[2,10,1,13][i],selected:!i,enabled:true
@@ -2325,6 +2331,19 @@ async function inboxRepositories() {
   await p.evaluate(() => receive(JSON.stringify({event:"command", action:"scope", key:"pending", checkout:"cart"})));
   await p.waitForFunction(() => window.lastScope);
   assert.deepEqual(await p.evaluate(() => window.lastScope), ["cart", "pending"]);
+
+  // A link or MCP request must wait for its checkout, even for identical MR numbers.
+  const link = "https://codeup.aliyun.com/sample/shop/orders/change/41/diffs";
+  await p.evaluate(key => {
+    window.finishSwitch = null;
+    window.holdSwitch = true;
+    receive(JSON.stringify({event:"command", action:"search", key, checkout:"orders"}));
+  }, link);
+  await p.waitForFunction(() => window.finishSwitch);
+  assert.deepEqual(await p.evaluate(() => window.mrSearches), []);
+  await p.evaluate(() => finishSwitch());
+  await p.waitForFunction(() => window.mrSearches.length);
+  assert.deepEqual(await p.evaluate(() => window.mrSearches), [["orders", link]]);
   await p.close();
 }
 

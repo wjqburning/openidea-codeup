@@ -40,11 +40,16 @@ fn search_references_stay_in_the_current_repository() {
         "#42",
         "id:abc",
         "https://codeup.aliyun.com/sample/payments/change/42?tab=files#diff",
+        "https://codeup.aliyun.com/sample/payments/change/42/diffs",
     ] {
         assert_eq!(api.request_reference(query).unwrap().unwrap().local_id, 42);
     }
     assert!(
         api.request_reference("https://codeup.aliyun.com/sample/other/change/42")
+            .is_err()
+    );
+    assert!(
+        api.request_reference("https://codeup.aliyun.com/sample/other/change/42/diffs")
             .is_err()
     );
     assert!(api.request_reference("id:other").is_err());

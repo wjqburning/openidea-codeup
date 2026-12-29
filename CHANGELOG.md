@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### MCP tool names
+
+**Breaking change.** All 13 MCP tools now start with `repo_` or `mr_`.
+The prefix `wjqburning_codeup__` stays the same. Old names are no longer
+accepted. Refresh tool discovery and update saved prompts, scripts and
+allowlists. For example, replace `wjqburning_codeup__get_mr` with
+`wjqburning_codeup__mr_get`. Renaming does not change arguments or permissions.
+
+| Previous name | New name | Previously available in |
+| --- | --- | --- |
+| `list_repositories` | `repo_list` | 0.5.0 Beta |
+| `list_mrs` | `mr_list` | 0.5.0 Beta |
+| `list_mrs_for_current_branch` or `get_current_branch_mr` | `mr_list_for_current_branch` | Development builds only |
+| `get_mr` | `mr_get` | 0.5.0 Beta |
+| `open_mr` | `mr_open` | Development builds only |
+| `list_mr_versions` | `mr_version_list` | Development builds only |
+| `list_mr_commits` | `mr_commit_list` | Development builds only |
+| `list_mr_files` | `mr_file_list` | 0.5.0 Beta |
+| `get_mr_file_diff` or `get_mr_diff` | `mr_file_diff` | Development builds only |
+| `get_mr_checks` | `mr_checks_get` | 0.5.0 Beta |
+| `list_mr_comments` | `mr_comment_list` | 0.5.0 Beta |
+| `list_mr_draft_comments` or `list_mr_drafts` | `mr_draft_list` | Development builds only |
+| `create_mr_draft_comment` | `mr_draft_create` | Development builds only |
+
+See the [MCP guide](docs/user-guide.md#read-codeup-from-an-ai-agent) for examples.
+
 ## 0.5.0 Beta
 
 Requires OpenIDEA 0.1.63 or later with compatible plugin API 1.26. The publisher key, permissions and Yunxiao OpenAPI host are unchanged.

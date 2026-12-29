@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Local MR number without ! or #."
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 1,
+      "description": "One-based page of 20 entries. Use nextPage until null."
+    },
+    "fromPatchSetId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+      "description": "Use both IDs from mr_version_list together. Omit both for latest when reading."
+    },
+    "toPatchSetId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+      "description": "Use both IDs from mr_version_list together. Omit both for latest when reading."
+    }
+  },
+  "required": [
+    "number"
+  ]
+}

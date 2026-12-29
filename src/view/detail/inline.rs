@@ -189,10 +189,10 @@ impl Editor {
             .vcs_repository_at(path)
             .map_err(|e| e.to_string())?
             .ok_or_else(mismatch)?;
-        let (remote, number) = crate::api::request_link(r.mr.url()?).ok_or_else(mismatch)?;
-        if crate::api::request_number(number) != Some(r.mr.local_id)
+        let link = crate::api::RequestLink::parse(r.mr.url()?).ok_or_else(mismatch)?;
+        if link.number != r.mr.local_id
             || info.relative_path != change.name()
-            || workspace::remote(&info.remotes) != Some(remote)
+            || workspace::remote(&info.remotes) != Some(link.repo)
             || info.commit.as_deref() != Some(&r.pair.right.commit_id)
             || self
                 .api

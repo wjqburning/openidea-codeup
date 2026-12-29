@@ -177,3 +177,20 @@ impl Workspace {
         Ok(Some(Project::Connected { repo, checkout }))
     }
 }
+
+pub(crate) fn branch(api: &crate::api::Api) -> ResultOf<(String, String, Option<String>)> {
+    let project = openidea_plugin::host::invoking_project().ok_or_else(crate::workspace::stale)?;
+    let info = match &api.checkout {
+        Some(entry) => entry.info(&project)?,
+        None => project
+            .vcs_repository_at(".")
+            .map_err(|e| e.to_string())?
+            .ok_or_else(crate::workspace::stale)?,
+    };
+    let path = crate::workspace::remote(&info.remotes).ok_or_else(crate::workspace::stale)?;
+    let name = info
+        .branch
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| tr("Check out a branch first.", "请先切换到一个 Git 分支。").to_owned())?;
+    Ok((path.to_owned(), name, info.commit))
+}

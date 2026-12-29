@@ -27,7 +27,7 @@ If no repository appears, check that the project has a Git remote on `codeup.ali
 | [Multi-repository workspaces](docs/user-guide.md#multiple-repositories) | Switch checkouts without losing filters, selection or drafts. Follow the active file with `events` and `editor.read`. |
 | [MR inbox](docs/user-guide.md#find-a-merge-request) | Switch between **Created by me**, **Needs my review** and **All merge requests**. See status counts, branches, conflicts and unresolved discussions. |
 | [Search and filters](docs/user-guide.md#recent-searches-and-current-branch) | Look up titles, numbers or links. Filter by status, author, reviewer, type, target branch, label or creation date. Reuse the last ten searches and filter combinations. |
-| [IDE shortcuts](docs/user-guide.md#ide-shortcuts) | Press **Shift** twice to find loaded MRs. Use **Alt+Enter** in the inbox to open one to the right. Find the current branch’s MR from Git or enable Codeup link handling. |
+| [IDE shortcuts](docs/user-guide.md#ide-shortcuts) | Press **Shift** twice to find loaded MRs. Use **Alt+Enter** in the inbox to open one to the right. Find the current branch’s MR from Git or enable Codeup link handling. Links ending in `/change/42/diffs` open **Files** directly. |
 | [Read status and reminders](docs/user-guide.md#reading-status-and-reminders) | Mark requests read or unread and see pending reviews in the status bar. Five-minute checks for the visible inbox and review notifications are separate options, both off by default. |
 | [MR creation](docs/user-guide.md#create-a-merge-request) | Start from the inbox or a published branch. Check for duplicates, compare branches and commits, save a local draft, set WIP and preview Markdown. Use templates, commit notes or Yunxiao AI review where enabled. |
 | [Members and links](docs/user-guide.md#manage-the-request) | Search and select reviewers or subscribers in bulk. See your own account and tell members with the same name apart. Manage labels and link or unlink Projex work items. |
@@ -42,7 +42,7 @@ If no repository appears, check that the project has a Git remote on `codeup.ali
 | [Merge and cleanup](docs/user-guide.md#review-and-merge) | Check merge requirements and choose a merge method. Keep the remote source branch by default or confirm deletion of an eligible branch. |
 | [Separate worktree](docs/user-guide.md#review-in-a-separate-git-worktree) | With `process:git`, check out a source revision from a same-repository MR in a new window without changing the active checkout. |
 | [Local conflicts](docs/user-guide.md#resolve-conflicts-locally) | Grant the relevant permissions to check conflicts and confirm before starting local resolution in OpenIDEA. Commit and push manually. |
-| [AI agents and MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | Use six read-only tools to list project repositories and MRs, read MR details, list changed files and published discussions, and inspect checks. |
+| [AI agents and MCP](docs/user-guide.md#read-codeup-from-an-ai-agent) | Eleven read-only tools cover project repositories, branch MRs, review details, versions, commits, diffs, discussions, checks and your private drafts. Use `mr_open` to navigate in the IDE or `mr_draft_create` to save a private draft. Publishing stays manual. |
 
 **Where drafts are saved.** A new MR form is saved locally. Saving a draft comment sends it to Codeup, where it stays private until you select it for publication. Unselected drafts remain private.
 

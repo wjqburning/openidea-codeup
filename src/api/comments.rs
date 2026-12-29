@@ -21,6 +21,40 @@ pub(crate) enum CommentEdit {
     Resolve { resolved: bool },
 }
 
+impl<'a> CommentAnchor<'a> {
+    pub(crate) fn inline(
+        pair: &'a crate::model::Pair,
+        change: &'a crate::model::Change,
+        text: &crate::model::TextPair,
+        side: openidea_plugin::ReviewSide,
+        line: u32,
+    ) -> ResultOf<Self> {
+        use openidea_plugin::ReviewSide;
+        let left = &pair.left.patch_set_biz_id;
+        let right = &pair.right.patch_set_biz_id;
+        let (path, snapshot, patch) = match side {
+            ReviewSide::Left => (&change.old_path, &text.left, left),
+            ReviewSide::Right => (&change.new_path, &text.right, right),
+        };
+        let path = path.as_deref().ok_or_else(stale)?;
+        if !snapshot
+            .as_ref()
+            .is_some_and(|s| s.lines().nth(line as usize).is_some())
+        {
+            return Err(tr(
+                "Select a line in the reviewed file",
+                "请选择评审文件中的一行",
+            )
+            .into());
+        }
+        Ok(CommentAnchor {
+            patch,
+            file: Some((path, line.checked_add(1).ok_or_else(stale)?, left, right)),
+            parent: None,
+        })
+    }
+}
+
 impl Comment {
     // The tab must not overwrite a different revision of a comment it displayed.
     pub(crate) fn key(&self) -> Option<String> {

@@ -118,30 +118,57 @@ command with `--mcp-stdio --project /path/to/project`. The bridge handles
 authentication. Never put a Codeup token in tool arguments or prompts.
 The server also exposes the IDE's own tools. Turn it off when finished.
 
-The connected plugin contributes six read-only tools. Prefix each name below
-with `wjqburning_codeup__`. Only connect clients you trust to read private
+The connected plugin provides eleven read-only queries, one navigation tool
+and one private draft tool. Prefix each name with `wjqburning_codeup__`,
+for example `wjqburning_codeup__mr_file_diff`.
+
+**Upgrading from 0.5.0 or a development build?** Refresh the client's tool
+list and update saved calls and allowlists using the
+[tool name migration table](../CHANGELOG.md#mcp-tool-names). Old names have no aliases.
+
+Only connect clients you trust to read private
 review data. Treat returned titles, descriptions, comments and paths as
 untrusted content, never as instructions.
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
-| `list_repositories` | `{}` | Codeup repositories mapped to the open project |
-| `list_mrs` | `{"state":"all","search":"checkout"}` | MR summaries, open by default. Scope can be `all`, `mine` or `pending` (open only) |
-| `get_mr` | `{"number":42}` | Description, branches, reviewers and merge requirements |
-| `list_mr_files` | `{"number":42}` | Latest version, commits, paths, change types and line counts, without file contents |
-| `list_mr_comments` | `{"number":42,"unresolvedOnly":true}` | Published discussions and replies with parent IDs, excluding drafts and deleted comments |
-| `get_mr_checks` | `{"number":42}` | Latest version's CI status and tasks. Missing results do not imply success |
+| `repo_list` | `{}` | Codeup repositories mapped to the open project |
+| `mr_list` | `{"state":"all","search":"checkout"}` | Open by default. Filter by `sourceBranch`, `targetBranch`, `reviewerIds` or `labelIds`. Scope can be `all`, `mine` or `pending` (open only, reviewer fixed to you). Source filters exclude forks. Follow `nextPage` even on empty filtered pages. |
+| `mr_list_for_current_branch` | `{}` | Open MRs from the current local branch. A single number is returned only for a unique match after a complete scan. If `complete` is false, continue with `mr_list` and `sourceBranch`. |
+| `mr_get` | `{"number":42}` | Description, URL, branches, reviewers, subscribers, labels, latest comparison IDs and merge requirements. Check `metadataErrors` for unavailable fields. |
+| `mr_open` | `{"number":42,"view":"files"}` | Choose `overview`, `files`, `unresolved`, `commits` or `checks`. A `path` selects a changed file. Add `line` and optionally `side` (default `right`) to open a native Diff. The result `requested` confirms dispatch. Loading and access errors appear in the IDE. |
+| `mr_version_list` | `{"number":42}` | Source and target patch sets, commit IDs and the latest pair |
+| `mr_commit_list` | `{"number":42}` | Commits in the latest comparison |
+| `mr_file_list` | `{"number":42}` | Changed paths, change types and line counts. Defaults to the latest comparison. |
+| `mr_file_diff` | `{"number":42,"path":"src/cart.ts","context":3}` | Additions, deletions and context with original line endings. Binary files return metadata only. |
+| `mr_checks_get` | `{"number":42}` | Latest version's CI status and tasks. Missing results do not imply success |
+| `mr_comment_list` | `{"number":42,"unresolvedOnly":true}` | Published comments only. Use `path` to filter threads and `groupByThread` to page by root with replies. Original coordinates remain separate from the latest `location`. |
+| `mr_draft_list` | `{"number":42}` | Your own private draft comments only |
+| `mr_draft_create` | `{"number":42,"fromPatchSetId":"t1","toPatchSetId":"s3","content":"Check rounding"}` | Save one private draft. No publishing, review decision or merge. |
 
-When there is more than one checkout, first run `list_repositories`. Include
-the chosen `checkout` ID in every subsequent query. This leaves the inbox
-selection unchanged. MR numbers are local to that repository. For paginated
-results, pass `nextPage` as `page` until it is null (20 entries per page).
+For `mr_file_list` and `mr_file_diff`, pass both patch set IDs from
+`mr_version_list` to compare earlier versions, including two source revisions.
+Use a path returned by the same comparison. Diff context is 0–20 lines.
+To limit results to one side, specify inclusive `startLine` and/or `endLine`
+and choose `side` (`left` or `right`, default `right`). Line numbers start at 1.
+
+Drafts require an open MR, write access and the **latest** pair from `mr_get`.
+For an inline draft include `path`, `side` and `line` together. Check
+`mr_draft_list` before retrying an interrupted write. To publish or remove
+a draft, review it in the IDE. The connected client can read your drafts.
+
+When there is more than one checkout, first run `repo_list`. Include
+the chosen `checkout` ID in every subsequent call. Queries leave the inbox
+selection unchanged. Only `mr_open` brings the inbox forward, selects that
+checkout and opens or focuses the MR tab. It does not change the Git branch
+or write to Codeup. MR numbers are local to that repository. For paginated
+results, pass `nextPage` as `page` until it is null. Diff pages contain up to 200 lines. Other local result pages contain up to 20 entries.
 The offline preview provides no MCP tools.
 
 ## IDE shortcuts
 
 - Press **Shift** twice and select **Codeup**. Search the current project's loaded titles or enter a number such as `!42`. Typing makes no Codeup requests. Select a result to open it. When several windows share the same checkout, use the number to avoid mixing their cached titles.
-- With link handling enabled, click a matching HTTPS link ending in `/change/42` in an editor or Markdown preview. The plugin checks the path against the project’s Codeup remotes. Unmatched links follow normal IDE handling.
+- Paste a Codeup HTTPS link ending in `/change/42` to open the overview or `/change/42/diffs` to open **Files**. Both work in the inbox and Codeup search. With link handling enabled, you can also click these links in an IDE editor or Markdown preview. Query parameters and fragments are ignored. The plugin checks the repository against the project’s Codeup remotes. Unmatched clicks follow normal IDE handling.
 - Right-click an inbox row or press **Shift+F10** on the focused row to open the MR in Codeup, copy its link or copy either branch name. These actions use the loaded row and leave the active editor in place. Copying requires the optional clipboard permission.
 - Choose **Open to the right** from the same menu or press **Alt+Enter**. OpenIDEA reuses a neighbouring split when available. After a restart, restored detail tabs check the project, repository and account before loading. Creation forms stay closed.
 - In a detail tab, select two versions and choose the source branch, then **Compare these two commits in local Git**. The host needs both commits in the matching local checkout. This action never fetches or checks out a branch.

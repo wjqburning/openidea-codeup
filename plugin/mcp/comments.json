@@ -5,7 +5,7 @@
     "checkout": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Required for multiple repositories. Use an opaque checkout ID from list_repositories."
+      "description": "Required for multiple repositories. Use an opaque checkout ID from repo_list."
     },
     "number": {
       "type": "integer",
@@ -23,6 +23,17 @@
     "unresolvedOnly": {
       "type": "boolean",
       "default": false
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Exact path returned by mr_file_list."
+    },
+    "groupByThread": {
+      "type": "boolean",
+      "default": false,
+      "description": "Page by thread. Each root includes its replies."
     }
   },
   "required": [

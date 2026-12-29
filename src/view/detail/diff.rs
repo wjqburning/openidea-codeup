@@ -158,28 +158,7 @@ impl ReviewState {
     ) -> ResultOf<CommentAnchor<'_>> {
         let change = &self.files.as_ref().ok_or_else(stale)?.changes[index];
         let text = self.file_text(index)?;
-        let left = &self.pair.left.patch_set_biz_id;
-        let right = &self.pair.right.patch_set_biz_id;
-        let (path, snapshot, patch) = match side {
-            ReviewSide::Left => (&change.old_path, &text.left, left),
-            ReviewSide::Right => (&change.new_path, &text.right, right),
-        };
-        let path = path.as_deref().ok_or_else(stale)?;
-        if !snapshot
-            .as_ref()
-            .is_some_and(|s| s.lines().nth(line as usize).is_some())
-        {
-            return Err(tr(
-                "Select a line in the reviewed file",
-                "请选择评审文件中的一行",
-            )
-            .into());
-        }
-        Ok(CommentAnchor {
-            patch,
-            file: Some((path, line.checked_add(1).ok_or_else(stale)?, left, right)),
-            parent: None,
-        })
+        CommentAnchor::inline(&self.pair, change, text, side, line)
     }
 
     pub(super) fn open_review(

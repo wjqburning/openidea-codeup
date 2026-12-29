@@ -43,6 +43,7 @@ impl Plan {
             | Action::Apply(_)
             | Action::Recall(_)
             | Action::Search(_)
+            | Action::OpenReview { .. }
             | Action::Filter(_)
             | Action::Lookup { .. } => true,
             Action::Button(id) => {
@@ -204,7 +205,7 @@ async fn restore_selection(
         Ok(None)
     })?;
     if let Some((api, list, reference)) = missing {
-        let mr = api
+        let (mr, _) = api
             .read_reference(io, &reference)
             .await?
             .ok_or_else(crate::actions::stale)?;
@@ -216,7 +217,7 @@ async fn restore_selection(
             if i.list.id != list || !i.api.same_scope(&api) {
                 return Err(crate::actions::stale());
             }
-            i.open_detail(mr, &p.state, placement)
+            i.open_detail(mr, &p.state, placement, None)
         })?;
     }
     Ok(())
@@ -398,7 +399,7 @@ impl Inbox {
                 .as_ref()
                 .ok_or("Reopen the filter")?
                 .apply(&self.list, ids)?,
-            Action::Search(text) => self.list.search(text),
+            Action::Search(text) | Action::OpenReview { url: text, .. } => self.list.search(text),
             Action::Recall(tag) => Some(self.recall(tag)?),
             Action::Button(id) => self.list.choose(id),
             _ => return Err(crate::actions::stale()),
@@ -406,22 +407,7 @@ impl Inbox {
     }
 }
 
-pub(super) fn branch(api: &Api) -> ResultOf<(String, String, Option<String>)> {
-    let project = host::invoking_project().ok_or_else(crate::workspace::stale)?;
-    let info = match &api.checkout {
-        Some(entry) => entry.info(&project)?,
-        None => project
-            .vcs_repository_at(".")
-            .map_err(|e| e.to_string())?
-            .ok_or_else(crate::workspace::stale)?,
-    };
-    let path = crate::workspace::remote(&info.remotes).ok_or_else(crate::workspace::stale)?;
-    let name = info
-        .branch
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| tr("Check out a branch first.", "请先切换到一个 Git 分支。").to_owned())?;
-    Ok((path.to_owned(), name, info.commit))
-}
+pub(super) use crate::workspace::branch;
 
 async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> ResultOf<()> {
     let more = matches!(&action,Action::Button(id) if matches!(id.as_str(),LOAD_MORE|"retry-page"));
@@ -474,11 +460,20 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
         });
     }
     let Some(query) = query else { return Ok(()) };
-    if matches!(action, Action::Search(_))
-        && let Some(mr) = api.read_reference(io, &query.search).await?
+    if matches!(action, Action::Search(_) | Action::OpenReview { .. })
+        && let Some((mr, page)) = api.read_reference(io, &query.search).await?
     {
         let state = key.state().ok_or_else(crate::actions::stale)?;
-        return edit(key, |i| i.open_detail(mr, &state, TabPlacement::Active));
+        return edit(key, |i| {
+            if i.list.id != list || !i.api.same_scope(&api) {
+                return Err(crate::actions::stale());
+            }
+            let destination = match action {
+                Action::OpenReview { destination, .. } => Some(destination),
+                _ => page.map(Destination::page),
+            };
+            i.open_detail(mr, &state, TabPlacement::Active, destination)
+        });
     }
     // Verify the single root still points to the resolved repository before matching a branch.
     if let Some((path, _, _)) = &checkout
@@ -513,17 +508,12 @@ async fn navigate(key: &PaneId, io: &Read, action: Action, scope_key: &str) -> R
                     if i.list.id != list || !i.api.same_scope(&api) {
                         return Err(crate::actions::stale());
                     }
-                    detail::open(
-                        &i.api,
+                    i.open_detail(
                         mr.clone(),
                         &state,
-                        &i.session,
-                        i.window,
                         TabPlacement::Active,
-                        destination,
-                    )?;
-                    i.track_visibility(mr_key(mr), true);
-                    Ok(())
+                        destination.map(Destination::page),
+                    )
                 });
             }
         }

@@ -547,6 +547,36 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
 }
 
 #[test]
+fn diffs_link_opens_files_and_reuses_the_same_tab_across_destinations() {
+    let host = web_inbox_host();
+    load_all_requests(&host);
+    let url = "https://codeup.aliyun.com/sample/cart/change/41";
+    let search = |text| inbox_command(&host, json!({"id":3,"action":"search","key":text}));
+    let filtered = search("金额".to_owned());
+    let opened = search(format!("{url}/diffs/?version=3#file"));
+    assert_eq!(opened["review"]["search"], filtered["review"]["search"]);
+    assert_eq!(opened["review"]["selected"], "mr:7:41");
+    let (tab, key) = host.web_tabs().into_keys().next().unwrap();
+    let load = editor_message(
+        &host,
+        &tab,
+        &key,
+        json!({"id":4,"revision":0,"action":"load"}),
+    );
+    assert_eq!(load["data"]["destination"], "files");
+    for (suffix, page) in [("", "overview"), ("/diffs", "files")] {
+        search(format!("{url}{suffix}"));
+        assert_eq!(host.web_tabs().len(), 1);
+        let (target, editor, raw) = host.tab_messages().pop().unwrap();
+        assert_eq!((&target, &editor), (&tab, &key));
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"event":"navigate","page":page})
+        );
+    }
+}
+
+#[test]
 fn submitted_search_preserves_filters_across_direct_navigation_and_clears() {
     let host = web_inbox_host();
     let inbox = |message| inbox_command(&host, message);
@@ -2327,6 +2357,16 @@ fn native_search_and_split_are_project_scoped_and_do_not_fetch_on_typing() {
     let before = host.requests().len();
     let results = Codeup.search("requests", "金额", 5, &ctx).unwrap();
     assert_eq!(results.items[0].id, "!42");
+    let url = "https://codeup.aliyun.com/sample/cart/change/41/diffs";
+    let files = Codeup
+        .search("requests", &format!("{url}?v=2#path"), 1, &ctx)
+        .unwrap();
+    let SearchTarget::Command { id, arg } = &files.items[0].target else {
+        panic!()
+    };
+    Codeup.run_command(id, &ctx, arg.as_deref()).unwrap();
+    let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(msg["key"], url);
     let direct = Codeup.search("requests", "#41", 1, &ctx).unwrap();
     let SearchTarget::Command { id, arg } = &direct.items[0].target else {
         panic!()
@@ -2381,6 +2421,10 @@ fn codeup_routes_only_the_active_repository_and_git_links_use_full_revisions() {
         "https://codeup.aliyun.com/other/demo/change/41",
         "https://codeup.aliyun.com/team/demo/change/0",
         "https://codeup.aliyun.com/team/demo/change/41/files",
+        "https://codeup.aliyun.com/team/demo/change/041/diffs",
+        "https://codeup.aliyun.com/team/demo/change/41/diffs/diffs",
+        "https://codeup.aliyun.com/team/demo/change/41/diffs/other",
+        "https://codeup.aliyun.com/other/demo/change/41/diffs",
         "https://codeup.aliyun.com.evil/team/demo/change/41",
     ] {
         assert_eq!(
@@ -2404,6 +2448,22 @@ fn codeup_routes_only_the_active_repository_and_git_links_use_full_revisions() {
     );
     let msg: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
     assert_eq!(msg["key"], "https://codeup.aliyun.com/team/demo/change/41");
+    assert_eq!(
+        Codeup
+            .run_command(
+                "open-link",
+                &ctx,
+                Some("https://codeup.aliyun.com/team/demo/change/41/diffs/?version=3#file")
+            )
+            .unwrap(),
+        None
+    );
+    let diff: Value = serde_json::from_str(&host.view_messages().last().unwrap().1).unwrap();
+    assert_eq!(
+        diff["key"],
+        "https://codeup.aliyun.com/team/demo/change/41/diffs"
+    );
+    assert_eq!(diff["checkout"], msg["checkout"]);
     Codeup.run_command("web-commit", &ctx, None).unwrap();
     Codeup.run_command("web-file", &ctx, None).unwrap();
     assert_eq!(
