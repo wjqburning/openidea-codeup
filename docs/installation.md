@@ -35,9 +35,7 @@ If the marketplace still offers 0.5.0, check the IDE version and use the signed 
 
 ## Development builds
 
-The following steps are for contributors and the offline sample. Both manifests require API 1.26.
-The [SDK](../Cargo.toml), CLI and desktop must support embedded review, remote search and asynchronous HTTP requests (`net.start`).
-Use the release tag below. Earlier 1.26 development builds may lack the last interface.
+The following steps build the current source and offline sample. Use OpenIDEA 0.1.64 (API 1.27) for editor notices. To reproduce the 0.6.0 Beta release, check out Codeup `v0.6.0` and OpenIDEA `v0.1.63` instead.
 See [compatibility](compatibility.md).
 
 ## 1. Build the host and CLI
@@ -47,8 +45,8 @@ for Rust, Node, pnpm and Tauri. Run the following in a new directory in a POSIX 
 
 ```sh
 git clone https://github.com/l0ng-ai/openidea.git openidea
-git -C openidea switch --detach v0.1.63
-git clone --branch v0.6.0 https://github.com/wjqburning/openidea-codeup.git
+git -C openidea switch --detach v0.1.64
+git clone https://github.com/wjqburning/openidea-codeup.git
 cd openidea
 pnpm install --frozen-lockfile
 cargo build --locked -p ide-host --bin openidea-plugin

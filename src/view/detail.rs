@@ -154,6 +154,12 @@ pub(super) fn revisit(state: &InboxState) {
     });
 }
 
+pub(super) fn window_focused(ctx: &openidea_plugin::Invocation) {
+    notify_editors(r#"{"event":"revisit"}"#, |editor| {
+        editor.visible && inline::bound(editor, ctx)
+    });
+}
+
 // Private drafts need not change the server's MR summary. Notify the exact
 // review even when hidden so it can refresh as soon as editing permits.
 #[cfg(not(feature = "preview"))]

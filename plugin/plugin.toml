@@ -6,7 +6,7 @@ version = "0.6.0"
 categories = ["vcs"]
 license = "Apache-2.0"
 description = "Review Alibaba Cloud Codeup merge requests with embedded diffs and discussion actions."
-engines.openidea = "^1.26"
+engines.openidea = "^1.27"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:*"]
 
@@ -35,7 +35,7 @@ required = ["project.read", "vcs.read", "storage", "secrets", "net:openapi-rdc.a
 optional = ["events", "clipboard", "process:git", "ide.commands", "editor.read"]
 
 [capabilities.reasons]
-"events" = "Follow the focused file across repositories and react to Git, settings and project changes. Manual selection and refresh remain available without this permission."
+"events" = "Follow the focused file across repositories and check visible reviews on window focus and react to Git, settings and project changes. Manual selection and refresh remain available without this permission."
 "url.handle:codeup.aliyun.com" = "Open merge request links for the current Codeup repository inside the IDE."
 "storage" = "Remember the public OAuth client ID, renewal time, list status, work item IDs, local MR drafts and review preferences."
 "process:git" = "Check conflicts and fetch missing commits. With confirmation, create a detached review worktree or switch to the source branch and merge the target locally without committing."

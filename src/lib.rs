@@ -46,6 +46,7 @@ impl Plugin for Codeup {
                 EventKind::VcsChanged,
                 EventKind::ProjectClosed,
                 EventKind::EditorFocused,
+                EventKind::WindowFocused,
             ] {
                 if let Err(e) = host::subscribe(kind) {
                     host::log(openidea_plugin::LogLevel::Warn, &e.to_string())

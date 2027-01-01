@@ -34,7 +34,7 @@ The preview copies the web assets, locales and a reduced manifest. Edit the
 source files under `plugin/` and rebuild the preview to pick up changes.
 
 When developing alongside the marketplace version, link only the Local build
-in OpenIDEA Local. Deploy its manifest and Wasm together. The Local manifest omits marketplace screenshots so API 1.26 development hosts predating that metadata can parse it. A separate IDE
+in OpenIDEA Local. Deploy its manifest and Wasm together. The Local manifest omits the marketplace gallery. A separate IDE
 profile alone cannot isolate secrets on macOS. Local uses dedicated access
 and refresh secret names and a separate session key. Existing marketplace
 credentials stay in place. Sign in once in Local and verify that both

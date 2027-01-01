@@ -74,7 +74,8 @@ listenForReplies(message => {
     clearTimeout(focusTimer);
     if (focusedCheckout) focusTimer = setTimeout(followEditor, 150);
   }
-  if (message.event === "revisit" && message.window.every((n, i) => n === inboxWindow[i])) inboxReturn.revisit();
+  if (message.event === "windowFocused" ||
+      (message.event === "revisit" && message.window.every((n, i) => n === inboxWindow[i]))) inboxReturn.revisit();
   if (message.event === "contextChanged") scheduleRefresh(600, true);
   if (message.event === "command" && message.action === "confirmMcp") {
     // Rust retains the intent and asks for confirmation in a native dialog.
@@ -258,7 +259,7 @@ function deferListUpdate() {
     document.querySelector(".field-popup:not([hidden])") !== null;
 }
 const inboxReturn = onReviewReturn(
-  () => ready && connected && resume && refreshTicket == null && !deferListUpdate(),
+  () => ready && connected && resume && contextTimer == null && refreshTicket == null && !deferListUpdate(),
   () => act("revisit")
 );
 
@@ -270,8 +271,10 @@ function scheduleRefresh(delay, context = false) {
       return;
     }
     if (automatic && !context) armRefresh();
-    if (context) void act("context");
-    else if (automatic && resume) void act("tick");
+    if (context) {
+      contextTimer = undefined;
+      void act("context");
+    } else if (automatic && resume) void act("tick");
   }, delay);
   if (context) contextTimer = timer;
   else refreshTimer = timer;

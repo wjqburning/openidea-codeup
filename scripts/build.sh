@@ -8,7 +8,7 @@ case "${1-}" in
     out=target/local/plugin
     mkdir -p "$out"
     cp -R plugin/locales plugin/web plugin/mcp plugin/settings.schema.json "$out/"
-    # The Local API 1.26 host predates marketplace screenshot metadata.
+    # Local development does not need the marketplace gallery.
     awk '/^\[/{skip=($0=="[[screenshots]]")} !skip' plugin/plugin.toml |
       sed -e 's/^name = "oauth_/name = "local_oauth_/' \
         -e 's/^label = "Yunxiao browser sign-in"/label = "Yunxiao browser sign-in (Local)"/' \

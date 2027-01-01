@@ -2,7 +2,8 @@
 use super::*;
 use crate::{actions::stale, workspace};
 use openidea_plugin::{
-    ActionableDecoration, CardAction, Error, Event, Invocation, Position, Range, ReviewSide,
+    ActionableDecoration, CardAction, EditorNotice, Error, Event, Invocation, Position, Range,
+    ReviewSide,
 };
 use sha1::{Digest, Sha1};
 use std::{cell::Cell, path::Path};
@@ -88,7 +89,11 @@ impl Markers {
             // The host supports at most 50 concurrent editor sets per plugin.
             sets.truncate(50);
         });
-        for result in [host::clear_decorations(&set(session)), watch(session, None)] {
+        for result in [
+            host::clear_decorations(&set(session)),
+            host::clear_editor_notice(None, &set(session)),
+            watch(session, None),
+        ] {
             if let Err(e) = result {
                 host::log(openidea_plugin::LogLevel::Warn, &e.to_string());
             }
@@ -294,7 +299,11 @@ impl Editor {
                 }],
             });
         }
-        if !items.is_empty() {
+        // Only count threads that survived file, blob and range validation.
+        if let Some(first) = items
+            .iter()
+            .min_by_key(|item| (item.range.start.line, &item.actions[0].argument))
+        {
             watch(self.diff_session, Some(path)).map_err(|e| e.to_string())?;
             self.inline.displayed = Some(Displayed {
                 path: absolute,
@@ -304,6 +313,31 @@ impl Editor {
             {
                 self.inline.clear(self.diff_session);
                 return Err(e.to_string());
+            }
+            let count = items.len();
+            let number = r.mr.local_id;
+            let text = if host::locale().starts_with("zh") {
+                format!("!{number} · 本文件有 {count} 个待解决讨论")
+            } else {
+                let noun = if count == 1 {
+                    "discussion"
+                } else {
+                    "discussions"
+                };
+                format!("!{number} · {count} unresolved {noun} in this file")
+            };
+            let notice = EditorNotice {
+                level: "info".into(),
+                text,
+                icon: None,
+                actions: vec![CardAction {
+                    label: tr("Go to first discussion", "跳转到首条讨论").into(),
+                    ..first.actions[0].clone()
+                }],
+            };
+            // The host caps notices separately. Keep usable line markers at the limit.
+            if let Err(error) = host::set_editor_notice(path, &set(self.diff_session), &notice) {
+                host::log(openidea_plugin::LogLevel::Warn, &error.to_string());
             }
         }
         Ok(())
@@ -484,7 +518,7 @@ pub(crate) fn events(events: &[Event], ctx: &Invocation) {
     }
 }
 
-fn bound(editor: &Editor, ctx: &Invocation) -> bool {
+pub(super) fn bound(editor: &Editor, ctx: &Invocation) -> bool {
     // Restored tabs retain their original window nonce. Validate the tab's
     // project identity and the live inbox it was attached to independently.
     inbox::PaneId::new(ctx, editor.window).is_ok_and(|pane| {
@@ -612,6 +646,7 @@ mod tests {
             "editor.read",
             "events",
         ]);
+        host.set_declared_commands(&["open-thread"]);
         host.set_project_root(Some("/demo"));
         let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
         let mut r = ReviewState::new(&api, &mr).unwrap();
@@ -646,10 +681,18 @@ mod tests {
             .find(|c| c.path.as_deref() == Some(path))
             .unwrap();
         let editor = Editor::new(api, mr, "test-inline".into(), [0; 4], 9);
-        let e = &mut *editor.borrow_mut();
+        let mut e = editor.borrow_mut();
         enable(true);
         assert!(!e.inline.add("left", &c, index, ReviewSide::Left, 1, &r));
         assert!(e.inline.add("right", &c, index, ReviewSide::Right, 1, &r));
+        assert!(e.inline.add("outside", &c, index, ReviewSide::Right, 5, &r));
+        assert!(
+            e.inline
+                .add("other", &c, index + 1, ReviewSide::Right, 0, &r)
+        );
+        c.state = Some("DRAFT".into());
+        assert!(!e.inline.add("draft", &c, index, ReviewSide::Right, 0, &r));
+        c.state = Some("OPENED".into());
         c.resolved = Some(true);
         assert!(!e.inline.add("closed", &c, index, ReviewSide::Right, 1, &r));
         e.review = Some(r);
@@ -660,10 +703,72 @@ mod tests {
         let mark = &items.values().next().unwrap()[0];
         assert_eq!(mark.range.start.line, 1);
         assert_eq!(mark.actions[0].command, "open-thread");
+        let notices = host.editor_notices();
+        assert_eq!(notices.len(), 1);
+        let notice = notices.values().next().unwrap();
+        assert!(notice.text.contains("1 unresolved discussion in this file"));
+        assert_eq!(notice.actions[0].command, "open-thread");
+        assert_eq!(notice.actions[0].argument, mark.actions[0].argument);
+        drop(e);
+        EDITORS.with_borrow_mut(|tabs| tabs.insert("test-inline".into(), Some(editor.clone())));
+        let changed = |root: &str| {
+            events(
+                &[Event::DocumentChanged(openidea_plugin::DocumentChanged {
+                    project: Some(root.into()),
+                    path: path.into(),
+                    ..Default::default()
+                })],
+                &host.invocation(),
+            );
+        };
+        changed("/other");
+        assert_eq!(host.editor_notices(), notices);
+        changed("/demo");
+        assert!(host.editor_notices().is_empty());
+        assert!(host.actionable_decorations().is_empty());
+        EDITORS.with_borrow_mut(|tabs| tabs.remove("test-inline"));
+        let e = &mut *editor.borrow_mut();
+        c.resolved = Some(false);
+        assert!(e.inline.add(
+            "first",
+            &c,
+            index,
+            ReviewSide::Right,
+            0,
+            e.review.as_ref().unwrap()
+        ));
+        e.decorate(&project, path).unwrap();
+        let notices = host.editor_notices();
+        let notice = notices.values().next().unwrap();
+        assert!(
+            notice
+                .text
+                .contains("2 unresolved discussions in this file")
+        );
+        assert_eq!(
+            notice.actions[0].argument,
+            Some(json!(["9", e.revision, "first"]).to_string())
+        );
+        e.inline.clear(9);
+        host.set_locale("zh-CN");
+        e.decorate(&project, path).unwrap();
+        let notices = host.editor_notices();
+        let notice = notices.values().next().unwrap();
+        assert!(notice.text.contains("本文件有 2 个待解决讨论"));
+        assert_eq!(notice.actions[0].label, "跳转到首条讨论");
+        e.inline.clear(9);
+        host.set_declared_commands(&[]);
+        e.decorate(&project, path).unwrap();
+        assert!(host.editor_notices().is_empty());
+        assert_eq!(
+            host.actionable_decorations().values().next().unwrap().len(),
+            2
+        );
         host.type_in_editor("local edit");
         assert!(e.verify(&project, path, index, false).is_err());
         e.inline.reset(9);
         assert!(host.actionable_decorations().is_empty());
+        assert!(host.editor_notices().is_empty());
         // Simulate a hidden editor restoring its pre-resolution snapshot.
         host::set_actionable_decorations(path, &set(9), std::slice::from_ref(mark)).unwrap();
         events(

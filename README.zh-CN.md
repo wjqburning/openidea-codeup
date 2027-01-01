@@ -10,6 +10,8 @@
 
 **Codeup 0.6.0 Beta** 需要 [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) 或支持插件 API 1.26 的更新版本。
 
+**开发版**需要 OpenIDEA 0.1.64（API 1.27）。开启相应权限后，切回项目窗口会检查可见的评审，源文件顶部会显示待解决讨论数，可跳转到首条讨论。
+
 1. 在「设置 → 插件 → 插件市场」搜索 **Codeup**，确认发布者是 **wjqburning**，选择 0.6.0 版本的「安装」或「更新」。如果市场仍显示 0.5.0，可下载[已签名的 Beta 压缩包](https://github.com/wjqburning/openidea-codeup/releases/download/v0.6.0/wjqburning.codeup-0.6.0-beta.zip)，按[安装说明](docs/installation.md#install-the-signed-beta)校验并安装。压缩包内含本地市场索引、插件和截图。
 2. 打开 Git 远端指向 Codeup 的项目，在 **Codeup** 工具窗口选择「登录云效」，在浏览器中核对并确认授权。同一安装中的多个仓库共用一次登录。
 3. 从列表选择 MR，或用「云端搜索」输入标题、编号或链接。单击文件在当前页预览，双击文件打开独立 Diff 编辑器查看讨论。

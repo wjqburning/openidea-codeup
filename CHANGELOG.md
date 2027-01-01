@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Requires OpenIDEA 0.1.64 with plugin API 1.27. No new permissions are required.
+
+- Switching IDE windows checks the visible inbox and MR with the existing cooldown and edit safeguards when `events` is enabled.
+- With `events` and `editor.read`, a banner above matching source files shows the unresolved discussion count and opens the first marked line in the Diff.
+
 ## 0.6.0 Beta
 
 Requires OpenIDEA 0.1.63 or later with compatible plugin API 1.26. The publisher key, plugin permissions and Yunxiao OpenAPI host are unchanged.

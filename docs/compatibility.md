@@ -1,8 +1,12 @@
 # Host compatibility and release status
 
 **0.6.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
-Both builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
+The released builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
+
+## Development builds
+
+The connected, Local and preview builds now use the [OpenIDEA 0.1.64 SDK](https://github.com/l0ng-ai/openidea/tree/99fed337097be4a73edf4b25b7280c8b8c3fc14c/sdk/rust/openidea-plugin) and require API 1.27 for editor notices. The optional permissions are unchanged.
 
 ## Codeup 0.6.0 Beta
 

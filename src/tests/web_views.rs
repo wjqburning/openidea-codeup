@@ -497,12 +497,17 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
     event(ViewEvent::from_tab_visibility(&second, true));
     event(ViewEvent::from_tab_visibility(&first, false));
     assert_eq!(selection(), "mr:7:42");
+    let assert_revisit = |before: usize| {
+        let posted = host.tab_messages();
+        assert_eq!(posted.len(), before + 1);
+        assert_eq!(posted[before].1, second);
+        assert_eq!(posted[before].2, r#"{"event":"revisit"}"#);
+    };
     let messages = host.tab_messages().len();
+    Codeup.handle_events(&[window_focused()], &host.invocation());
+    assert_revisit(messages);
     inbox(json!({"id":30,"action":"revisit"}));
-    let posted = host.tab_messages();
-    assert_eq!(posted.len(), messages + 1);
-    assert_eq!(posted[messages].1, second);
-    assert_eq!(posted[messages].2, r#"{"event":"revisit"}"#);
+    assert_revisit(messages + 1);
     event(ViewEvent::from_tab_visibility(&first, true));
     event(ViewEvent::from_tab_visibility(&second, true));
     assert_eq!(selection(), "mr:7:42");
@@ -2960,6 +2965,28 @@ fn native_review_monitor_deduplicates_notifications_and_ignores_other_sessions()
     assert_eq!(host.notifications_with_actions().len(), 2);
 }
 
+fn window_focused() -> openidea_plugin::Event {
+    openidea_plugin::Event::Other {
+        kind: "window-focused".into(),
+        data: "{}".into(),
+    }
+}
+
+#[test]
+fn focus_burst_signals_the_webview_without_reading_or_arming_a_timer() {
+    let host = MockHost::install().with_capabilities(&["project.read", "events"]);
+    host.set_project_root(Some("/demo"));
+    Codeup.handle_events(&[window_focused(), window_focused()], &host.invocation());
+    let messages = host.view_messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].1, r#"{"event":"windowFocused"}"#);
+    assert!(host.requests().is_empty());
+    assert!(host.timers().is_empty());
+    host.set_project_root(None);
+    Codeup.handle_events(&[window_focused()], &host.invocation());
+    assert_eq!(host.view_messages().len(), 1);
+}
+
 #[test]
 fn repository_events_coalesce_and_close_only_the_matching_project() {
     use crate::view::inbox::PaneId;
@@ -2982,6 +3009,7 @@ fn repository_events_coalesce_and_close_only_the_matching_project() {
     Codeup.handle_events(
         &[
             Event::VcsChanged("/demo".into()),
+            window_focused(),
             Event::Other {
                 kind: "settings-changed".into(),
                 data: "{}".into(),
@@ -3016,7 +3044,8 @@ fn ide_events_require_consent_and_plain_branch_menu_checks_the_root() {
             EventKind::SettingsChanged,
             EventKind::VcsChanged,
             EventKind::ProjectClosed,
-            EventKind::EditorFocused
+            EventKind::EditorFocused,
+            EventKind::WindowFocused
         ]
         .into()
     );

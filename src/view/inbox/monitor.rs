@@ -215,6 +215,7 @@ pub(super) fn check(key: PaneId, id: u32, previous: Option<Snapshot>) {
 
 pub(crate) fn events(events: &[Event], ctx: &Invocation) {
     let mut refresh = false;
+    let mut focused = false;
     for event in events {
         match event {
             Event::Timer(id) if id.starts_with(TIMER) => {
@@ -263,11 +264,19 @@ pub(crate) fn events(events: &[Event], ctx: &Invocation) {
                     .is_some_and(|roots| roots.contains(root));
             }
             Event::Other { kind, .. } if kind == "settings-changed" => refresh = true,
+            Event::Other { kind, .. } if kind == "window-focused" => focused = true,
             _ => {}
         }
     }
-    if refresh && ctx.project().is_some() {
-        notify(json!({"event":"contextChanged"}));
+    if (refresh || focused) && ctx.project().is_some() {
+        if refresh {
+            notify(json!({"event":"contextChanged"}));
+        } else {
+            // The host delivers both messages only to the invoking window.
+            // The sidebar can be hidden while the MR editor is still visible.
+            notify(json!({"event":"windowFocused"}));
+            detail::window_focused(ctx);
+        }
     }
 }
 

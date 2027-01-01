@@ -10,6 +10,8 @@ Create, review and merge Alibaba Cloud Yunxiao Codeup merge requests (MRs) in Op
 
 **Codeup 0.6.0 Beta** requires [OpenIDEA 0.1.63](https://github.com/l0ng-ai/openidea/releases/tag/v0.1.63) or later with plugin API 1.26.
 
+**Development builds** require OpenIDEA 0.1.64 (API 1.27). They check visible reviews when you switch IDE windows and show a file banner with the unresolved discussion count and a shortcut to the first marked line.
+
 1. In **Settings → Plugins → Marketplace**, search for **Codeup** by **wjqburning**. Choose **Install** or **Update** for version 0.6.0. If the marketplace still shows 0.5.0, download the [signed Beta ZIP](https://github.com/wjqburning/openidea-codeup/releases/download/v0.6.0/wjqburning.codeup-0.6.0-beta.zip) and follow the [verification and installation steps](docs/installation.md#install-the-signed-beta). The ZIP includes the local catalog, plugin and screenshots.
 2. Open a project with a Codeup Git remote. In the **Codeup** tool window, choose **Sign in to Yunxiao** and review the grant in your browser. One sign-in covers all repositories in this installation.
 3. Select a request or use **Search Codeup** to look up a title, MR number or link. Click a file to preview it in the MR tab. Double-click to open a separate Diff editor with discussions.

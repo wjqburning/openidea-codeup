@@ -2757,10 +2757,15 @@ async function inboxStatusCache() {
   assert.deepEqual(await p.evaluate(()=>refreshes),[102,102,103,104]);
   assert.equal(await top(),320);
   await p.evaluate(() => {
+    window.revisits = 0;
+    const now = Date.now;
+    Date.now = () => now() + 16_000;
     for (let i=0; i<3; i++) receive(JSON.stringify({event:"contextChanged"}));
+    receive(JSON.stringify({event:"windowFocused"}));
   });
   await p.waitForFunction(() => window.contextReads > 0);
   assert.equal(await p.evaluate(() => window.contextReads),1);
+  assert.equal(await p.evaluate(() => revisits),0);
   // A partial receipt still represents a new MR. Refresh without losing scroll position.
   for (const [key, expected] of [["partial", 2], ["applied", 3]]) {
     await p.evaluate(key => receive(JSON.stringify({event:"command",action:"confirmMcp",key})), key);
@@ -2775,10 +2780,29 @@ async function inboxStatusCache() {
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
     receive(JSON.stringify({event:"revisit", window:inboxWindow}));
+    receive(JSON.stringify({event:"windowFocused"}));
   });
   await p.waitForFunction(() => refreshes.length === 5);
   assert.equal(await p.evaluate(() => revisits),1);
   assert.equal(await top(),320);
+  await p.evaluate(() => finish());
+  assert.equal(await top(),320);
+  await p.evaluate(() => {
+    receive(JSON.stringify({event:"windowFocused"}));
+    const now = Date.now;
+    Date.now = () => now() + 16_000;
+    quickFind.hidden = false;
+    receive(JSON.stringify({event:"windowFocused"}));
+  });
+  await p.waitForTimeout(450);
+  assert.equal(await p.evaluate(() => revisits),1);
+  await p.evaluate(() => {
+    quickFind.hidden = true;
+    receive(JSON.stringify({event:"windowFocused"}));
+    receive(JSON.stringify({event:"windowFocused"}));
+  });
+  await p.waitForFunction(() => refreshes.length === 6);
+  assert.equal(await p.evaluate(() => revisits),2);
   await p.evaluate(() => finish());
   assert.equal(await top(),320);
   await p.close();
