@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 Beta
 
-Requires OpenIDEA 0.1.64 with plugin API 1.27. No new permissions are required.
+Requires OpenIDEA 0.1.64 with plugin API 1.27. OpenIDEA 0.1.63 users can stay on [0.6.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.6.0). The publisher key, permissions and all 39 MCP tool names are unchanged.
 
 - Switching IDE windows checks the visible inbox and MR with the existing cooldown and edit safeguards when `events` is enabled.
 - With `events` and `editor.read`, a banner above matching source files shows the unresolved discussion count and opens the first marked line in the Diff.

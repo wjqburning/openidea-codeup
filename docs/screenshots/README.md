@@ -2,6 +2,12 @@
 
 [English](../../README.md) · [简体中文](../../README.zh-CN.md) · [Installation](../installation.md)
 
+## Editor discussions
+
+OpenIDEA 0.1.64 editor components rendered with sample TypeScript files and discussion data. The two banners count unresolved threads independently.
+
+![Reviewing two files with separate discussion counts and Diff shortcuts](editor-discussions.png)
+
 ## Review activity and inbox options
 
 Headless Chrome with simulated Codeup responses.

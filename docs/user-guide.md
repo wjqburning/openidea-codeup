@@ -285,7 +285,7 @@ In a trusted local project, open the MR, select a source version on the right an
 
 ### Editor discussions
 
-With **events** and **editor.read** enabled, load the overview activity or unresolved discussions. Choose **Open in editor** on a mapped, unresolved source comment or focus the corresponding file. In development builds for OpenIDEA 0.1.64, a banner shows the number of mapped unresolved discussions for this file and MR. Choose **Go to first discussion** to open the earliest marked line in the Diff. You can also use the line marker's hover action or run **Codeup: Open discussion in Diff** with the caret on the marked line to reply or resolve in the IDE Diff. Editing the document removes its markers and banner. Refocus the unchanged file to redisplay them.
+With **events** and **editor.read** enabled, load the overview activity or unresolved discussions. Choose **Open in editor** on a mapped, unresolved source comment or focus the corresponding file. A banner shows the number of mapped unresolved discussions for this file and MR. Choose **Go to first discussion** to open the earliest marked line in the Diff. You can also use the line marker's hover action or run **Codeup: Open discussion in Diff** with the caret on the marked line to reply or resolve in the IDE Diff. Editing the document removes its markers and banner. Refocus the unchanged file to redisplay them.
 
 Loading or refreshing discussions checks up to eight matching clean tabs in the current window, starting with the active tab. This also works with just one open file. Switching between files and discussions keeps the shortcuts active. Editing one file leaves the other files' markers intact. Focus another file to check it individually, including its unsaved text.
 
@@ -629,7 +629,7 @@ badge for the exact count. The badge updates with the MR details and discussion
 actions. The badge stays hidden when the count is zero or unavailable.
 
 Returning to the inbox or a visible MR tab checks for remote changes.
-With **events**, development builds also check the visible inbox and MR
+With **events**, Codeup also checks the visible inbox and MR
 when you switch back from another IDE window, even if focus lands outside
 the Codeup panel. Focus and visibility events within 15 seconds of a check
 are coalesced. This works

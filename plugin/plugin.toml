@@ -2,7 +2,7 @@ id = "wjqburning.codeup"
 name = "Codeup"
 icon = "web/codeup.svg"
 icon-dark = "web/codeup_dark.svg"
-version = "0.6.0"
+version = "0.7.0"
 categories = ["vcs"]
 license = "Apache-2.0"
 description = "Review Alibaba Cloud Codeup merge requests with embedded diffs and discussion actions."
@@ -15,6 +15,10 @@ path = "screenshots/native-review.png"
 alt = "Compare a merge request in the native file tree and diff"
 
 [[screenshots]]
+path = "screenshots/editor-discussions.png"
+alt = "See unresolved Codeup discussions in two source files and jump to the first marked line in each Diff"
+
+[[screenshots]]
 path = "screenshots/mcp-confirmation.png"
 alt = "Check the repository, branches and proposed title before approving an MCP edit"
 
@@ -25,10 +29,6 @@ alt = "Switch Codeup repositories or follow the current file"
 [[screenshots]]
 path = "screenshots/codeup-draft-review.png"
 alt = "Choose which private drafts to publish with a review"
-
-[[screenshots]]
-path = "screenshots/codeup-comparison-menu.png"
-alt = "Compare commits or review a revision in a separate Git worktree"
 
 [capabilities]
 required = ["project.read", "vcs.read", "storage", "secrets", "net:openapi-rdc.aliyuncs.com"]

@@ -1,12 +1,20 @@
 # Host compatibility and release status
 
-**0.6.0 Beta** requires OpenIDEA 0.1.63 or newer with compatible plugin API 1.26 support.
-The released builds pin the [SDK from v0.1.63](https://github.com/l0ng-ai/openidea/tree/7e204e15aed6c2305d36e565c8133a2b03639484/sdk/rust/openidea-plugin).
+**0.7.0 Beta** requires OpenIDEA 0.1.64 or later with compatible plugin API 1.27 support.
+The connected, Local and preview builds pin the [OpenIDEA 0.1.64 SDK](https://github.com/l0ng-ai/openidea/tree/99fed337097be4a73edf4b25b7280c8b8c3fc14c/sdk/rust/openidea-plugin).
+On OpenIDEA 0.1.63, keep [0.6.0 Beta](https://github.com/wjqburning/openidea-codeup/releases/tag/v0.6.0) for API 1.26.
+
+## Codeup 0.7.0 Beta
+
 The [signed release](installation.md#install-the-signed-beta) contains the connected plugin. The offline sample is built separately from source.
+The five required and six optional permissions are unchanged. Returning to the IDE checks visible reviews with `events`. Source file banners and markers also need `editor.read`.
 
-## Development builds
+The official OpenIDEA 0.1.64 macOS build installed the signed package from a local catalog. We checked both installation paths in a macOS VM and repeated them in isolated profiles on the host with read-only access to a sandbox repository. All installed 0.7.0 WebAssembly files matched the release build.
 
-The connected, Local and preview builds now use the [OpenIDEA 0.1.64 SDK](https://github.com/l0ng-ai/openidea/tree/99fed337097be4a73edf4b25b7280c8b8c3fc14c/sdk/rust/openidea-plugin) and require API 1.27 for editor notices. The optional permissions are unchanged.
+- **Clean install.** Codeup started with the five required permissions and all six optional permissions off. The inbox listed 16 requests. Opening a closed request showed two discussions and the native Diff for a changed file.
+- **Upgrade from 0.6.0.** Updating in place preserved `events` and `editor.read` and kept the other four optional permissions off. The existing sign-in and closed-request filter still worked. Two source files each showed one unresolved discussion. Both shortcuts opened the correct line in the native Diff, and both banners were present after refreshing the request.
+
+In OpenIDEA Local, a linked development build restored a single file's banner on refresh. In a split editor, switching between discussions and files preserved both shortcuts. Each opened the corresponding discussion in the native Diff. Closing one MR removed only its own markers.
 
 ## Codeup 0.6.0 Beta
 
