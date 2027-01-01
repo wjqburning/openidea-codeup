@@ -272,9 +272,11 @@ pub(crate) fn events(events: &[Event], ctx: &Invocation) {
         if refresh {
             notify(json!({"event":"contextChanged"}));
         } else {
-            // The host delivers both messages only to the invoking window.
-            // The sidebar can be hidden while the MR editor is still visible.
             notify(json!({"event":"windowFocused"}));
+        }
+        // Context refresh replaces the sidebar event, but a visible MR may
+        // be the only mounted view when the window regains focus.
+        if focused {
             detail::window_focused(ctx);
         }
     }

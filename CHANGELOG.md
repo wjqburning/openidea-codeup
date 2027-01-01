@@ -6,7 +6,8 @@ Requires OpenIDEA 0.1.64 with plugin API 1.27. No new permissions are required.
 
 - Switching IDE windows checks the visible inbox and MR with the existing cooldown and edit safeguards when `events` is enabled.
 - With `events` and `editor.read`, a banner above matching source files shows the unresolved discussion count and opens the first marked line in the Diff.
-- When discussions span several open files, Codeup checks their contents in batches and keeps each file's markers and banner independent.
+- Refreshing discussions restores markers in matching open files, including a single tab. Codeup watches files before reading their contents and keeps each file's markers and banner independent.
+- Switching between files and discussions keeps valid editor shortcuts working. Changing the comparison or editing the file invalidates old shortcuts.
 
 ## 0.6.0 Beta
 

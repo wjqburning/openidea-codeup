@@ -24,19 +24,15 @@ thread_local! {
 
 // Subscriptions replace the entire set. Keep other open reviews subscribed,
 // and never interpret a Git filename as a user-supplied wildcard.
-fn watch(session: u64, files: &[Displayed]) -> Result<(), Error> {
+fn watch<'a>(session: u64, files: impl Iterator<Item = &'a Displayed>) -> Result<(), Error> {
     WATCHED.with_borrow_mut(|paths| {
         let mut next = paths.clone();
         next.remove(&session);
-        for file in files {
-            let mut literal = String::new();
-            for c in file.relative.chars() {
-                match c {
-                    '*' | '?' | '[' | ']' | '{' | '}' => literal.push_str(&format!("[{c}]")),
-                    _ => literal.push(c),
-                }
-            }
-            next.entry(session).or_default().push(literal);
+        let mut filters: Vec<_> = files.flat_map(|f| f.filters.iter().cloned()).collect();
+        filters.sort_unstable();
+        filters.dedup();
+        if !filters.is_empty() {
+            next.insert(session, filters);
         }
         if next == *paths {
             return Ok(());
@@ -73,7 +69,22 @@ struct Marker {
     text: String,
 }
 
+fn literal(path: &str) -> String {
+    let mut glob = String::new();
+    for c in path.chars() {
+        match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => glob.push_str(&format!("[{c}]")),
+            _ => glob.push(c),
+        }
+    }
+    glob
+}
+
+#[derive(Clone)]
 struct Displayed {
+    token: u64,
+    filters: Vec<String>,
+    oid: String,
     path: PathBuf,
     relative: String,
     file: usize,
@@ -83,14 +94,15 @@ struct Displayed {
 pub(super) struct Markers {
     pending: HashMap<String, Marker>,
     displayed: Vec<Displayed>,
+    next_token: u64,
 }
 
 fn set(session: u64) -> String {
     format!("codeup-{session:x}")
 }
 
-fn lines(session: u64, file: usize) -> String {
-    format!("codeup-{session:x}-{file:x}")
+fn lines(session: u64, token: u64) -> String {
+    format!("codeup-{session:x}-{token:x}")
 }
 
 fn warn(e: Error) {
@@ -102,7 +114,7 @@ impl Markers {
         self.clear(session);
         self.pending.clear();
     }
-    fn clear(&mut self, session: u64) {
+    pub(super) fn clear(&mut self, session: u64) {
         if self.displayed.is_empty() {
             return;
         }
@@ -112,17 +124,16 @@ impl Markers {
         if let Err(e) = host::clear_editor_notice(None, &set(session)) {
             warn(e);
         }
-        if let Err(e) = watch(session, &[]) {
+        if let Err(e) = watch(session, std::iter::empty()) {
             warn(e);
         }
     }
     fn retire_lines(session: u64, display: Displayed) {
-        let id = lines(session, display.file);
+        let id = lines(session, display.token);
         if let Err(e) = host::clear_decorations(&id) {
             warn(e);
         }
         RETIRED.with_borrow_mut(|sets| {
-            sets.retain(|(path, old)| *path != display.path || *old != id);
             sets.push_front((display.path, id));
             // The host supports at most 50 concurrent editor sets per plugin.
             sets.truncate(50);
@@ -130,11 +141,15 @@ impl Markers {
     }
     fn remove(&mut self, session: u64, index: usize) {
         let display = self.displayed.remove(index);
-        if let Err(e) = host::clear_editor_notice(Some(&display.relative), &set(session)) {
+        if let Some(path) = display.path.to_str()
+            && let Err(e) = host::clear_editor_notice(Some(path), &set(session))
+        {
             warn(e);
         }
         Self::retire_lines(session, display);
-        if let Err(e) = watch(session, &self.displayed) {
+    }
+    fn sync(&self, session: u64) {
+        if let Err(e) = watch(session, self.displayed.iter()) {
             warn(e);
         }
     }
@@ -223,6 +238,9 @@ impl Editor {
         file: usize,
     ) -> ResultOf<&str> {
         let r = self.review.as_ref().ok_or_else(stale)?;
+        if matches!(r.mode, Mode::Commit(..)) {
+            return Err(stale());
+        }
         let change = r
             .files
             .as_ref()
@@ -248,14 +266,17 @@ impl Editor {
         change.new_object_id.as_deref().ok_or_else(mismatch)
     }
 
-    fn verify(
-        &self,
+    fn verify(&self, project: &openidea_plugin::Project, path: &str, file: usize) -> ResultOf<()> {
+        let expected = self.expected_blob(project, path, file)?;
+        Self::read_source(project, path, expected, false).map(drop)
+    }
+
+    fn read_source(
         project: &openidea_plugin::Project,
         path: &str,
-        file: usize,
+        expected: &str,
         opening: bool,
     ) -> ResultOf<String> {
-        let expected = self.expected_blob(project, path, file)?;
         let text = if opening
             && !host::open_editors()
                 .map_err(|e| e.to_string())?
@@ -272,65 +293,157 @@ impl Editor {
         Ok(text)
     }
 
-    pub(super) fn open_source(&mut self, key: &str) -> ResultOf<()> {
-        let mark = self.inline.pending.get(key).ok_or_else(stale)?;
-        let project = host::invoking_project().ok_or_else(stale)?;
-        let path = self.source_path(&project, mark.file)?;
-        let text = self.verify(&project, &path, mark.file, true)?;
-        let range = line_range(&text, mark.line).ok_or_else(stale)?;
-        let file = mark.file;
-        host::open_editor_as_text(&path, Some(range)).map_err(|e| e.to_string())?;
-        // Focusing an already open file need not emit another focus event.
-        self.display(&project, &[(file, &path, &text)])
+    // A tab's lifetime is independent of the WebView revision. Reusing a
+    // file index in another comparison must never revive an old action.
+    fn candidate(
+        &mut self,
+        project: &openidea_plugin::Project,
+        root: &str,
+        path: &str,
+        file: usize,
+    ) -> ResultOf<Displayed> {
+        let oid = self.expected_blob(project, path, file)?.to_owned();
+        self.inline.next_token += 1;
+        Ok(Displayed {
+            path: Path::new(root).join(path),
+            relative: path.to_owned(),
+            filters: vec![literal(path)],
+            file,
+            oid,
+            token: self.inline.next_token,
+        })
     }
 
-    fn marked_file(&self, path: &str) -> Option<usize> {
-        let files = self.review.as_ref()?.files.as_ref()?;
+    // The host filters edits at enqueue time. Reserve the paths before
+    // reading, then keep only successfully published files on every exit.
+    fn with_watches(
+        &mut self,
+        mut sources: Vec<Displayed>,
+        read: impl FnOnce(&mut Self, &[Displayed]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let session = self.diff_session;
+        for project in host::projects()? {
+            let root = project.root()?;
+            for source in &mut sources {
+                if let Ok(relative) = source.path.strip_prefix(&root)
+                    && let Some(path) = relative.to_str()
+                    && path != source.relative
+                {
+                    source.filters.push(literal(path));
+                }
+            }
+        }
+        let reserve =
+            |batch: &[Displayed]| watch(session, self.inline.displayed.iter().chain(batch));
+        let mut result = Ok(());
+        if let Err(error) = reserve(&sources) {
+            if sources.len() == 1 {
+                return Err(error);
+            }
+            // Invalid paths and the plugin-wide filter limit are local to
+            // the rejected additions. Preserve earlier tabs and other MRs.
+            let mut accepted = Vec::new();
+            for source in sources {
+                accepted.push(source);
+                if let Err(e) = reserve(&accepted) {
+                    accepted.pop();
+                    result = Err(e);
+                }
+            }
+            sources = accepted;
+        }
+        if !sources.is_empty() {
+            result = read(self, &sources).and(result);
+        }
+        self.inline.sync(session);
+        result
+    }
+
+    pub(super) fn open_source(&mut self, key: &str) -> ResultOf<()> {
+        let mark = self.inline.pending.get(key).ok_or_else(stale)?;
+        let (file, line) = (mark.file, mark.line);
+        let project = host::invoking_project().ok_or_else(stale)?;
+        let path = self.source_path(&project, file)?;
+        let root = project.root().map_err(|e| e.to_string())?;
+        self.single(&project, &root, &path, file, Some(line))
+    }
+
+    fn marked_files(&self) -> HashMap<&str, usize> {
+        let Some(files) = self.review.as_ref().and_then(|r| r.files.as_ref()) else {
+            return HashMap::new();
+        };
         self.inline
             .pending
             .values()
-            .map(|m| m.file)
-            .filter(|&index| {
-                files
-                    .changes
-                    .get(index)
-                    .is_some_and(|c| Path::new(path).ends_with(c.name()))
-            })
-            .max_by_key(|&index| files.changes[index].name().len())
+            .filter_map(|m| Some((files.changes.get(m.file)?.name(), m.file)))
+            .collect()
+    }
+
+    fn file_at(&self, root: &str, path: &str, marked: &HashMap<&str, usize>) -> Option<usize> {
+        let checkout = self.api.checkout.as_ref().map_or(root, |c| &c.root);
+        let absolute = Path::new(root).join(path);
+        marked
+            .get(absolute.strip_prefix(checkout).ok()?.to_str()?)
+            .copied()
     }
 
     fn decorate(&mut self, project: &openidea_plugin::Project, path: &str) -> ResultOf<()> {
-        let Some(file) = self.marked_file(path) else {
+        let root = project.root().map_err(|e| e.to_string())?;
+        let Some(file) = self.file_at(&root, path, &self.marked_files()) else {
             return Ok(());
         };
-        let Ok(text) = self.verify(project, path, file, false) else {
-            if let Some(i) = self
-                .inline
-                .displayed
-                .iter()
-                .position(|d| d.relative == path)
-            {
-                self.inline.remove(self.diff_session, i);
-            }
-            return Ok(());
-        };
-        self.display(project, &[(file, path, &text)])
+        self.single(project, &root, path, file, None)
     }
 
-    // Only warm already open tabs when discussions span multiple files. Dirty
-    // buffers use the window-specific document API on focus or explicit open.
-    pub(super) fn decorate_open(&mut self) {
-        let Some(first) = self.inline.pending.values().next() else {
-            return;
+    fn single(
+        &mut self,
+        project: &openidea_plugin::Project,
+        root: &str,
+        path: &str,
+        file: usize,
+        open: Option<u32>,
+    ) -> ResultOf<()> {
+        let source = match self.candidate(project, root, path, file) {
+            Ok(source) => source,
+            Err(e) => {
+                self.forget(file);
+                self.inline.sync(self.diff_session);
+                return if open.is_some() { Err(e) } else { Ok(()) };
+            }
         };
-        if self.inline.pending.values().all(|m| m.file == first.file) {
+        self.with_watches(vec![source], |editor, sources| {
+            let source = &sources[0];
+            let text = match Self::read_source(project, path, &source.oid, open.is_some()) {
+                Ok(text) => text,
+                Err(error) => {
+                    editor.forget(file);
+                    return if open.is_some() {
+                        Err(Error::Failed(error))
+                    } else {
+                        Ok(())
+                    };
+                }
+            };
+            if let Some(line) = open {
+                let range = line_range(&text, line).ok_or(Error::Stale)?;
+                host::open_editor_as_text(path, Some(range))?;
+            }
+            editor.display(source, &text)
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn decorate_open(&mut self) {
+        if self.inline.pending.is_empty() {
             return;
         }
         let Some(project) = host::invoking_project() else {
             return;
         };
-        let result = host::open_editors().and_then(|editors| self.batch(&project, editors));
-        if let Err(e) = result {
+        if let Err(e) = host::open_editors().and_then(|editors| self.batch(&project, editors)) {
             warn(e);
         }
     }
@@ -340,127 +453,90 @@ impl Editor {
         project: &openidea_plugin::Project,
         mut editors: Vec<openidea_plugin::OpenEditor>,
     ) -> Result<(), Error> {
-        let Some(files) = self.review.as_ref().and_then(|r| r.files.as_ref()) else {
-            return Ok(());
-        };
-        editors.retain(|e| !e.dirty);
-        if editors.len() < 2 {
-            return Ok(());
-        }
         let root = project.root()?;
-        let checkout = self
-            .api
-            .checkout
-            .as_ref()
-            .map_or(root.as_str(), |c| &c.root);
-        let marked: HashMap<_, _> = self
-            .inline
-            .pending
-            .values()
-            .filter_map(|m| Some((files.changes.get(m.file)?.name(), m.file)))
-            .collect();
+        let marked = self.marked_files();
         editors.sort_by_key(|e| !e.active);
-        let mut candidates = Vec::new();
-        for editor in &editors {
-            let Some(path) = relative_to(&root, &editor.path) else {
-                continue;
-            };
-            let absolute = Path::new(&root).join(path);
-            let Some(&file) = absolute
-                .strip_prefix(checkout)
-                .ok()
-                .and_then(|p| p.to_str())
-                .and_then(|p| marked.get(p))
-            else {
-                continue;
-            };
-            if candidates.iter().any(|&(i, _, _)| i == file) {
-                continue;
-            }
-            if let Ok(oid) = self.expected_blob(project, path, file) {
-                candidates.push((file, path, oid.to_owned()));
-                if candidates.len() == OPEN_LIMIT {
+        let mut matching = Vec::new();
+        for editor in editors.iter().filter(|e| !e.dirty) {
+            if let Some(path) = relative_to(&root, &editor.path)
+                && let Some(file) = self.file_at(&root, path, &marked)
+                && !matching.iter().any(|&(_, i)| i == file)
+            {
+                matching.push((path, file));
+                if matching.len() == OPEN_LIMIT {
                     break;
                 }
             }
         }
-        if candidates.len() < 2 {
-            return Ok(());
-        }
-        self.read_batch(project, &candidates)
+        let candidates = matching
+            .into_iter()
+            .filter_map(|(path, file)| self.candidate(project, &root, path, file).ok())
+            .collect();
+        self.with_watches(candidates, |editor, sources| {
+            editor.read_batch(project, sources)
+        })
     }
 
     fn read_batch(
         &mut self,
         project: &openidea_plugin::Project,
-        candidates: &[(usize, &str, String)],
+        candidates: &[Displayed],
     ) -> Result<(), Error> {
-        let paths: Vec<_> = candidates.iter().map(|&(_, path, _)| path).collect();
+        let paths: Vec<_> = candidates.iter().map(|s| s.relative.as_str()).collect();
         let texts = match project.read_files(&paths) {
             // API 1.27 limits the combined result to 16 MiB. Process each
             // half independently so the first half's text is dropped.
             Err(Error::Invalid(_)) if paths.len() > 1 => {
                 let (left, right) = candidates.split_at(paths.len() / 2);
-                self.read_batch(project, left)?;
-                return self.read_batch(project, right);
+                return self
+                    .read_batch(project, left)
+                    .and(self.read_batch(project, right));
             }
             result => result?,
         };
-        let verified: Vec<_> = candidates
-            .iter()
-            .zip(&texts)
-            .filter_map(|((file, path, oid), text)| {
-                let text = text.as_deref()?;
-                blob_matches(text, Some(oid)).then_some((*file, *path, text))
-            })
-            .collect();
-        self.display(project, &verified).map_err(Error::Failed)
-    }
-
-    fn display(
-        &mut self,
-        project: &openidea_plugin::Project,
-        matches: &[(usize, &str, &str)],
-    ) -> ResultOf<()> {
-        if matches.is_empty() {
-            return Ok(());
-        }
-        let root = project.root().map_err(|e| e.to_string())?;
-        let session = self.diff_session;
-        for &(file, path, _) in matches {
-            if let Some(i) = self.inline.displayed.iter().position(|d| d.file == file) {
-                self.inline.displayed.remove(i);
-            } else if self.inline.displayed.len() == OPEN_LIMIT {
-                self.inline.remove(session, 0);
-            }
-            self.inline.displayed.push(Displayed {
-                path: Path::new(&root).join(path),
-                relative: path.to_owned(),
-                file,
-            });
-        }
-        if let Err(e) = watch(session, &self.inline.displayed) {
-            self.inline.clear(session);
-            return Err(e.to_string());
-        }
         let mut result = Ok(());
-        for &(file, path, text) in matches {
-            let painted = self.paint(path, file, text);
-            if !matches!(painted, Ok(true))
-                && let Some(i) = self.inline.displayed.iter().position(|d| d.file == file)
+        for (source, text) in candidates.iter().zip(texts) {
+            if let Some(text) = text
+                && blob_matches(&text, Some(&source.oid))
             {
-                self.inline.remove(session, i);
+                result = result.and(self.display(source, &text));
+            } else {
+                self.forget(source.file);
             }
-            result = result.and(painted.map(|_| ()));
         }
         result
     }
 
-    fn paint(&self, path: &str, file: usize, text: &str) -> ResultOf<bool> {
+    fn forget(&mut self, file: usize) {
+        if let Some(i) = self.inline.displayed.iter().position(|d| d.file == file) {
+            self.inline.remove(self.diff_session, i);
+        }
+    }
+
+    fn display(&mut self, source: &Displayed, text: &str) -> Result<(), Error> {
+        if let Some(live) = self
+            .inline
+            .displayed
+            .iter_mut()
+            .find(|d| d.path == source.path && d.file == source.file && d.oid == source.oid)
+        {
+            live.filters.clone_from(&source.filters);
+            return Ok(());
+        }
+        if self.paint(source, text).map_err(Error::Failed)? {
+            if self.inline.displayed.len() == OPEN_LIMIT {
+                self.inline.remove(self.diff_session, 0);
+            }
+            self.inline.displayed.push(source.clone());
+        }
+        Ok(())
+    }
+
+    fn paint(&self, source: &Displayed, text: &str) -> ResultOf<bool> {
         let r = self.review.as_ref().ok_or_else(stale)?;
         let mut items = vec![];
         for (key, mark) in &self.inline.pending {
-            if file != mark.file {
+            if source.file != mark.file {
                 continue;
             }
             let Some(range) = line_range(text, mark.line) else {
@@ -483,7 +559,7 @@ impl Editor {
                     tooltip: None,
                     command: "open-thread".into(),
                     argument: Some(
-                        json!([self.diff_session.to_string(), self.revision, key]).to_string(),
+                        json!([self.diff_session.to_string(), source.token, key]).to_string(),
                     ),
                 }],
             });
@@ -493,10 +569,9 @@ impl Editor {
             .iter()
             .min_by_key(|item| (item.range.start.line, &item.actions[0].argument))
         {
-            let id = lines(self.diff_session, file);
+            let id = lines(self.diff_session, source.token);
+            let path = &source.relative;
             host::set_actionable_decorations(path, &id, &items).map_err(|e| e.to_string())?;
-            // A new comparison may reuse a file slot before the tab is focused.
-            RETIRED.with_borrow_mut(|sets| sets.retain(|(_, old)| old != &id));
             let count = items.len();
             let number = r.mr.local_id;
             let text = if host::locale().starts_with("zh") {
@@ -619,16 +694,24 @@ pub(in crate::view) async fn prepare(
         if e.inline.pending.is_empty() {
             return Ok(());
         }
-        e.decorate_open();
-        if let (Some(project), Some(path)) = (host::invoking_project(), focused)
-            && let Some(path) = relative(&project, path)
-            && !e.inline.displayed.iter().any(|d| d.relative == path)
-        {
-            e.decorate(&project, &path)?;
-        }
     }
-    EDITORS.with_borrow_mut(|tabs| tabs.insert(key, Some(session)));
+    register_background(session, focused);
     Ok(())
+}
+
+fn register_background(session: Session, focused: Option<&str>) {
+    // Register the owner before the first host write. A failed focus
+    // fallback must not orphan markers on successfully decorated siblings.
+    let mut e = session.borrow_mut();
+    EDITORS.with_borrow_mut(|tabs| tabs.insert(e.tab_key.clone(), Some(session.clone())));
+    e.decorate_open();
+    if let (Some(project), Some(path)) = (host::invoking_project(), focused)
+        && let Some(path) = relative(&project, path)
+        && !e.inline.displayed.iter().any(|d| d.relative == path)
+        && let Err(error) = e.decorate(&project, &path)
+    {
+        host::log(openidea_plugin::LogLevel::Warn, &error);
+    }
 }
 
 pub(crate) fn events(events: &[Event], ctx: &Invocation) {
@@ -675,6 +758,7 @@ pub(crate) fn events(events: &[Event], ctx: &Invocation) {
                         )
                     }) {
                         editor.inline.remove(session, i);
+                        editor.inline.sync(session);
                     }
                     continue;
                 }
@@ -721,7 +805,7 @@ pub(super) fn bound(editor: &Editor, ctx: &Invocation) -> bool {
         .is_some_and(|list| matches!(&*list.borrow(), Ok(Some(i)) if i.api.same_scope(&editor.api)))
 }
 
-fn at_cursor(ctx: &Invocation) -> Result<(String, u32, String), Error> {
+fn at_cursor(ctx: &Invocation) -> Result<(String, u64, String), Error> {
     let project = ctx.project().ok_or(Error::Stale)?;
     let source = ctx.editor().ok_or(Error::Stale)?;
     let path = Path::new(&project.root()?).join(source.path());
@@ -753,7 +837,7 @@ fn at_cursor(ctx: &Invocation) -> Result<(String, u32, String), Error> {
                     .into(),
                 ));
             }
-            found = Some((e.diff_session.to_string(), e.revision, key.clone()));
+            found = Some((e.diff_session.to_string(), display.token, key.clone()));
         }
         found.ok_or_else(|| {
             Error::Failed(
@@ -768,7 +852,7 @@ fn at_cursor(ctx: &Invocation) -> Result<(String, u32, String), Error> {
 }
 
 pub(crate) fn jump(ctx: &Invocation, arg: Option<&str>) -> Result<(), Error> {
-    let (id, revision, key) = match arg {
+    let (id, token, key) = match arg {
         Some(arg) => serde_json::from_str(arg).map_err(|_| Error::Stale)?,
         None => at_cursor(ctx)?,
     };
@@ -786,24 +870,23 @@ pub(crate) fn jump(ctx: &Invocation, arg: Option<&str>) -> Result<(), Error> {
     let path = relative(&project, &ctx.editor().ok_or(Error::Stale)?.path()).ok_or(Error::Stale)?;
     let absolute = Path::new(&project.root()?).join(&path);
     if !bound(editor, ctx)
-        || editor.revision != revision
         || !editor
             .inline
             .displayed
             .iter()
-            .any(|d| d.file == mark.file && d.path == absolute)
+            .any(|d| d.token == token && d.file == mark.file && d.path == absolute)
     {
         return Err(Error::Stale);
     }
     editor
-        .verify(&project, &path, mark.file, false)
+        .verify(&project, &path, mark.file)
         .map_err(Error::Failed)?;
     let anchor = (mark.file, ReviewSide::Right, mark.line);
     editor
         .review
         .as_mut()
         .ok_or(Error::Stale)?
-        .open_thread_at(&editor.api, editor.diff_session, revision, anchor)
+        .open_thread_at(&editor.api, editor.diff_session, editor.revision, anchor)
         .map_err(Error::Failed)
 }
 
@@ -813,289 +896,4 @@ pub(crate) fn tab_bound(key: &str, ctx: &Invocation) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use openidea_plugin::{OpenEditor, mock::MockHost};
-
-    const PRICE: &str = "src/cart/price.ts";
-    const TEST: &str = "tests/price.test.ts";
-    const TEXT: &str = "a\n😀b\n";
-    const OID: &str = "85d955b85e6842240467d22b75aa0e2d35baebfe";
-
-    fn fixture() -> (MockHost, Session, ReviewState, Comment, usize) {
-        let (host, api) = crate::tests::wire();
-        let host = host.with_capabilities(&[
-            "net:openapi-rdc.aliyuncs.com",
-            "storage",
-            "secrets",
-            "vcs.read",
-            "project.read",
-            "editor.read",
-            "events",
-        ]);
-        host.set_declared_commands(&["open-thread"]);
-        host.set_project_root(Some("/demo"));
-        let mr = api.list(&ListQuery::default(), 1).unwrap().rows.remove(0);
-        let mut r = ReviewState::new(&api, &mr).unwrap();
-        r.mr.detail_url = format!(
-            "https://codeup.aliyun.com/sample/cart/change/{}",
-            mr.local_id
-        );
-        r.load_tree(&api).unwrap();
-        let files = r.files.as_mut().unwrap();
-        let index = files
-            .changes
-            .iter()
-            .position(|c| c.name() == PRICE)
-            .unwrap();
-        files.changes[index].new_object_id = Some(OID.into());
-        host.add_file(PRICE, TEXT);
-        host.open_editor(PRICE, "text", TEXT, &[]);
-        host.set_vcs_repositories(vec![openidea_plugin::RepositoryInfo {
-            root: "/demo".into(),
-            commit: Some(r.pair.right.commit_id.clone()),
-            remotes: vec![(
-                "origin".into(),
-                "git@codeup.aliyun.com:sample/cart.git".into(),
-            )],
-            ..Default::default()
-        }]);
-        let c = api
-            .comments(&mr, true)
-            .unwrap()
-            .into_iter()
-            .find(|c| c.path.as_deref() == Some(PRICE))
-            .unwrap();
-        let editor = Editor::new(api, mr, "test-inline".into(), [0; 4], 9);
-        enable(true);
-        (host, editor, r, c, index)
-    }
-
-    fn tab(path: &str) -> OpenEditor {
-        OpenEditor {
-            path: path.into(),
-            language: "text".into(),
-            dirty: false,
-            active: false,
-        }
-    }
-
-    fn pair() -> (MockHost, Session) {
-        let (host, editor, mut r, c, first) = fixture();
-        let changes = &mut r.files.as_mut().unwrap().changes;
-        let second = changes.iter().position(|c| c.name() == TEST).unwrap();
-        changes[second].new_object_id = Some(OID.into());
-        host.add_file(TEST, TEXT);
-        {
-            let mut e = editor.borrow_mut();
-            for (name, file) in [(PRICE, first), (TEST, second)] {
-                assert!(e.inline.add(name, &c, file, ReviewSide::Right, 1, &r));
-            }
-            e.review = Some(r);
-        }
-        (host, editor)
-    }
-
-    #[test]
-    fn open_files_keep_separate_actions_and_invalidate_independently() {
-        let (host, editor) = pair();
-        let project = host.invocation().project().unwrap();
-        editor
-            .borrow_mut()
-            .batch(
-                &project,
-                vec![tab(PRICE), tab(TEST), tab(&format!("/demo/{PRICE}"))],
-            )
-            .unwrap();
-        assert_eq!(host.path_subscriptions()["document-changed"], [PRICE, TEST]);
-        assert_eq!(host.actionable_decorations().len(), 2);
-        let notices = host.editor_notices();
-        assert_eq!(notices.len(), 2);
-        for path in [PRICE, TEST] {
-            assert_eq!(
-                notices[&(set(9), format!("/demo/{path}"))].actions[0].argument,
-                Some(json!(["9", editor.borrow().revision, path]).to_string())
-            );
-        }
-        EDITORS.with_borrow_mut(|tabs| tabs.insert("test-inline".into(), Some(editor.clone())));
-        events(
-            &[Event::DocumentChanged(openidea_plugin::DocumentChanged {
-                project: Some("/demo".into()),
-                path: PRICE.into(),
-                ..Default::default()
-            })],
-            &host.invocation(),
-        );
-        assert_eq!(host.path_subscriptions()["document-changed"], [TEST]);
-        assert_eq!(host.actionable_decorations().len(), 1);
-        assert_eq!(host.editor_notices().len(), 1);
-        assert!(
-            host.editor_notices()
-                .contains_key(&(set(9), format!("/demo/{TEST}")))
-        );
-        events(&[Event::VcsChanged("/demo".into())], &host.invocation());
-        assert!(host.actionable_decorations().is_empty());
-        assert!(host.editor_notices().is_empty());
-        EDITORS.with_borrow_mut(|tabs| tabs.remove("test-inline"));
-        enable(false);
-    }
-
-    #[test]
-    fn batch_skips_dirty_outside_and_unrelated_tabs_and_rejects_changed_buffers() {
-        let (host, editor) = pair();
-        let project = host.invocation().project().unwrap();
-        let e = &mut *editor.borrow_mut();
-        e.batch(
-            &project,
-            vec![
-                tab(PRICE),
-                tab("README.md"),
-                tab(&format!("/other/{TEST}")),
-                OpenEditor {
-                    dirty: true,
-                    ..tab(TEST)
-                },
-            ],
-        )
-        .unwrap();
-        assert!(host.editor_notices().is_empty());
-        // An edit can land after open_editors reports the tab as clean.
-        host.type_in_editor("unsaved");
-        e.batch(&project, vec![tab(PRICE), tab(TEST)]).unwrap();
-        assert_eq!(host.path_subscriptions()["document-changed"], [TEST]);
-        assert_eq!(host.editor_notices().len(), 1);
-        e.inline.reset(9);
-        enable(false);
-    }
-
-    #[test]
-    fn oversized_batch_keeps_valid_sibling() {
-        let (host, editor) = pair();
-        let project = host.invocation().project().unwrap();
-        host.add_file(TEST, &"x".repeat(16 << 20));
-        assert!(matches!(
-            project.read_files(&[TEST, PRICE]),
-            Err(Error::Invalid(_))
-        ));
-        let mut e = editor.borrow_mut();
-        e.batch(&project, vec![tab(TEST), tab(PRICE)]).unwrap();
-        assert_eq!(host.path_subscriptions()["document-changed"], [PRICE]);
-        assert_eq!(host.editor_notices().len(), 1);
-        e.inline.reset(9);
-        enable(false);
-    }
-
-    #[test]
-    fn exact_blob_and_utf16_coordinates_guard_editor_actions() {
-        assert!(blob_matches(TEXT, Some(OID)));
-        assert!(!blob_matches("a\nb\n", Some(OID)));
-        assert!(!blob_matches(TEXT, None));
-        assert_eq!(line_range(TEXT, 1).unwrap().end.character, 3);
-        assert!(line_range(TEXT, 2).is_none());
-        let (host, editor, r, mut c, index) = fixture();
-        let path = PRICE;
-        let mut e = editor.borrow_mut();
-        assert!(!e.inline.add("left", &c, index, ReviewSide::Left, 1, &r));
-        assert!(e.inline.add("right", &c, index, ReviewSide::Right, 1, &r));
-        assert!(e.inline.add("outside", &c, index, ReviewSide::Right, 5, &r));
-        assert!(
-            e.inline
-                .add("other", &c, index + 1, ReviewSide::Right, 0, &r)
-        );
-        c.state = Some("DRAFT".into());
-        assert!(!e.inline.add("draft", &c, index, ReviewSide::Right, 0, &r));
-        c.state = Some("OPENED".into());
-        c.resolved = Some(true);
-        assert!(!e.inline.add("closed", &c, index, ReviewSide::Right, 1, &r));
-        e.review = Some(r);
-        let project = host.invocation().project().unwrap();
-        e.verify(&project, path, index, false).unwrap();
-        e.decorate(&project, path).unwrap();
-        let items = host.actionable_decorations();
-        let mark = &items.values().next().unwrap()[0];
-        assert_eq!(mark.range.start.line, 1);
-        assert_eq!(mark.actions[0].command, "open-thread");
-        let notices = host.editor_notices();
-        assert_eq!(notices.len(), 1);
-        let notice = notices.values().next().unwrap();
-        assert!(notice.text.contains("1 unresolved discussion in this file"));
-        assert_eq!(notice.actions[0].command, "open-thread");
-        assert_eq!(notice.actions[0].argument, mark.actions[0].argument);
-        drop(e);
-        EDITORS.with_borrow_mut(|tabs| tabs.insert("test-inline".into(), Some(editor.clone())));
-        let changed = |root: &str| {
-            events(
-                &[Event::DocumentChanged(openidea_plugin::DocumentChanged {
-                    project: Some(root.into()),
-                    path: path.into(),
-                    ..Default::default()
-                })],
-                &host.invocation(),
-            );
-        };
-        changed("/other");
-        assert_eq!(host.editor_notices(), notices);
-        changed("/demo");
-        assert!(host.editor_notices().is_empty());
-        assert!(host.actionable_decorations().is_empty());
-        EDITORS.with_borrow_mut(|tabs| tabs.remove("test-inline"));
-        let e = &mut *editor.borrow_mut();
-        c.resolved = Some(false);
-        assert!(e.inline.add(
-            "first",
-            &c,
-            index,
-            ReviewSide::Right,
-            0,
-            e.review.as_ref().unwrap()
-        ));
-        e.decorate(&project, path).unwrap();
-        let notices = host.editor_notices();
-        let notice = notices.values().next().unwrap();
-        assert!(
-            notice
-                .text
-                .contains("2 unresolved discussions in this file")
-        );
-        assert_eq!(
-            notice.actions[0].argument,
-            Some(json!(["9", e.revision, "first"]).to_string())
-        );
-        e.inline.clear(9);
-        host.set_locale("zh-CN");
-        e.decorate(&project, path).unwrap();
-        let notices = host.editor_notices();
-        let notice = notices.values().next().unwrap();
-        assert!(notice.text.contains("本文件有 2 个待解决讨论"));
-        assert_eq!(notice.actions[0].label, "跳转到首条讨论");
-        e.inline.clear(9);
-        host.set_declared_commands(&[]);
-        e.decorate(&project, path).unwrap();
-        assert!(host.editor_notices().is_empty());
-        assert_eq!(
-            host.actionable_decorations().values().next().unwrap().len(),
-            2
-        );
-        host.type_in_editor("local edit");
-        assert!(e.verify(&project, path, index, false).is_err());
-        e.inline.reset(9);
-        assert!(host.actionable_decorations().is_empty());
-        assert!(host.editor_notices().is_empty());
-        // Simulate a hidden editor restoring its pre-resolution snapshot.
-        host::set_actionable_decorations(path, &lines(9, index), std::slice::from_ref(mark))
-            .unwrap();
-        events(
-            &[Event::EditorFocused(Some(
-                "/other/src/cart/price.ts".into(),
-            ))],
-            &host.invocation(),
-        );
-        assert!(!host.actionable_decorations().is_empty());
-        events(
-            &[Event::EditorFocused(Some(format!("/demo/{path}")))],
-            &host.invocation(),
-        );
-        assert!(host.actionable_decorations().is_empty());
-        enable(false);
-    }
-}
+mod tests;

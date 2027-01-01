@@ -508,6 +508,21 @@ fn inbox_highlight_follows_visible_reviews_and_ignores_stale_tab_events() {
     assert_revisit(messages);
     inbox(json!({"id":30,"action":"revisit"}));
     assert_revisit(messages + 1);
+    let views = host.view_messages().len();
+    Codeup.handle_events(
+        &[
+            window_focused(),
+            openidea_plugin::Event::Other {
+                kind: "settings-changed".into(),
+                data: "{}".into(),
+            },
+        ],
+        &host.invocation(),
+    );
+    assert_revisit(messages + 2);
+    let posted = host.view_messages();
+    assert_eq!(posted.len(), views + 1);
+    assert_eq!(posted[views].1, r#"{"event":"contextChanged"}"#);
     event(ViewEvent::from_tab_visibility(&first, true));
     event(ViewEvent::from_tab_visibility(&second, true));
     assert_eq!(selection(), "mr:7:42");

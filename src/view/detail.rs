@@ -782,17 +782,23 @@ impl Editor {
                 r.save_selection(api).unwrap_or_else(reading::warn);
                 // Stop paging background activity once the user starts reading files.
                 Owner::Tab(TAB, self.tab_key.clone()).cancel(&[Lane::Discussion]);
+                let leaving_commit = matches!(r.mode, Mode::Commit(..));
                 if !matches!(r.mode, Mode::Files) {
                     r.mode = Mode::Files;
                     self.revision += 1;
                 }
-                return Ok(json!({
+                let response = json!({
                     "revision":self.revision,
                     "selected":r.files.as_ref().and_then(|f|f.selected.as_deref()),
                     "comparisonPrefix":diff_prefix(self.diff_session, self.revision),
-                }));
+                });
+                if leaving_commit {
+                    self.decorate_open();
+                }
+                return Ok(response);
             }
-            Action::Commit { .. } => {}
+            // A commit preview indexes its own file list, not the MR tree.
+            Action::Commit { .. } => self.inline.clear(self.diff_session),
             Action::EditComment { key, draft, edit } => {
                 api.edit_comment(&r.mr, &key, draft, &edit)?;
                 self.inline.reset(self.diff_session);
@@ -866,6 +872,7 @@ impl Editor {
                         .unwrap_or_else(reading::warn);
                 }
                 // Acknowledge the write separately. Never repeat it if the subsequent read fails.
+                self.inline.reset(self.diff_session);
                 self.revision += 1;
                 return Ok(json!({"saved":true}));
             }
