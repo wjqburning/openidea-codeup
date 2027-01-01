@@ -332,7 +332,10 @@ pub(super) async fn execute(session: &Session, req: Request, io: &Read) -> Resul
                 }
             );
             let rows = api.read_discussion(io, &mr, unresolved).await?;
-            return current()?.show_discussion(destination, rows);
+            let mut editor = current()?;
+            let result = editor.show_discussion(destination, rows)?;
+            editor.decorate_open();
+            return Ok(result);
         }
         _ => return Err(crate::actions::stale()),
     }

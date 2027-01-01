@@ -287,6 +287,8 @@ In a trusted local project, open the MR, select a source version on the right an
 
 With **events** and **editor.read** enabled, load the overview activity or unresolved discussions. Choose **Open in editor** on a mapped, unresolved source comment or focus the corresponding file. In development builds for OpenIDEA 0.1.64, a banner shows the number of mapped unresolved discussions for this file and MR. Choose **Go to first discussion** to open the earliest marked line in the Diff. You can also use the line marker's hover action or run **Codeup: Open discussion in Diff** with the caret on the marked line to reply or resolve in the IDE Diff. Editing the document removes its markers and banner. Refocus the unchanged file to redisplay them.
 
+If several files with unresolved discussions are already open in the current window, Codeup checks up to eight clean tabs together, starting with the active tab. Editing one file leaves the other files' markers intact. Focus another file to check it individually, including its unsaved text.
+
 This requires the same repository, source revision and Git blob contents, including unsaved text. For a different checkout, a fork, an older base-side comment or a modified file, use **Go to line in Diff**. No checkout or file edit is performed.
 
 ## Find a merge request
